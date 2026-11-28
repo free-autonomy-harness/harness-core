@@ -69,6 +69,10 @@ Variables (опционально):
 
 - `HERMES_IMAGE` — digest образа; по умолчанию
   `nousresearch/hermes-agent@sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f`.
+- `HERMES_SMOKE_TIMEOUT_SECONDS` — таймаут быстрого preflight в `check-models`
+  (по умолчанию 120 сек). Не влияет на рабочие таймауты маршрутов.
+- `HERMES_DISABLED_ROUTES` — создаётся автоматически гейтом `check-models`
+  (упавшие маршруты, которые `work / agent` пропустит в этом прогоне).
 - `HARNESS_CORE_REPO` — `OWNER/harness-core` (для `work/notify`).
 - `HARNESS_WORK_REPO` — `OWNER/harness-work` (для `core/dispatch`).
 
