@@ -10,6 +10,7 @@ from unittest import mock
 from publish.apply import apply_patch, commit_all, has_staged_changes, take_state
 from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
+from publish.run import post_state
 from scripts.common import HarnessError, parse_state_comment, render_prompt, state_comment
 
 
@@ -119,6 +120,19 @@ class PublishTest(unittest.TestCase):
         parsed = parse_state_comment(state_comment(state))
         self.assertEqual(parsed, state)
         self.assertIsNone(parse_state_comment("обычный комментарий"))
+
+    def test_post_state_records_final_iteration(self) -> None:
+        core = mock.Mock()
+        state = {"iteration": 1, "finished": True, "plan": ["a"], "pr": "old"}
+        post_state(core, "org/harness-core", 3, state, 2, pr_url="new")
+
+        args, _ = core.comment.call_args
+        self.assertEqual(args[:2], ("org/harness-core", 3))
+        posted = parse_state_comment(args[2])
+        self.assertEqual(posted["iteration"], 2)
+        self.assertTrue(posted["finished"])
+        self.assertEqual(posted["verify"], "ok")
+        self.assertEqual(posted["pr"], "new")
 
     def test_has_staged_changes(self) -> None:
         self.assertFalse(has_staged_changes(self.repo))

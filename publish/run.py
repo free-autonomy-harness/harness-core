@@ -191,6 +191,33 @@ def record_approval(
         log(f"cannot reset failure counter: {exc}")
 
 
+def post_state(
+    core: GitHub,
+    repo: str,
+    issue: int,
+    state: dict[str, Any],
+    iteration: int,
+    *,
+    pr_url: str | None = None,
+) -> None:
+    """Опубликовать состояние итерации, чтобы ход задачи был виден в issue."""
+    try:
+        core.comment(
+            repo,
+            issue,
+            state_comment(
+                {
+                    **state,
+                    "iteration": iteration,
+                    "verify": "ok",
+                    "pr": pr_url if pr_url is not None else state.get("pr"),
+                }
+            ),
+        )
+    except HarnessError as exc:
+        log(f"cannot post harness state: {exc}")
+
+
 def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, run_url: str | None) -> int:
     body = (
         f"## Harness: лимит итераций\n\n"
@@ -324,6 +351,7 @@ def publish(args: argparse.Namespace) -> int:
         if state_only:
             core.set_variable(issue_repo, FAILURE_VAR, "0")
             if truthy(str(state.get("finished"))):
+                post_state(core, issue_repo, args.issue, state, iteration)
                 core.add_labels(issue_repo, args.issue, ["harness:done"])
                 for label in (
                     "harness:active", "harness:continue", "harness:task",
@@ -406,6 +434,19 @@ def publish(args: argparse.Namespace) -> int:
                 },
             )
             log(f"external verify dispatched: {verify_repo} @ {head[:12]}")
+
+        # Финальная итерация тоже оставляет state в issue: иначе последний
+        # план/summary теряется и по комментариям нельзя восстановить число
+        # прогонов (при finished=true publish уходит сразу к merge/dry-run).
+        if state and truthy(str(state.get("finished"))):
+            post_state(
+                core,
+                issue_repo,
+                args.issue,
+                state,
+                iteration,
+                pr_url=pr.get("html_url"),
+            )
 
         # Многошаговая задача: PR остаётся открытым, состояние уходит в issue,
         # а после ближайшего прогона с finished=true пройдёт обычный merge.
