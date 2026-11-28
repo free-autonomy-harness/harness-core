@@ -1,20 +1,39 @@
 #!/usr/bin/env python3
-"""Диагностика App-ключа: печатает отпечаток ключа и данные самого App.
+"""Диагностика App-ключа, установки и доступа к репозиториям.
 
 Секрет никогда не выводится — только SHA-256 от публичной части ключа.
 """
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
 import tempfile
+import urllib.error
 import urllib.request
 from pathlib import Path
 
 
 def log(message: str) -> None:
     print(f"[app-check] {message}", flush=True)
+
+
+def api_get(path: str, token: str) -> tuple[int, dict]:
+    req = urllib.request.Request(
+        "https://api.github.com" + path,
+        headers={
+            "Accept": "application/vnd.github+json",
+            "Authorization": f"Bearer {token}",
+            "User-Agent": "free-autonomy-harness-app-check",
+            "X-GitHub-Api-Version": "2022-11-28",
+        },
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=30) as resp:
+            return resp.status, json.loads(resp.read() or b"{}")
+    except urllib.error.HTTPError as exc:
+        return exc.code, json.loads(exc.read().decode("utf-8", "replace") or b"{}")
 
 
 def main() -> int:
@@ -48,20 +67,15 @@ def main() -> int:
         ).stdout.strip()
         log(f"key fingerprint (sha256 of public key): {fingerprint}")
 
-    req = urllib.request.Request(
-        "https://api.github.com/app",
-        headers={
-            "Accept": "application/vnd.github+json",
-            "Authorization": f"Bearer {token}",
-            "User-Agent": "free-autonomy-harness-app-check",
-            "X-GitHub-Api-Version": "2022-11-28",
-        },
-    )
-    with urllib.request.urlopen(req, timeout=30) as resp:
-        import json
+    status, data = api_get("/app", token)
+    log(f"GET /app -> {status}: id={data.get('id')} slug={data.get('slug')} name={data.get('name')} installations={data.get('installations_count')}")
 
-        data = json.loads(resp.read())
-    log(f"app id={data.get('id')} slug={data.get('slug')} name={data.get('name')} installations={data.get('installations_count')}")
+    status, data = api_get("/installation/repositories?per_page=100", token)
+    repos = [r.get("full_name") for r in (data.get("repositories") or [])]
+    log(f"GET /installation/repositories -> {status}: {repos}")
+
+    status, data = api_get("/repos/free-autonomy-harness/harness-core/actions/variables/HARNESS_PAUSED", token)
+    log(f"GET variable HARNESS_PAUSED -> {status}: {data.get('message') or ('value=' + str(data.get('value'))) }")
     return 0
 
 
