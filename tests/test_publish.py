@@ -7,10 +7,10 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from publish.apply import apply_patch, commit_all
+from publish.apply import apply_patch, commit_all, take_state
 from publish.pr import find_open_pr
 from publish.prepare import load_meta, load_patch, validate_meta
-from scripts.common import HarnessError, render_prompt
+from scripts.common import HarnessError, parse_state_comment, render_prompt, state_comment
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -95,6 +95,32 @@ class PublishTest(unittest.TestCase):
         api.list_pulls.assert_called_once_with(
             "org/harness-sandbox", state="open", base="main"
         )
+
+    def test_state_marker_roundtrip(self) -> None:
+        state = {"iteration": 2, "finished": False, "plan": ["a", "b"]}
+        parsed = parse_state_comment(state_comment(state))
+        self.assertEqual(parsed, state)
+        self.assertIsNone(parse_state_comment("обычный комментарий"))
+
+    def test_take_state_removes_file_from_patch(self) -> None:
+        (self.repo / "README.md").write_text("changed\n", encoding="utf-8")
+        (self.repo / "harness-state.json").write_text(
+            '{"iteration": 1, "finished": false, "plan": ["a"]}\n', encoding="utf-8"
+        )
+        git(self.repo, "add", "-A")
+        diff = git(self.repo, "diff", "--cached", "--binary").stdout
+        git(self.repo, "reset", "--hard", "HEAD")
+        patch = Path(self.tmp.name) / "with-state.diff"
+        patch.write_text(diff, encoding="utf-8")
+
+        apply_patch(self.repo, patch)
+        state = take_state(self.repo)
+        self.assertIsNotNone(state)
+        self.assertEqual(state["iteration"], 1)
+        self.assertFalse((self.repo / "harness-state.json").exists())
+        status = git(self.repo, "status", "--porcelain").stdout
+        self.assertIn("README.md", status)
+        self.assertNotIn("harness-state.json", status)
 
     def test_find_open_pr_ignores_other_base(self) -> None:
         api = mock.Mock()

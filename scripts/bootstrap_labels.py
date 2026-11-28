@@ -24,6 +24,8 @@ LABELS = {
     "harness:done": "Закрыта",
     "harness:needs-approval": "Kernel PR ждёт ручного approve",
     "harness:dry-run": "PR создан без merge (phase 0)",
+    "harness:continue": "Многошаговая задача: продолжать со следующего прогона",
+    "harness:publish": "Перезапустить publish для уже созданного PR",
     "allow-tests": "Разрешить менять tests",
     "allow-deps": "Разрешить менять dependency-файлы",
     "target:sandbox": "Target: sandbox",

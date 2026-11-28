@@ -28,17 +28,20 @@ from publish.apply import (  # noqa: E402
     commit_all,
     head_sha,
     push_branch,
+    take_state,
 )
 from publish.merge import merge_pr, post_merge_verify  # noqa: E402
 from publish.pr import close_pr, create_pr, find_open_pr, set_status, wait_for_checks  # noqa: E402
 from publish.prepare import load_meta, load_patch, validate_meta  # noqa: E402
 from publish.revert import revert_merge  # noqa: E402
 from scripts.common import (  # noqa: E402
+    MAX_ITERATIONS,
     GitHub,
     HarnessError,
     env,
     issue_labels,
     load_target,
+    state_comment,
     truncate,
     truthy,
     write_json,
@@ -186,6 +189,25 @@ def record_approval(
         log(f"cannot reset failure counter: {exc}")
 
 
+def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, run_url: str | None) -> int:
+    body = (
+        f"## Harness: лимит итераций\n\n"
+        f"Задача не завершена за {MAX_ITERATIONS} прогонов (текущий: {iteration}). "
+        "Добавлен `harness:blocked`. Разберите план и состояние в комментариях, "
+        "затем `core / resume`."
+    )
+    if run_url:
+        body += f"\n\nRun: {run_url}"
+    try:
+        core.add_labels(repo, issue, ["harness:blocked", "harness:failed"])
+        for label in ("harness:active", "harness:continue", "harness:task"):
+            core.remove_label(repo, issue, label)
+        core.comment(repo, issue, body)
+    except HarnessError as exc:
+        log(f"cannot update issue on iteration limit: {exc}")
+    return 1
+
+
 def verify_in_copy(target_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     workdir = Path(tempfile.mkdtemp(prefix="harness-verify-copy-"))
     copy = workdir / "target"
@@ -240,11 +262,20 @@ def publish(args: argparse.Namespace) -> int:
     workdir = Path(tempfile.mkdtemp(prefix="harness-publish-"))
     target_dir = workdir / "target"
     branch = f"harness/issue-{args.issue}-{args.run_id}"
+    state: dict[str, Any] | None = None
+    iteration = 0
     pr: dict[str, Any] | None = None
     head: str | None = None
     try:
         clone_target(target_repo, base_sha, target_dir, target_token)
         apply_patch(target_dir, patch)
+        state = take_state(target_dir)
+        if state:
+            iteration = int(state.get("iteration") or 1)
+            branch = f"harness/issue-{args.issue}-continue"
+            log(f"iterative task: iteration={iteration} finished={state.get('finished')}")
+            if iteration > MAX_ITERATIONS:
+                return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
 
         # Перечитываем labels: пользователь мог добавить allow-tests/allow-deps
         # уже после dispatch.
@@ -304,8 +335,31 @@ def publish(args: argparse.Namespace) -> int:
             )
         set_status(target_api, target_repo, head, "success", "guard + verify passed", publish_url)
 
-        dry_run = truthy(env("HARNESS_DRY_RUN")) or truthy(
-            core.get_variable(issue_repo, "HARNESS_DRY_RUN")
+        # Многошаговая задача: PR остаётся открытым, состояние уходит в issue,
+        # а после ближайшего прогона с finished=true пройдёт обычный merge.
+        if state and not truthy(str(state.get("finished"))):
+            core.add_labels(issue_repo, args.issue, ["harness:continue"])
+            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
+                core.remove_label(issue_repo, args.issue, label)
+            core.comment(
+                issue_repo,
+                args.issue,
+                state_comment(
+                    {
+                        **state,
+                        "iteration": iteration,
+                        "verify": "ok",
+                        "pr": pr.get("html_url"),
+                    }
+                ),
+            )
+            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            log(f"iteration {iteration} stored, waiting for next run")
+            return 0
+
+        dry_run = not truthy(env("FORCE_MERGE")) and (
+            truthy(env("HARNESS_DRY_RUN"))
+            or truthy(core.get_variable(issue_repo, "HARNESS_DRY_RUN"))
         )
         if dry_run:
             core.add_labels(issue_repo, args.issue, ["harness:dry-run"])

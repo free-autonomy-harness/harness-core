@@ -22,6 +22,33 @@ TARGETS_DIR = ROOT / "targets"
 DEFAULT_API = "https://api.github.com"
 USER_AGENT = "free-autonomy-harness"
 
+STATE_MARKER = "<!-- harness-state v1 -->"
+MAX_ITERATIONS = 7
+
+
+def parse_state_comment(body: str) -> dict[str, Any] | None:
+    """Достать JSON состояния из комментария бота, если маркер есть."""
+    if STATE_MARKER not in body:
+        return None
+    payload = body.split(STATE_MARKER, 1)[1].strip()
+    if payload.startswith("```"):
+        parts = payload.split("```")
+        if len(parts) >= 3:
+            payload = parts[1].strip()
+    start, end = payload.find("{"), payload.rfind("}")
+    if start >= 0 and end > start:
+        payload = payload[start : end + 1]
+    try:
+        data = json.loads(payload)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def state_comment(state: dict[str, Any]) -> str:
+    """Комментарий-маркер с состоянием многошаговой задачи."""
+    return STATE_MARKER + "\n```json\n" + json.dumps(state, indent=2, ensure_ascii=False) + "\n```\n"
+
 
 class HarnessError(RuntimeError):
     """Ошибка harness, которую можно показать в issue."""
@@ -161,6 +188,19 @@ class GitHub:
 
     def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
         return self.post(f"/repos/{repo}/issues/{number}/comments", {"body": body})
+
+    def issue_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = self.get(
+                f"/repos/{repo}/issues/{number}/comments?per_page=100&page={page}"
+            ) or []
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return out
 
     def ensure_label(self, repo: str, name: str, color: str = "ededed", description: str = "") -> None:
         key = (repo, name)

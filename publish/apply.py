@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import HarnessError, env, git, git_env, run  # noqa: E402
+from scripts.common import HarnessError, env, git, git_env, read_json, run  # noqa: E402
 
 
 def clone_target(repo: str, base_sha: str, dest: Path, token: str, *, depth: int = 1) -> Path:
@@ -36,12 +36,28 @@ def clone_target(repo: str, base_sha: str, dest: Path, token: str, *, depth: int
     return dest
 
 
-def apply_patch(repo_dir: Path, patch_path: Path) -> None:
+def apply_patch(repo_dir: Path, patch_path: Path, *, exclude: str = "") -> None:
     if not patch_path.exists() or patch_path.stat().st_size == 0:
         raise HarnessError("patch is missing or empty")
-    proc = git(repo_dir, "apply", "--index", "--binary", "--whitespace=nowarn", str(patch_path), check=False)
+    args = ["apply", "--index", "--binary", "--whitespace=nowarn"]
+    if exclude:
+        args.append(f"--exclude={exclude}")
+    proc = git(repo_dir, *args, str(patch_path), check=False)
     if proc.returncode != 0:
         raise HarnessError(f"patch does not apply: {proc.stderr[-4000:]}")
+
+
+def take_state(repo_dir: Path) -> dict[str, Any] | None:
+    """Взять harness-state.json из патча и убрать его из коммита/target."""
+    path = repo_dir / "harness-state.json"
+    if not path.exists():
+        return None
+    state = read_json(path)
+    if not isinstance(state, dict):
+        raise HarnessError("harness-state.json must be an object")
+    git(repo_dir, "rm", "-f", "--cached", "harness-state.json")
+    path.unlink(missing_ok=True)
+    return state
 
 
 def commit_all(repo_dir: Path, message: str) -> str:

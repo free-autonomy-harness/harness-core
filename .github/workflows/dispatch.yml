@@ -16,7 +16,10 @@ concurrency:
 
 jobs:
   dispatch:
-    if: github.event_name != 'issues' || github.event.label.name == 'harness:task'
+    if: >-
+      github.event_name != 'issues'
+      || github.event.label.name == 'harness:task'
+      || github.event.label.name == 'harness:publish'
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

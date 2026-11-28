@@ -18,6 +18,11 @@ on:
         description: owner/harness-work
         required: true
         type: string
+      force_merge:
+        description: ignore HARNESS_DRY_RUN (resume по лейблу issue)
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -113,6 +118,7 @@ jobs:
           TARGET_REPO: ${{ steps.target.outputs.repo }}
           TARGET_TOKEN: ${{ steps.target-token.outputs.token }}
           CORE_TOKEN: ${{ steps.core-token.outputs.token }}
+          FORCE_MERGE: ${{ inputs.force_merge }}
           WORK_RUN_URL: ${{ github.server_url }}/${{ inputs.work_repo }}/actions/runs/${{ inputs.run_id }}
           PUBLISH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERIFY_WAIT_SECONDS: "600"

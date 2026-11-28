@@ -62,15 +62,74 @@ def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     return True
 
 
+def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
+    """По лейблу harness:publish повторить publish для уже созданного PR."""
+    resumed = 0
+    for issue in api.list_issues(core_repo, labels="harness:publish"):
+        number = int(issue["number"])
+        target = target_alias(issue_labels(issue))
+        if not target:
+            api.comment(core_repo, number, "Нет label `target:<alias>` для повтора publish.")
+            api.remove_label(core_repo, number, "harness:publish")
+            continue
+        try:
+            manifest = load_target(target)
+        except HarnessError as exc:
+            api.comment(core_repo, number, f"Неизвестный target: {exc}")
+            api.remove_label(core_repo, number, "harness:publish")
+            continue
+
+        run_id = ""
+        for pr in api.list_pulls(manifest["repo"], state="open"):
+            head = str(pr.get("head", {}).get("ref") or "")
+            match = re.fullmatch(rf"harness/issue-{number}-(\d+)", head)
+            if match:
+                run_id = match.group(1)
+                break
+        if not run_id:
+            api.comment(
+                core_repo,
+                number,
+                "Не найден открытый PR с веткой `harness/issue-<issue>-<run_id>` — нечего переопубликовывать.",
+            )
+            api.remove_label(core_repo, number, "harness:publish")
+            continue
+
+        api.dispatch_workflow(
+            core_repo,
+            "publish.yml",
+            api.default_branch(core_repo),
+            {
+                "target": target,
+                "issue": number,
+                "run_id": run_id,
+                "work_repo": work_repo,
+                "force_merge": "true",
+            },
+        )
+        api.remove_label(core_repo, number, "harness:publish")
+        api.comment(core_repo, number, f"Publish перезапущен по лейблу (run `{run_id}`).")
+        log(f"resumed publish #{number} target={target} run={run_id}")
+        resumed += 1
+    return resumed
+
+
 def main() -> int:
     core_repo = env("GITHUB_REPOSITORY", required=True)
     owner = core_repo.split("/", 1)[0]
     work_repo = env("WORK_REPO") or f"{owner}/harness-work"
     api = GitHub()
+    # Лейблы создаются сами — чтобы новый механизм не требовал ручного bootstrap.
+    api.ensure_label(core_repo, "harness:publish", "0e8a16", "replay publish для открытого PR")
+    api.ensure_label(core_repo, "harness:continue", "fbca04", "продолжить многошаговую задачу")
 
     if truthy(api.get_variable(core_repo, "HARNESS_PAUSED")):
         log("HARNESS_PAUSED=true, skip")
         return 0
+
+    resumed = resume_publish(api, core_repo, work_repo)
+    if resumed:
+        log(f"resumed {resumed} publish(es)")
 
     active = api.list_issues(core_repo, labels="harness:active")
     if active:
@@ -81,6 +140,9 @@ def main() -> int:
             return 0
 
     issues = api.list_issues(core_repo, labels="harness:task")
+    continuing = api.list_issues(core_repo, labels="harness:continue")
+    merged = {int(i["number"]): i for i in issues + continuing}
+    issues = sorted(merged.values(), key=lambda i: (str(i.get("updated_at") or ""), int(i["number"])))
     if not issues:
         log("no harness:task issues")
         return 0
@@ -126,19 +188,29 @@ def main() -> int:
             continue
 
         target_repo = manifest["repo"]
-        # manage-settings создаёт рабочую ветку на issue; если она есть, патчим от неё.
+        # Многошаговая задача продолжается с ветки предыдущего прогона,
+        # чтобы патч накапливался. Первый прогон стартует с task-ветки.
+        iterative = "harness:continue" in labels
+        continue_branch = f"harness/issue-{number}-continue"
         task_branch = f"harness/issue-{number}"
         base_branch = manifest["branch"]
-        try:
-            base_sha = api.branch_sha(target_repo, task_branch)
-            base_branch = task_branch
-            log(f"using task branch {task_branch} as base")
-        except GitHubError as exc:
-            if exc.status != 404:
-                raise
+        candidates = [continue_branch, task_branch] if iterative else [task_branch]
+        base_sha = ""
+        for candidate in candidates:
+            try:
+                base_sha = api.branch_sha(target_repo, candidate)
+                base_branch = candidate
+                log(f"using branch {candidate} as base")
+                break
+            except GitHubError as exc:
+                if exc.status != 404:
+                    raise
+        if not base_sha:
             base_sha = api.branch_sha(target_repo, manifest["branch"])
         api.add_labels(core_repo, number, ["harness:active"])
         api.remove_label(core_repo, number, "harness:task")
+        if iterative:
+            api.remove_label(core_repo, number, "harness:continue")
 
         try:
             api.dispatch_workflow(
