@@ -2,6 +2,7 @@
 """Dispatch: watchdog, выбор старейшего issue с harness:task, запуск work/agent."""
 from __future__ import annotations
 
+import json
 import re
 import sys
 from datetime import datetime, timezone
@@ -151,6 +152,9 @@ def main() -> int:
                     "issue_repo": core_repo,
                     "target_repo": target_repo,
                     "target_branch": base_branch,
+                    # work/agent отклоняет патч, если проверки target не прошли,
+                    # и пробует следующий маршрут до вызова publish.
+                    "verify_json": json.dumps(manifest.get("verify", [])),
                 },
             )
         except (GitHubError, HarnessError) as exc:
