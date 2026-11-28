@@ -108,7 +108,17 @@ def main() -> int:
             continue
 
         target_repo = manifest["repo"]
-        base_sha = api.branch_sha(target_repo, manifest["branch"])
+        # manage-settings создаёт рабочую ветку на issue; если она есть, патчим от неё.
+        task_branch = f"harness/issue-{number}"
+        base_branch = manifest["branch"]
+        try:
+            base_sha = api.branch_sha(target_repo, task_branch)
+            base_branch = task_branch
+            log(f"using task branch {task_branch} as base")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+            base_sha = api.branch_sha(target_repo, manifest["branch"])
         api.add_labels(core_repo, number, ["harness:active"])
         api.remove_label(core_repo, number, "harness:task")
 
@@ -123,7 +133,7 @@ def main() -> int:
                     "base_sha": base_sha,
                     "issue_repo": core_repo,
                     "target_repo": target_repo,
-                    "target_branch": manifest["branch"],
+                    "target_branch": base_branch,
                 },
             )
         except (GitHubError, HarnessError) as exc:
