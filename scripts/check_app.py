@@ -67,15 +67,17 @@ def main() -> int:
         ).stdout.strip()
         log(f"key fingerprint (sha256 of public key): {fingerprint}")
 
-    status, data = api_get("/app", token)
-    log(f"GET /app -> {status}: id={data.get('id')} slug={data.get('slug')} name={data.get('name')} installations={data.get('installations_count')}")
-
     status, data = api_get("/installation/repositories?per_page=100", token)
     repos = [r.get("full_name") for r in (data.get("repositories") or [])]
     log(f"GET /installation/repositories -> {status}: {repos}")
 
     status, data = api_get("/repos/free-autonomy-harness/harness-core/actions/variables/HARNESS_PAUSED", token)
-    log(f"GET variable HARNESS_PAUSED -> {status}: {data.get('message') or ('value=' + str(data.get('value'))) }")
+    if status == 403:
+        log("GET variable HARNESS_PAUSED -> 403: у App нет права Variables, либо не подтверждена установка")
+    elif status == 404:
+        log("GET variable HARNESS_PAUSED -> 404: доступ есть, переменной просто ещё нет (норма)")
+    else:
+        log(f"GET variable HARNESS_PAUSED -> {status}: value={data.get('value')}")
     return 0
 
 
