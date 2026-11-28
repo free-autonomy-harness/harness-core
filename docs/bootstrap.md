@@ -27,6 +27,8 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
   - Commit statuses: Read and write
   - Checks: Read-only (нужно для чтения нативного CI)
   - Actions: Read and write
+  - Secrets: Read and write (именно оно даёт доступ к Actions variables
+    `HARNESS_PAUSED`, `HARNESS_DRY_RUN`, `HARNESS_FAILURES`)
   - Workflows: Read and write (нужно для kernel PR, меняющих `.github/workflows`)
   - Metadata: Read-only
 - Install App на `harness-core`, `harness-work`, `harness-sandbox`.

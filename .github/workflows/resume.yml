@@ -31,6 +31,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
           permission-actions: write
+          permission-secrets: write
 
       - name: Resume
         env:

@@ -9,7 +9,8 @@
 - `core/publish`: единственный write/merge.
 - Branch protection: PR + `harness/verify` + родной CI + squash, direct push запрещён.
 - App permissions: Contents RW, PR RW, Issues RW, Statuses RW, Checks R,
-  Actions RW, Workflows RW (для kernel PR), Metadata R.
+  Actions RW, Secrets RW (переменные Actions `HARNESS_*` идут именно под этим
+  правом, а не под Actions), Workflows RW (для kernel PR), Metadata R.
 
 ## Патч
 

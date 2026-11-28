@@ -65,6 +65,7 @@ jobs:
           repositories: ${{ github.event.repository.name }}
           permission-issues: write
           permission-actions: write
+          permission-secrets: write
 
       - name: Work token (artifact read)
         id: work-token

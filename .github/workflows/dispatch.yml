@@ -37,6 +37,7 @@ jobs:
           permission-contents: read
           permission-issues: write
           permission-actions: write
+          permission-secrets: read
 
       - name: Dispatch oldest task
         env:

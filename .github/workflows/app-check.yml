@@ -54,11 +54,22 @@ jobs:
           owner: ${{ github.repository_owner }}
           permission-actions: write
 
+      - name: Probe secrets:write (Actions variables)
+        id: probe_secrets
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-secrets: write
+
       - name: Report permission probes
         run: |
           echo "contents:read  -> ${{ steps.probe_contents.outcome }}"
           echo "issues:write   -> ${{ steps.probe_issues.outcome }}"
           echo "actions:write  -> ${{ steps.probe_actions.outcome }}"
+          echo "secrets:write  -> ${{ steps.probe_secrets.outcome }}  (нужен для Actions variables)"
 
       - name: Diagnose key and app
         env:
