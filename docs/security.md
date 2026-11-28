@@ -36,9 +36,9 @@
   и кастомным entrypoint (`work/scripts/egress-allowlist.sh`), который
   настраивает iptables: default DROP OUTPUT, разрешены только ESTABLISHED/RELATED,
   loopback, DNS (UDP/TCP 53) и HTTPS (443) к API провайдеров:
-  - NVIDIA NIM: `integrate.api.nvidia.com` (все NVIDIA модели идут сюда)
-  - Groq: `api.groq.com`
-  Плюс `registry.npmjs.org`, `pypi.org`, `files.pythonhosted.org` для зависимостей.
+  - NVIDIA NIM: `integrate.api.nvidia.com` (все модели идут сюда)
+  Плюс `models.dev` (метаданные провайдеров), `registry.npmjs.org`,
+  `pypi.org`, `files.pythonhosted.org` для зависимостей.
 
 ## Проверки
 

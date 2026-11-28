@@ -61,7 +61,6 @@ gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-work
 Secrets:
 
 - `NVIDIA_API_KEY` (все NVIDIA NIM модели: GLM-5.3-Flash, Nemotron 3 Ultra, Nemotron 3.5 Super VL)
-- `GROQ_API_KEY`
 
 Variables (опционально):
 
@@ -136,12 +135,11 @@ base SHA из target.
 ## 7. Smoke моделей
 
 В `harness-work` запустите `work / check-models` (workflow_dispatch). Должны
-пройти четыре маршрута:
+пройти три маршрута:
 
 - `glm-5.3-flash-nvidia` (NVIDIA NIM, GLM-5.3-Flash, **холодный старт до 45 сек**, таймаут 40 мин)
 - `nemotron-ultra-nvidia` (NVIDIA NIM, Nemotron 3 Ultra 550B)
 - `nemotron-super-vl-nvidia` (NVIDIA NIM, Nemotron 3.5 Super VL)
-- `gpt-oss-groq` (Groq, gpt-oss-120b)
 
 ## 8. Phase 0: dry-run
 
