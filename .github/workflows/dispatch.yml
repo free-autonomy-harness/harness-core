@@ -34,10 +34,8 @@ jobs:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
-          permission-contents: read
-          permission-issues: write
-          permission-actions: write
-          permission-secrets: read
+          # Явных permission-* нет: action не умеет выдавать право Variables
+          # отдельным input, поэтому токен наследует все права установки.
 
       - name: Dispatch oldest task
         env:

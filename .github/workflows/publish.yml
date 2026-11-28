@@ -63,9 +63,8 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          permission-issues: write
-          permission-actions: write
-          permission-secrets: write
+          # Без permission-*: publish пишет Actions variables (право Variables),
+          # которое нельзя запросить отдельным input этого action.
 
       - name: Work token (artifact read)
         id: work-token
