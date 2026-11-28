@@ -13,6 +13,14 @@
   отдельным правом `Variables`, не под `Actions` и не под `Secrets`),
   Workflows RW (для kernel PR), Metadata R.
 
+## Кто может запускать агента
+
+`core / dispatch` и `manage / settings` берут в работу только issue в
+`harness-core` с лейблом `harness:task`, созданные `OWNER`, `MEMBER` или
+`COLLABORATOR`. Чужие issue с этим лейблом отклоняются: лейбл снимается,
+ставится `harness:failed` и пишется комментарий. Шаблон issue не вешает
+`harness:task` автоматически — его ставит поддерживающий после проверки.
+
 ## Патч
 
 - Одноразовый clone target на base SHA.

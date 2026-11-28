@@ -1,7 +1,7 @@
 name: Harness task
 description: Одна задача для автономного harness
 title: "[sandbox] "
-labels: ["harness:task"]
+labels: []
 body:
   - type: dropdown
     id: target

@@ -23,6 +23,9 @@ from scripts.common import (  # noqa: E402
 )
 
 
+ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+
+
 def log(message: str) -> None:
     print(f"[dispatch] {message}", flush=True)
 
@@ -84,6 +87,20 @@ def main() -> int:
     work_ref = api.default_branch(work_repo)
     for issue in issues:
         number = int(issue["number"])
+        # Только доверенные авторы могут запускать агента. crowd-issues
+        # с лейблом harness:task от посторонних не допускаем.
+        association = str(issue.get("author_association") or "").upper()
+        if association not in ALLOWED_TASK_AUTHORS:
+            api.remove_label(core_repo, number, "harness:task")
+            api.add_labels(core_repo, number, ["harness:failed"])
+            api.comment(
+                core_repo,
+                number,
+                f"Задача отклонена: author_association=`{association}`. "
+                "Запускать агента могут только владелец, участники организации и коллабораторы.",
+            )
+            log(f"issue #{number}: author {association} is not allowed, skipped")
+            continue
         labels = issue_labels(issue)
         if "harness:blocked" in labels:
             continue
