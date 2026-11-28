@@ -5,8 +5,10 @@ import subprocess
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from publish.apply import apply_patch, commit_all
+from publish.pr import find_open_pr
 from publish.prepare import load_meta, load_patch, validate_meta
 from scripts.common import HarnessError, render_prompt
 
@@ -78,6 +80,30 @@ class PublishTest(unittest.TestCase):
     def test_render_prompt(self) -> None:
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
+
+    def test_find_open_pr_reuses_same_head_and_base(self) -> None:
+        api = mock.Mock()
+        api.list_pulls.return_value = [
+            {"number": 1, "head": {"ref": "harness/issue-2-999"}, "base": {"ref": "main"}},
+            {"number": 7, "head": {"ref": "harness/issue-1-123"}, "base": {"ref": "main"}},
+        ]
+        pr = find_open_pr(
+            api, "org/harness-sandbox", head="harness/issue-1-123", base="main"
+        )
+        self.assertIsNotNone(pr)
+        self.assertEqual(pr["number"], 7)
+        api.list_pulls.assert_called_once_with(
+            "org/harness-sandbox", state="open", base="main"
+        )
+
+    def test_find_open_pr_ignores_other_base(self) -> None:
+        api = mock.Mock()
+        api.list_pulls.return_value = [
+            {"number": 3, "head": {"ref": "harness/issue-1-123"}, "base": {"ref": "dev"}},
+        ]
+        self.assertIsNone(
+            find_open_pr(api, "org/repo", head="harness/issue-1-123", base="main")
+        )
 
 
 if __name__ == "__main__":

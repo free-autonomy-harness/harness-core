@@ -29,6 +29,16 @@ def create_pr(
     return api.create_pull(repo, title, head, base, body)
 
 
+def find_open_pr(api: GitHub, repo: str, *, head: str, base: str) -> dict[str, Any] | None:
+    """Найти уже открытый PR для того же head/base (повтор publish без нового issue)."""
+    owner = repo.split("/", 1)[0]
+    for pr in api.list_pulls(repo, state="open", base=base):
+        pr_head = str(pr.get("head", {}).get("ref") or "")
+        if pr_head in (head, f"{owner}:{head}") and pr.get("base", {}).get("ref") == base:
+            return pr
+    return None
+
+
 def set_status(
     api: GitHub,
     repo: str,

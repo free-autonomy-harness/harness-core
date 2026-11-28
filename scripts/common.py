@@ -251,6 +251,22 @@ class GitHub:
     def get_pull(self, repo: str, number: int) -> dict[str, Any]:
         return self.get(f"/repos/{repo}/pulls/{number}")
 
+    def list_pulls(
+        self,
+        repo: str,
+        *,
+        state: str = "open",
+        head: str | None = None,
+        base: str | None = None,
+    ) -> list[dict[str, Any]]:
+        params = {"state": state, "per_page": 100}
+        if head:
+            params["head"] = head
+        if base:
+            params["base"] = base
+        query = urllib.parse.urlencode(params)
+        return self.get(f"/repos/{repo}/pulls?{query}") or []
+
     def update_pull(self, repo: str, number: int, **fields: Any) -> dict[str, Any]:
         return self.patch(f"/repos/{repo}/pulls/{number}", fields)
 

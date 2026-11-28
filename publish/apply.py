@@ -57,8 +57,13 @@ def head_sha(repo_dir: Path) -> str:
     return git(repo_dir, "rev-parse", "HEAD").stdout.strip()
 
 
-def push_branch(repo_dir: Path, branch: str, token: str) -> None:
-    proc = git(repo_dir, "push", "origin", f"HEAD:refs/heads/{branch}", token=token, check=False, timeout=300)
+def push_branch(repo_dir: Path, branch: str, token: str, *, force: bool = False) -> None:
+    args = ["push", "origin", f"HEAD:refs/heads/{branch}"]
+    if force:
+        # Повтор publish пересоздаёт коммит (новый timestamp), поэтому ветку
+        # harness-*` нужно обновить, иначе push будет отклонён как non-fast-forward.
+        args.append("--force")
+    proc = git(repo_dir, *args, token=token, check=False, timeout=300)
     if proc.returncode != 0:
         raise HarnessError(f"git push failed: {proc.stderr[-4000:]}")
 
