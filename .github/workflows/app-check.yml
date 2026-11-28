@@ -14,16 +14,54 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: GitHub App token
-        id: app
+      # Без permission-* запрашиваются ВСЕ права, которые реально имеет App.
+      # Если этот шаг падает — проблема в ключе/установке, а не в правах.
+      - name: Token with all app permissions
+        id: all
         uses: actions/create-github-app-token@v2
         with:
           app-id: ${{ secrets.APP_ID }}
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
 
+      - name: Probe contents:read
+        id: probe_contents
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-contents: read
+
+      - name: Probe issues:write
+        id: probe_issues
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-issues: write
+
+      - name: Probe actions:write
+        id: probe_actions
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          permission-actions: write
+
+      - name: Report permission probes
+        run: |
+          echo "contents:read  -> ${{ steps.probe_contents.outcome }}"
+          echo "issues:write   -> ${{ steps.probe_issues.outcome }}"
+          echo "actions:write  -> ${{ steps.probe_actions.outcome }}"
+
       - name: Diagnose key and app
         env:
           APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
-          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GH_TOKEN: ${{ steps.all.outputs.token }}
         run: python3 scripts/check_app.py
