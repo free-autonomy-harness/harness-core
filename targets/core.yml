@@ -2,6 +2,8 @@ alias: core
 repo: free-autonomy-harness/harness-core
 branch: main
 require_native_ci: true
+# Внешняя проверка включается только если задан HARNESS_VERIFY_REPO и токен.
+require_external_verify: true
 kernel_paths:
   - "guard/"
   - "verify/"

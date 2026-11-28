@@ -28,7 +28,10 @@
 3. `work/notify` (workflow_run):
    - скачивает `meta.json`;
    - dispatch `core/publish` с target/issue/run_id.
-4. `core/publish`:
+4. `core/publish`: (при `require_external_verify` и заданном `HARNESS_VERIFY_REPO`
+   дополнительно dispatch'ит отдельный репозиторий `harness-verify`; он ставит
+   статус `external/verify`, без которого merge не произойдёт.)
+
    - скачивает artifact из `work` по `actions/download-artifact` (cross-repo token);
    - чистый clone target на base SHA;
    - `git apply --index --binary`;

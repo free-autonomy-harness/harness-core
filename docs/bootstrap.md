@@ -5,11 +5,12 @@
 
 ## 1. Репозитории
 
-Создайте три пустых репозитория (private или public):
+Создайте репозитории (private или public):
 
 - `harness-core` — диспетчер, проверки, publish;
 - `harness-work` — worker и model chain;
-- `harness-sandbox` — пустой target для первого прогона.
+- `harness-sandbox` — пустой target для первого прогона;
+- `harness-verify` — отдельный внешний проверяющий `external / verify`.
 
 Репозитории должны иметь ветку `main`. В `harness-sandbox` достаточно
 `.gitkeep`; README появится в первой задаче.
@@ -32,7 +33,7 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
     даёт доступ к `HARNESS_PAUSED`, `HARNESS_DRY_RUN`, `HARNESS_FAILURES`)
   - Workflows: Read and write (нужно для kernel PR, меняющих `.github/workflows`)
   - Metadata: Read-only
-- Install App на `harness-core`, `harness-work`, `harness-sandbox`.
+- Install App на `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
 
 Сгенерируйте private key. В `harness-core` и `harness-work` добавьте secrets:
 

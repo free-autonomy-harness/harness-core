@@ -14,6 +14,7 @@ if str(ROOT) not in sys.path:
 from scripts.common import GitHub, HarnessError  # noqa: E402
 
 CONTEXT = "harness/verify"
+EXTERNAL_CONTEXT = "external/verify"
 FAIL_CONCLUSIONS = {"failure", "cancelled", "timed_out", "action_required", "stale"}
 
 
@@ -58,13 +59,18 @@ def wait_for_checks(
     require_native_ci: bool,
     timeout: int = 600,
     poll: int = 15,
+    require_external: bool = False,
 ) -> tuple[bool, str]:
-    """Дождаться harness/verify + нативного CI. Вернуть (ok, reason)."""
+    """Дождаться harness/verify, external/verify и нативного CI. Вернуть (ok, reason)."""
     deadline = time.monotonic() + timeout
     last = "no checks yet"
     while time.monotonic() < deadline:
         statuses = api.combined_status(repo, sha)
         our = next((s for s in statuses.get("statuses", []) if s.get("context") == CONTEXT), None)
+        external = next(
+            (s for s in statuses.get("statuses", []) if s.get("context") == EXTERNAL_CONTEXT),
+            None,
+        )
         checks = api.check_runs(repo, sha)
         native = [c for c in checks if c.get("name") != CONTEXT]
 
@@ -79,6 +85,8 @@ def wait_for_checks(
             last = f"{CONTEXT} status is missing"
         elif our.get("state") != "success":
             last = f"{CONTEXT} state is {our.get('state')}"
+        elif require_external and (external is None or external.get("state") != "success"):
+            last = f"{EXTERNAL_CONTEXT} state is {external.get('state') if external else 'missing'}"
         elif require_native_ci:
             if not native:
                 last = "native CI checks are missing"

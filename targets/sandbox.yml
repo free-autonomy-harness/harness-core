@@ -2,6 +2,7 @@ alias: sandbox
 repo: free-autonomy-harness/harness-sandbox
 branch: main
 require_native_ci: false
+require_external_verify: true
 verify:
   - name: readme-exists
     run: test -s README.md

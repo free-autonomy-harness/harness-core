@@ -7,8 +7,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from publish.apply import apply_patch, commit_all, take_state
-from publish.pr import find_open_pr
+from publish.apply import apply_patch, commit_all, has_staged_changes, take_state
+from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
 from scripts.common import HarnessError, parse_state_comment, render_prompt, state_comment
 
@@ -81,6 +81,24 @@ class PublishTest(unittest.TestCase):
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
 
+    def test_wait_for_checks_requires_external_status(self) -> None:
+        api = mock.Mock()
+        api.combined_status.return_value = {
+            "statuses": [{"context": "harness/verify", "state": "success"}]
+        }
+        api.check_runs.return_value = []
+        with mock.patch("publish.pr.time.sleep"):
+            ok, message = wait_for_checks(
+                api,
+                "org/repo",
+                "abc",
+                require_native_ci=False,
+                require_external=True,
+                timeout=0.01,
+            )
+        self.assertFalse(ok)
+        self.assertIn("external/verify", message)
+
     def test_find_open_pr_reuses_same_head_and_base(self) -> None:
         api = mock.Mock()
         api.list_pulls.return_value = [
@@ -101,6 +119,12 @@ class PublishTest(unittest.TestCase):
         parsed = parse_state_comment(state_comment(state))
         self.assertEqual(parsed, state)
         self.assertIsNone(parse_state_comment("обычный комментарий"))
+
+    def test_has_staged_changes(self) -> None:
+        self.assertFalse(has_staged_changes(self.repo))
+        (self.repo / "NEW.md").write_text("new\n", encoding="utf-8")
+        git(self.repo, "add", "NEW.md")
+        self.assertTrue(has_staged_changes(self.repo))
 
     def test_take_state_removes_file_from_patch(self) -> None:
         (self.repo / "README.md").write_text("changed\n", encoding="utf-8")

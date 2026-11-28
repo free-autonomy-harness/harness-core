@@ -60,6 +60,26 @@ jobs:
         env:
           WORK_REPO: ${{ inputs.work_repo }}
 
+      - name: Resolve verify repo
+        id: verify
+        env:
+          VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+        run: |
+          if [ -n "$VERIFY_REPO" ]; then echo "name=${VERIFY_REPO#*/}" >> "$GITHUB_OUTPUT"; fi
+
+      - name: Verify token (dispatch external check)
+        id: verify-token
+        if: ${{ vars.HARNESS_VERIFY_REPO != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.verify.outputs.name }}
+          # repository_dispatch требует Contents: write (Actions单独不足以 create dispatch).
+          permission-contents: write
+          permission-actions: write
+
       - name: Core token (issues, variables)
         id: core-token
         uses: actions/create-github-app-token@v2
@@ -119,6 +139,9 @@ jobs:
           TARGET_TOKEN: ${{ steps.target-token.outputs.token }}
           CORE_TOKEN: ${{ steps.core-token.outputs.token }}
           FORCE_MERGE: ${{ inputs.force_merge }}
+          WORK_REPO: ${{ inputs.work_repo }}
+          VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+          VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
           WORK_RUN_URL: ${{ github.server_url }}/${{ inputs.work_repo }}/actions/runs/${{ inputs.run_id }}
           PUBLISH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERIFY_WAIT_SECONDS: "600"

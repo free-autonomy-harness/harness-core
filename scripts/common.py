@@ -429,6 +429,7 @@ def load_target(alias: str) -> dict[str, Any]:
     data.setdefault("verify", [])
     data.setdefault("kernel_paths", [])
     data.setdefault("require_native_ci", alias != "sandbox")
+    data.setdefault("require_external_verify", False)
     for check in data["verify"]:
         if not isinstance(check, dict) or not check.get("name") or not check.get("run"):
             raise HarnessError(f"target {alias}: each verify entry needs name and run")

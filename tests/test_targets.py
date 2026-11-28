@@ -23,6 +23,7 @@ class TargetsTest(unittest.TestCase):
         manifest = load_target("sandbox")
         self.assertEqual(manifest["repo"], "free-autonomy-harness/harness-sandbox")
         self.assertFalse(manifest["require_native_ci"])
+        self.assertTrue(manifest["require_external_verify"])
 
     def test_core_kernel_paths(self) -> None:
         manifest = load_target("core")

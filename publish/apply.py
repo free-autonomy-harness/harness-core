@@ -47,6 +47,10 @@ def apply_patch(repo_dir: Path, patch_path: Path, *, exclude: str = "") -> None:
         raise HarnessError(f"patch does not apply: {proc.stderr[-4000:]}")
 
 
+def has_staged_changes(repo_dir: Path) -> bool:
+    return bool(git(repo_dir, "diff", "--cached", "--name-only").stdout.strip())
+
+
 def take_state(repo_dir: Path) -> dict[str, Any] | None:
     """Взять harness-state.json из патча и убрать его из коммита/target."""
     path = repo_dir / "harness-state.json"

@@ -26,6 +26,7 @@ from publish.apply import (  # noqa: E402
     changed_files,
     clone_target,
     commit_all,
+    has_staged_changes,
     head_sha,
     push_branch,
     take_state,
@@ -79,7 +80,8 @@ def record_failure(
             close_pr(target_api, target_repo, int(pr["number"]))
         except HarnessError as exc:
             log(f"cannot close PR: {exc}")
-    if target_api and target_repo and branch:
+    # Ветку многошаговой задачи сохраняем: в ней лежит накопленный патч.
+    if target_api and target_repo and branch and not branch.endswith("-continue"):
         try:
             target_api.delete_branch(target_repo, branch)
         except HarnessError as exc:
@@ -276,20 +278,34 @@ def publish(args: argparse.Namespace) -> int:
             log(f"iterative task: iteration={iteration} finished={state.get('finished')}")
             if iteration > MAX_ITERATIONS:
                 return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
+        # Итерация может легально не менять код (только обновить state/проверить
+        # интеграцию). Тогда guard на пустом diff падать не должен.
+        state_only = state is not None and not has_staged_changes(target_dir)
 
         # Перечитываем labels: пользователь мог добавить allow-tests/allow-deps
         # уже после dispatch.
         labels = set(issue_labels(core.get_issue(issue_repo, args.issue)))
         rules = load_rules(ROOT / "guard" / "rules.yml")
-        guard_report = guard_check(
-            target_dir,
-            target=args.target,
-            labels=labels,
-            rules=rules,
-            patch_bytes=patch.stat().st_size,
-            kernel_paths=list(manifest.get("kernel_paths", [])),
-            use_gitleaks=True,
-        )
+        if state_only:
+            guard_report = {
+                "ok": True,
+                "target": args.target,
+                "violations": [],
+                "requires_approval": False,
+                "approval_paths": [],
+                "files": [],
+            }
+            log("iteration changed no target files; skip guard")
+        else:
+            guard_report = guard_check(
+                target_dir,
+                target=args.target,
+                labels=labels,
+                rules=rules,
+                patch_bytes=patch.stat().st_size,
+                kernel_paths=list(manifest.get("kernel_paths", [])),
+                use_gitleaks=True,
+            )
         write_json(workdir / "guard.json", guard_report)
         if not guard_report["ok"]:
             raise HarnessError("guard failed:\n" + "\n".join(guard_report["violations"]))
@@ -304,6 +320,40 @@ def publish(args: argparse.Namespace) -> int:
                 for c in failed
             )
             raise HarnessError("verify failed:\n" + details)
+
+        if state_only:
+            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            if truthy(str(state.get("finished"))):
+                core.add_labels(issue_repo, args.issue, ["harness:done"])
+                for label in (
+                    "harness:active", "harness:continue", "harness:task",
+                    "harness:dry-run", "harness:failed", "harness:needs-approval",
+                ):
+                    core.remove_label(issue_repo, args.issue, label)
+                core.comment(
+                    issue_repo,
+                    args.issue,
+                    "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
+                    "verify пройден на текущей версии. Задача закрыта без нового PR.",
+                )
+                return 0
+            core.add_labels(issue_repo, args.issue, ["harness:continue"])
+            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
+                core.remove_label(issue_repo, args.issue, label)
+            core.comment(
+                issue_repo,
+                args.issue,
+                state_comment(
+                    {
+                        **state,
+                        "iteration": iteration,
+                        "verify": "ok",
+                        "pr": state.get("pr"),
+                    }
+                ),
+            )
+            log(f"iteration {iteration} produced no code changes, state saved")
+            return 0
 
         message = f"harness: {title} (#{args.issue})"
         commit_all(target_dir, message)
@@ -334,6 +384,28 @@ def publish(args: argparse.Namespace) -> int:
                 ),
             )
         set_status(target_api, target_repo, head, "success", "guard + verify passed", publish_url)
+
+        verify_repo = env("VERIFY_REPO") or ""
+        verify_token = env("VERIFY_TOKEN") or ""
+        external_enabled = bool(
+            verify_repo and verify_token and manifest.get("require_external_verify", False)
+        )
+        if external_enabled:
+            GitHub(verify_token).post(
+                f"/repos/{verify_repo}/dispatches",
+                {
+                    "event_type": "verify-patch",
+                    "client_payload": {
+                        "target": args.target,
+                        "target_repo": target_repo,
+                        "work_repo": env("WORK_REPO") or "",
+                        "run_id": args.run_id,
+                        "head_sha": head,
+                        "issue": args.issue,
+                    },
+                },
+            )
+            log(f"external verify dispatched: {verify_repo} @ {head[:12]}")
 
         # Многошаговая задача: PR остаётся открытым, состояние уходит в issue,
         # а после ближайшего прогона с finished=true пройдёт обычный merge.
@@ -388,6 +460,7 @@ def publish(args: argparse.Namespace) -> int:
             target_repo,
             head,
             require_native_ci=bool(manifest.get("require_native_ci", True)),
+            require_external=external_enabled,
             timeout=int(env("VERIFY_WAIT_SECONDS", "600")),
         )
         if not ok:
