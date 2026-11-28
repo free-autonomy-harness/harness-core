@@ -14,7 +14,8 @@ class TaskAuthorsTest(unittest.TestCase):
         self.assertIn("OWNER", ALLOWED_TASK_AUTHORS)
         self.assertIn("MEMBER", ALLOWED_TASK_AUTHORS)
         self.assertIn("COLLABORATOR", ALLOWED_TASK_AUTHORS)
-        for association in ("NONE", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "CONTRIBUTOR", "MANNEQUIN"):
+        self.assertIn("CONTRIBUTOR", ALLOWED_TASK_AUTHORS)
+        for association in ("NONE", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN"):
             self.assertNotIn(association, ALLOWED_TASK_AUTHORS)
 
     def test_issue_template_does_not_auto_apply_task_label(self) -> None:

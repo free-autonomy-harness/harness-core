@@ -23,7 +23,7 @@ from scripts.common import (  # noqa: E402
 )
 
 
-ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR"})
+ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
 
 
 def log(message: str) -> None:
