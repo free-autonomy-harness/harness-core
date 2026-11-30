@@ -46,8 +46,27 @@ def parse_state_comment(body: str) -> dict[str, Any] | None:
 
 
 def state_comment(state: dict[str, Any]) -> str:
-    """Комментарий-маркер с состоянием многошаговой задачи."""
-    return STATE_MARKER + "\n```json\n" + json.dumps(state, indent=2, ensure_ascii=False) + "\n```\n"
+    """Читаемое состояние итерации + маркер с JSON для агента."""
+    lines = ["## Harness: состояние итерации", ""]
+    if state.get("iteration") is not None:
+        lines.append(f"- Итерация: **{state['iteration']}** / {MAX_ITERATIONS}")
+    if state.get("finished") is not None:
+        lines.append(f"- Завершено: **{truthy(str(state.get('finished')))}**")
+    plan = state.get("plan")
+    if isinstance(plan, list) and plan:
+        lines += ["", "План:"] + [f"{i}. {step}" for i, step in enumerate(plan, 1)]
+    for key, label in (("summary", "Сделано"), ("next", "Следующий шаг")):
+        value = str(state.get(key) or "").strip()
+        if value:
+            lines.append(f"\n{label}: {value}")
+    return (
+        "\n".join(lines)
+        + "\n\n"
+        + STATE_MARKER
+        + "\n```json\n"
+        + json.dumps(state, indent=2, ensure_ascii=False)
+        + "\n```\n"
+    )
 
 
 PROGRESS_MARKER = "<!-- harness-progress v1 -->"

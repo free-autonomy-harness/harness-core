@@ -28,8 +28,13 @@ def main() -> int:
     api.set_variable(repo, "HARNESS_DRY_RUN", "false")
     print("[resume] pause=false failures=0 dry_run=false")
 
-    for issue in api.list_issues(repo, labels="harness:blocked"):
-        number = int(issue["number"])
+    # И failed, и blocked возвращаются в очередь: state/plan из issue говорит,
+    # продолжать итерацию (harness:continue) или начать задачу заново.
+    targets: dict[int, dict] = {}
+    for label_name in ("harness:blocked", "harness:failed"):
+        for issue in api.list_issues(repo, labels=label_name):
+            targets[int(issue["number"])] = issue
+    for number, issue in sorted(targets.items()):
         labels = issue_labels(issue)
         api.remove_label(repo, number, "harness:blocked")
         api.remove_label(repo, number, "harness:failed")

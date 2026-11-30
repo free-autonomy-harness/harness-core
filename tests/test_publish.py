@@ -18,6 +18,7 @@ from scripts.common import (
     PROGRESS_MARKER,
     parse_state_comment,
     previous_run_snapshot,
+    state_comment,
     render_prompt,
     state_comment,
     render_progress,
@@ -119,6 +120,30 @@ class PublishTest(unittest.TestCase):
         self.assertIn("агент выполняется", updated)
         self.assertIn("мин", updated)
         self.assertIn("\"url\": \"u\"", updated)
+
+    def test_resume_requeues_failed_as_continue_when_state_unfinished(self) -> None:
+        from scripts import resume
+
+        api = mock.Mock()
+        api.list_issues.side_effect = lambda repo, labels: (
+            [{"number": 9, "labels": [{"name": "harness:failed"}]}]
+            if labels == "harness:failed"
+            else []
+        )
+        api.issue_comments.return_value = [
+            {
+                "user": {"login": "free-autonomy-harness-bot[bot]"},
+                "body": state_comment(
+                    {"iteration": 2, "finished": False, "plan": ["step"]}
+                ),
+            }
+        ]
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}, clear=True),
+            mock.patch.object(resume, "GitHub", return_value=api),
+        ):
+            resume.main()
+        api.add_labels.assert_called_once_with("o/r", 9, ["harness:continue"])
 
     def test_resume_clears_pause_and_dry_run(self) -> None:
         from scripts import resume
@@ -226,18 +251,34 @@ class PublishTest(unittest.TestCase):
         self.assertIn("route=nemotron", text)
         self.assertIn("Pull request", text)
 
-    def test_post_state_records_final_iteration(self) -> None:
+    def test_post_state_upserts_and_shows_plan(self) -> None:
         core = mock.Mock()
-        state = {"iteration": 1, "finished": True, "plan": ["a"], "pr": "old"}
+        core.issue_comments.return_value = []
+        state = {"iteration": 1, "finished": True, "plan": ["a", "b"], "pr": "old"}
         post_state(core, "org/harness-core", 3, state, 2, pr_url="new")
 
         args, _ = core.comment.call_args
         self.assertEqual(args[:2], ("org/harness-core", 3))
-        posted = parse_state_comment(args[2])
+        body = args[2]
+        self.assertIn("1. a", body)
+        self.assertIn("2. b", body)
+        posted = parse_state_comment(body)
         self.assertEqual(posted["iteration"], 2)
         self.assertTrue(posted["finished"])
         self.assertEqual(posted["verify"], "ok")
         self.assertEqual(posted["pr"], "new")
+
+        # Повторный вызов обновляет тот же комментарий, а не создаёт новый.
+        core.issue_comments.return_value = [
+            {
+                "id": 55,
+                "user": {"login": "free-autonomy-harness-bot[bot]"},
+                "body": body,
+            }
+        ]
+        post_state(core, "org/harness-core", 3, state, 2, pr_url="new")
+        core.update_comment.assert_called_once()
+        self.assertEqual(core.comment.call_count, 1)
 
     def test_has_staged_changes(self) -> None:
         self.assertFalse(has_staged_changes(self.repo))

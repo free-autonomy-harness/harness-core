@@ -37,6 +37,7 @@ from publish.prepare import load_meta, load_patch, validate_meta  # noqa: E402
 from publish.revert import revert_merge  # noqa: E402
 from scripts.common import (  # noqa: E402
     MAX_ITERATIONS,
+    STATE_MARKER,
     GitHub,
     HarnessError,
     env,
@@ -303,26 +304,40 @@ def post_state(
     pr_url: str | None = None,
     head: str | None = None,
     run_id: str | None = None,
+    verify: str = "ok",
 ) -> None:
-    """Опубликовать состояние итерации, чтобы ход задачи был виден в issue."""
+    """Опубликовать состояние итерации, чтобы ход задачи был виден в issue.
+
+    Комментарий один и обновляется на месте: state, поставленный сразу после
+    take_state(), не теряется при падении guard/verify и не дублируется.
+    """
+    body = state_comment(
+        {
+            **state,
+            "iteration": iteration,
+            "verify": verify,
+            "pr": pr_url if pr_url is not None else state.get("pr"),
+            # Run ledger: по issue можно восстановить всю цепочку.
+            "run_id": run_id,
+            "head_sha": head,
+            "work_run_url": env("WORK_RUN_URL") or None,
+            "publish_run_url": env("PUBLISH_RUN_URL") or None,
+        }
+    )
     try:
-        core.comment(
-            repo,
-            issue,
-            state_comment(
-                {
-                    **state,
-                    "iteration": iteration,
-                    "verify": "ok",
-                    "pr": pr_url if pr_url is not None else state.get("pr"),
-                    # Run ledger: по issue можно восстановить всю цепочку.
-                    "run_id": run_id,
-                    "head_sha": head,
-                    "work_run_url": env("WORK_RUN_URL") or None,
-                    "publish_run_url": env("PUBLISH_RUN_URL") or None,
-                }
-            ),
-        )
+        bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+        existing = None
+        for comment in reversed(core.issue_comments(repo, issue)):
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot and author != bot:
+                continue
+            if STATE_MARKER in str(comment.get("body") or ""):
+                existing = int(comment["id"])
+                break
+        if existing is not None:
+            core.update_comment(repo, existing, body)
+        else:
+            core.comment(repo, issue, body)
     except HarnessError as exc:
         log(f"cannot post harness state: {exc}")
 
@@ -421,6 +436,12 @@ def publish(args: argparse.Namespace) -> int:
             iteration = int(state.get("iteration") or 1)
             branch = f"harness/issue-{args.issue}-continue"
             log(f"iterative task: iteration={iteration} finished={state.get('finished')}")
+            # План первой итерации должен быть виден в issue сразу, даже если
+            # guard/verify позже упадёт: иначе состояние теряется бесследно.
+            post_state(
+                core, issue_repo, args.issue, state, iteration,
+                run_id=str(args.run_id), verify="ожидаем проверок",
+            )
             if iteration > MAX_ITERATIONS:
                 return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
         # Итерация может легально не менять код (только обновить state/проверить
@@ -541,21 +562,9 @@ def publish(args: argparse.Namespace) -> int:
             core.add_labels(issue_repo, args.issue, ["harness:continue"])
             for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
                 core.remove_label(issue_repo, args.issue, label)
-            core.comment(
-                issue_repo,
-                args.issue,
-                state_comment(
-                    {
-                        **state,
-                        "iteration": iteration,
-                        "verify": "ok",
-                        "pr": state.get("pr"),
-                        "run_id": args.run_id,
-                        "head_sha": head or None,
-                        "work_run_url": env("WORK_RUN_URL") or None,
-                        "publish_run_url": env("PUBLISH_RUN_URL") or None,
-                    }
-                ),
+            post_state(
+                core, issue_repo, args.issue, state, iteration,
+                pr_url=state.get("pr"), head=head or None, run_id=str(args.run_id),
             )
             upsert_progress(
                 core, issue_repo, args.issue,
@@ -671,21 +680,9 @@ def publish(args: argparse.Namespace) -> int:
             core.add_labels(issue_repo, args.issue, ["harness:continue"])
             for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
                 core.remove_label(issue_repo, args.issue, label)
-            core.comment(
-                issue_repo,
-                args.issue,
-                state_comment(
-                    {
-                        **state,
-                        "iteration": iteration,
-                        "verify": "ok",
-                        "pr": pr.get("html_url"),
-                        "run_id": args.run_id,
-                        "head_sha": head,
-                        "work_run_url": env("WORK_RUN_URL") or None,
-                        "publish_run_url": env("PUBLISH_RUN_URL") or None,
-                    }
-                ),
+            post_state(
+                core, issue_repo, args.issue, state, iteration,
+                pr_url=pr.get("html_url"), head=head, run_id=str(args.run_id),
             )
             upsert_progress(
                 core, issue_repo, args.issue,
