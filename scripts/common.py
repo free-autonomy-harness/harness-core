@@ -103,8 +103,12 @@ def render_progress(progress: dict[str, Any]) -> str:
         item = progress.get(key) or {}
         state = str(item.get("state") or "pending")
         detail = str(item.get("detail") or "")
+        url = str(item.get("url") or "")
+        title = label
+        if url:
+            title = f"[{label}]({url})"
         suffix = f" — {detail}" if detail else ""
-        lines.append(f"- {icons.get(state, '⏳')} **{label}**: {state}{suffix}")
+        lines.append(f"- {icons.get(state, '⏳')} **{title}**: {state}{suffix}")
     return (
         "\n".join(lines)
         + "\n\n"
@@ -120,6 +124,29 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
     try:
         # Installation token не имеет права GET /user (403). Логин бота фиксирован.
         bot_login = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+        # Ссылки на Actions и PR подставляем автоматически, чтобы stages были кликабельными.
+        server = env("GITHUB_SERVER_URL", "https://github.com").rstrip("/")
+        work_repo = env("WORK_RUN_REPO") or ""
+        work_run = env("WORK_RUN_ID") or ""
+        publish_run = env("PUBLISH_RUN_ID") or ""
+        if "dispatch" in updates and work_repo and work_run:
+            updates["dispatch"].setdefault(
+                "url", f"{server}/{work_repo}/actions/runs/{work_run}"
+            )
+        if "agent" in updates and work_repo and work_run:
+            updates["agent"].setdefault(
+                "url", f"{server}/{work_repo}/actions/runs/{work_run}"
+            )
+        if "pr" in updates and env("PR_URL"):
+            updates["pr"].setdefault("url", env("PR_URL"))
+        if "external" in updates and env("VERIFY_RUN_URL"):
+            updates["external"].setdefault("url", env("VERIFY_RUN_URL"))
+        if "merge" in updates and env("PR_URL"):
+            updates["merge"].setdefault("url", env("PR_URL"))
+        if "verify" in updates and publish_run:
+            updates["verify"].setdefault(
+                "url", f"{server}/{repo}/actions/runs/{publish_run}"
+            )
         comments = api.issue_comments(repo, issue)
         progress = load_progress(comments, bot_login)
         progress.update(updates)

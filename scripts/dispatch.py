@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from datetime import datetime, timezone
@@ -215,6 +216,7 @@ def main() -> int:
         if iterative:
             api.remove_label(core_repo, number, "harness:continue")
 
+        os.environ["WORK_RUN_REPO"] = work_repo
         upsert_progress(
             api,
             core_repo,
