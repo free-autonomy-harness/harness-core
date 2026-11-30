@@ -10,13 +10,25 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common import (  # noqa: E402
+    MAX_ITERATIONS,
     GitHub,
-    HarnessError,
     env,
-    issue_labels,
     parse_state_comment,
     truthy,
 )
+
+
+def latest_bot_state(api: GitHub, repo: str, issue: int) -> dict | None:
+    """Состояние задавать может только бот — issue публичные."""
+    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+    for comment in reversed(api.issue_comments(repo, issue)):
+        author = str((comment.get("user") or {}).get("login") or "")
+        if bot and author != bot:
+            continue
+        parsed = parse_state_comment(str(comment.get("body") or ""))
+        if parsed:
+            return parsed
+    return None
 
 
 def main() -> int:
@@ -34,17 +46,26 @@ def main() -> int:
     for label_name in ("harness:blocked", "harness:failed"):
         for issue in api.list_issues(repo, labels=label_name):
             targets[int(issue["number"])] = issue
-    for number, issue in sorted(targets.items()):
-        labels = issue_labels(issue)
+    for number in sorted(targets):
+        state = latest_bot_state(api, repo, number)
+        try:
+            iteration = int(state.get("iteration") or 1) if state else 0
+        except (TypeError, ValueError):
+            iteration = 0
+        if iteration > MAX_ITERATIONS:
+            # Иначе Resume каждый раз будет возвращать ту же задачу и снова
+            # упираться в лимит. accumulated-код остаётся в -continue ветке.
+            api.comment(
+                repo,
+                number,
+                f"`core / resume`: лимит итераций ({MAX_ITERATIONS}) уже исчерпан, "
+                "задача оставлена заблокированной. Переформулируйте задачу.",
+            )
+            print(f"[resume] #{number}: iteration limit, skip")
+            continue
+
         api.remove_label(repo, number, "harness:blocked")
         api.remove_label(repo, number, "harness:failed")
-
-        state = None
-        for comment in reversed(api.issue_comments(repo, number)):
-            parsed = parse_state_comment(str(comment.get("body") or ""))
-            if parsed:
-                state = parsed
-                break
         resume_label = (
             "harness:continue"
             if state and not truthy(str(state.get("finished")))

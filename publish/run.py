@@ -127,7 +127,7 @@ def record_failure(
         body += f"\nRun: {run_url}\n"
     try:
         core.add_labels(issue_repo, issue_number, ["harness:failed"])
-        for label in ("harness:active", "harness:task", "harness:dry-run"):
+        for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels"):
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
@@ -219,13 +219,20 @@ def record_success(
     route: str | None,
     files: list[str],
     verify_report: dict[str, Any],
+    external_enabled: bool = True,
 ) -> None:
+    success_updates: dict[str, Any] = {
+        "merge": {"state": "done", "detail": f"PR #{pr['number']} замержен"},
+    }
+    if external_enabled:
+        success_updates["external"] = {
+            "state": "done", "detail": "внешняя проверка пройдена"
+        }
     upsert_progress(
         core,
         issue_repo,
         issue_number,
-        external={"state": "done", "detail": "внешняя проверка пройдена"},
-        merge={"state": "done", "detail": f"PR #{pr['number']} замержен"},
+        **success_updates,
         done={
             "state": "done",
             "detail": "issue закрыта после merge",
@@ -252,6 +259,7 @@ def record_success(
             "harness:failed",
             "harness:blocked",
             "harness:needs-approval",
+            "harness:needs-labels",
             "harness:dry-run",
             "harness:task",
         ):
@@ -286,7 +294,7 @@ def record_approval(
         body += f"\n\nRun: {run_url}"
     try:
         core.add_labels(issue_repo, issue_number, ["harness:needs-approval"])
-        for label in ("harness:active", "harness:task", "harness:dry-run"):
+        for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels"):
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
@@ -346,16 +354,16 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
     body = (
         f"## Harness: лимит итераций\n\n"
         f"Задача не завершена за {MAX_ITERATIONS} прогонов (текущий: {iteration}). "
-        "Добавлен `harness:blocked`. Разберите план и состояние в комментариях, "
-        "затем `core / resume`."
+        "Добавлен `harness:blocked`. Это конечное состояние: `core / resume` "
+        "не будет бесконечно перезапускать ту же задачу. Разберите план и "
+        "состояние в комментариях и переформулируйте задачу."
     )
     if run_url:
         body += f"\n\nRun: {run_url}"
     try:
         core.add_labels(repo, issue, ["harness:blocked", "harness:failed"])
-        # `harness:continue` сохраняем: в нём находится накопленный патч, и resume
-        # должен продолжить с -continue, а не с чистого main.
-        for label in ("harness:active", "harness:task"):
+        # Лимит итераций —terminal: continue снимаем, иначе resume зациклится.
+        for label in ("harness:active", "harness:task", "harness:continue"):
             core.remove_label(repo, issue, label)
         core.comment(repo, issue, body)
     except HarnessError as exc:
@@ -384,6 +392,11 @@ def publish(args: argparse.Namespace) -> int:
     publish_url = env("PUBLISH_RUN_URL") or run_url
     # Ссылки на этапы в issue: publish/PR/verify становятся кликабельными.
     os.environ["PUBLISH_RUN_ID"] = str(env("GITHUB_RUN_ID") or "")
+    if env("VERIFY_REPO"):
+        os.environ["VERIFY_RUN_URL"] = (
+            f"{env('GITHUB_SERVER_URL', 'https://github.com').rstrip('/')}"
+            f"/{env('VERIFY_REPO')}/actions/workflows/verify.yml"
+        )
 
     core = GitHub(core_token)
     target_api = GitHub(target_token)
@@ -560,7 +573,7 @@ def publish(args: argparse.Namespace) -> int:
                     core.set_variable(issue_repo, FAILURE_VAR, "0")
                     return 0
             core.add_labels(issue_repo, args.issue, ["harness:continue"])
-            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
+            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels", "harness:failed"):
                 core.remove_label(issue_repo, args.issue, label)
             post_state(
                 core, issue_repo, args.issue, state, iteration,
@@ -637,11 +650,6 @@ def publish(args: argparse.Namespace) -> int:
             log(f"cannot post verify report to PR: {exc}")
 
         verify_repo = env("VERIFY_REPO") or ""
-        if verify_repo:
-            os.environ["VERIFY_RUN_URL"] = (
-                f"{env('GITHUB_SERVER_URL', 'https://github.com').rstrip('/')}"
-                f"/{verify_repo}/actions/workflows/verify.yml"
-            )
         if external_enabled:
             GitHub(env("VERIFY_TOKEN") or "").post(
                 f"/repos/{verify_repo}/dispatches",
@@ -678,7 +686,7 @@ def publish(args: argparse.Namespace) -> int:
         # а после ближайшего прогона с finished=true пройдёт обычный merge.
         if state and not truthy(str(state.get("finished"))):
             core.add_labels(issue_repo, args.issue, ["harness:continue"])
-            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
+            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels", "harness:failed"):
                 core.remove_label(issue_repo, args.issue, label)
             post_state(
                 core, issue_repo, args.issue, state, iteration,

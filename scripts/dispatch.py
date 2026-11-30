@@ -74,6 +74,12 @@ def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
     resumed = 0
     for issue in api.list_issues(core_repo, labels="harness:publish"):
         number = int(issue["number"])
+        # Повтор publish с force_merge — тоже запись в main: тот же gate.
+        association = str(issue.get("author_association") or "").upper()
+        if association not in ALLOWED_TASK_AUTHORS:
+            api.remove_label(core_repo, number, "harness:publish")
+            api.comment(core_repo, number, "Publish отклонён: автор не доверен.")
+            continue
         target = target_alias(issue_labels(issue))
         if not target:
             api.comment(core_repo, number, "Нет label `target:<alias>` для повтора publish.")

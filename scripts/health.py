@@ -81,9 +81,13 @@ def main() -> int:
 
     heartbeat(api, repo, labels["active"])
 
+    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
     for issue in labels["continue"]:
         state = None
         for comment in reversed(api.issue_comments(repo, int(issue["number"]))):
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot and author != bot:
+                continue
             parsed = parse_state_comment(str(comment.get("body") or ""))
             if parsed:
                 state = parsed
