@@ -111,6 +111,7 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `harness:dry-run` | PR создан без merge |
 | `allow-tests` | разрешить менять tests |
 | `allow-deps` | разрешить менять зависимости |
+| `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
 | `target:sandbox` | target sandbox |
 | `target:core` | target core |
 
@@ -119,17 +120,26 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 Для `harness-core` и `harness-sandbox`:
 
 - Require a pull request before merging.
-- Require status checks: `harness/verify`.
+- Require status checks:
+  - `harness/verify` (commit status от `core/publish`);
+  - `external/verify` (commit status от `harness-verify`);
+  - для `harness-core` ещё `test` — это **имя job** в `.github/workflows/ci.yml`,
+    а не имя workflow `ci`.
 - «Require branches to be up to date» можно не включать: harness не делает update-branch.
-- Для `harness-core` дополнительно `ci` (workflow `.github/workflows/ci.yml`).
 - Allow squash merging; merge commit и rebase можно выключить.
 - Restrict direct pushes (включить branch protection / ruleset).
 - Не требовать approvals: PR создаёт bot, approve будет только для kernel.
 - Не включать «Require signed commits»: bot-коммиты не подписаны.
 
-Для `harness-work`: PR + `ci`, direct push запрещён.
+Для `harness-work`: PR + `test`, direct push запрещён. Для `harness-verify`:
+PR + `verify` (имя job в `verify.yml`).
 
 Важно: branch protection не должна требовать `harness/verify` на `harness-work`.
+
+Настройки применяет `manage / settings` из `manage-settings/settings.yml` — там
+же находятся актуальные списки required checks. `enforce_admins: false` означает,
+что администраторы GitHub всё же могут обойти protection: это осознанный компромисс,
+не «полный запрет direct push».
 
 ## 6. Первый push
 

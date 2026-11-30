@@ -81,6 +81,10 @@ def wait_for_checks(
         ]
         if failing:
             return False, f"native CI failed: {', '.join(str(x) for x in failing)}"
+        if our and our.get("state") in ("failure", "error"):
+            return False, f"{CONTEXT} failed: {our.get('description') or our.get('state')}"
+        if external and external.get("state") in ("failure", "error"):
+            return False, f"{EXTERNAL_CONTEXT} failed: {external.get('description') or external.get('state')}"
         if our is None:
             last = f"{CONTEXT} status is missing"
         elif our.get("state") != "success":

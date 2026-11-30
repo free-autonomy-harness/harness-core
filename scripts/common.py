@@ -169,10 +169,10 @@ class GitHub:
         while len(out) < limit:
             query["page"] = str(page)
             path = f"/repos/{repo}/issues?{urllib.parse.urlencode(query)}"
-            batch = self.get(path) or []
-            batch = [x for x in batch if "pull_request" not in x]
+            raw = self.get(path) or []
+            batch = [x for x in raw if "pull_request" not in x]
             out.extend(batch)
-            if len(batch) < 100:
+            if len(raw) < 100:
                 break
             page += 1
         return out[:limit]
@@ -304,8 +304,16 @@ class GitHub:
             params["head"] = head
         if base:
             params["base"] = base
-        query = urllib.parse.urlencode(params)
-        return self.get(f"/repos/{repo}/pulls?{query}") or []
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            params["page"] = str(page)
+            batch = self.get(f"/repos/{repo}/pulls?{urllib.parse.urlencode(params)}") or []
+            out.extend(batch)
+            if len(batch) < 100:
+                break
+            page += 1
+        return out
 
     def update_pull(self, repo: str, number: int, **fields: Any) -> dict[str, Any]:
         return self.patch(f"/repos/{repo}/pulls/{number}", fields)
@@ -398,6 +406,24 @@ def truthy(value: str | None) -> bool:
     return str(value or "").strip().lower() in {"1", "true", "yes", "on"}
 
 
+def redact_secrets(text: str) -> str:
+    """Вырезать значения секретов перед публикацией в issue/PR (всё публично)."""
+    out = text
+    seen: set[str] = set()
+    for name, value in os.environ.items():
+        upper = name.upper()
+        if not (
+            upper.endswith(("_TOKEN", "_KEY", "_SECRET", "_PRIVATE_KEY"))
+            or upper in {"GH_TOKEN", "GITHUB_TOKEN", "APP_PRIVATE_KEY"}
+        ):
+            continue
+        if not value or len(value) < 8 or value in seen:
+            continue
+        seen.add(value)
+        out = out.replace(value, "***")
+    return out
+
+
 def issue_labels(issue: dict[str, Any]) -> list[str]:
     return [x["name"] if isinstance(x, dict) else str(x) for x in issue.get("labels", [])]
 
@@ -410,6 +436,8 @@ def target_alias(labels: Iterable[str]) -> str | None:
 
 
 def load_target(alias: str) -> dict[str, Any]:
+    if not re.fullmatch(r"[a-z0-9_-]+", str(alias)):
+        raise HarnessError(f"invalid target alias {alias!r}")
     path = TARGETS_DIR / f"{alias}.yml"
     if not path.exists():
         raise HarnessError(f"unknown target {alias!r}: {path} not found")

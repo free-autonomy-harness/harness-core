@@ -6,6 +6,7 @@ import shutil
 import sys
 import tempfile
 import time
+import urllib.parse
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from publish.apply import clone_target  # noqa: E402
-from scripts.common import GitHub, HarnessError  # noqa: E402
+from scripts.common import GitHub, GitHubError, HarnessError  # noqa: E402
 from verify.run import verify  # noqa: E402
 
 
@@ -39,6 +40,29 @@ def merge_pr(
             last_error = exc
         time.sleep(5 * attempt)
     raise HarnessError(f"merge failed after {retries} attempts: {last_error}")
+
+
+def wait_for_ref(
+    api: GitHub,
+    repo: str,
+    ref: str,
+    sha: str,
+    *,
+    timeout: int = 120,
+    poll: int = 5,
+) -> bool:
+    """Дождаться, пока ветка действительно укажет на замерженный коммит."""
+    deadline = time.monotonic() + timeout
+    quoted = urllib.parse.quote(ref, safe="")
+    while time.monotonic() < deadline:
+        try:
+            data = api.get(f"/repos/{repo}/git/ref/heads/{quoted}") or {}
+            if str(data.get("object", {}).get("sha") or "") == sha:
+                return True
+        except GitHubError:
+            pass
+        time.sleep(poll)
+    return False
 
 
 def verify_ref(

@@ -10,7 +10,6 @@ import argparse
 import shutil
 import sys
 import tempfile
-import time
 import traceback
 from pathlib import Path
 from typing import Any
@@ -31,7 +30,7 @@ from publish.apply import (  # noqa: E402
     push_branch,
     take_state,
 )
-from publish.merge import merge_pr, post_merge_verify  # noqa: E402
+from publish.merge import merge_pr, post_merge_verify, wait_for_ref  # noqa: E402
 from publish.pr import close_pr, create_pr, find_open_pr, set_status, wait_for_checks  # noqa: E402
 from publish.prepare import load_meta, load_patch, validate_meta  # noqa: E402
 from publish.revert import revert_merge  # noqa: E402
@@ -42,6 +41,7 @@ from scripts.common import (  # noqa: E402
     env,
     issue_labels,
     load_target,
+    redact_secrets,
     state_comment,
     truncate,
     truthy,
@@ -88,7 +88,7 @@ def record_failure(
             log(f"cannot delete branch: {exc}")
 
     body = "## Harness: ошибка\n\n"
-    body += f"```\n{truncate(reason, 6000)}\n```\n"
+    body += f"```\n{redact_secrets(truncate(reason, 6000))}\n```\n"
     if run_url:
         body += f"\nRun: {run_url}\n"
     try:
@@ -185,10 +185,7 @@ def record_approval(
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
         log(f"cannot update approval issue: {exc}")
-    try:
-        core.set_variable(issue_repo, FAILURE_VAR, "0")
-    except HarnessError as exc:
-        log(f"cannot reset failure counter: {exc}")
+    # Approve — не успешное завершение задачи: счётчик ошибок не сбрасываем.
 
 
 def post_state(
@@ -199,6 +196,8 @@ def post_state(
     iteration: int,
     *,
     pr_url: str | None = None,
+    head: str | None = None,
+    run_id: str | None = None,
 ) -> None:
     """Опубликовать состояние итерации, чтобы ход задачи был виден в issue."""
     try:
@@ -211,6 +210,11 @@ def post_state(
                     "iteration": iteration,
                     "verify": "ok",
                     "pr": pr_url if pr_url is not None else state.get("pr"),
+                    # Run ledger: по issue можно восстановить всю цепочку.
+                    "run_id": run_id,
+                    "head_sha": head,
+                    "work_run_url": env("WORK_RUN_URL") or None,
+                    "publish_run_url": env("PUBLISH_RUN_URL") or None,
                 }
             ),
         )
@@ -229,7 +233,9 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
         body += f"\n\nRun: {run_url}"
     try:
         core.add_labels(repo, issue, ["harness:blocked", "harness:failed"])
-        for label in ("harness:active", "harness:continue", "harness:task"):
+        # `harness:continue` сохраняем: в нём находится накопленный патч, и resume
+        # должен продолжить с -continue, а не с чистого main.
+        for label in ("harness:active", "harness:task"):
             core.remove_label(repo, issue, label)
         core.comment(repo, issue, body)
     except HarnessError as exc:
@@ -308,6 +314,7 @@ def publish(args: argparse.Namespace) -> int:
         # Итерация может легально не менять код (только обновить state/проверить
         # интеграцию). Тогда guard на пустом diff падать не должен.
         state_only = state is not None and not has_staged_changes(target_dir)
+        reuse_pr_only = False
 
         # Перечитываем labels: пользователь мог добавить allow-tests/allow-deps
         # уже после dispatch.
@@ -352,20 +359,47 @@ def publish(args: argparse.Namespace) -> int:
         if state_only:
             core.set_variable(issue_repo, FAILURE_VAR, "0")
             if truthy(str(state.get("finished"))):
-                post_state(core, issue_repo, args.issue, state, iteration)
-                core.add_labels(issue_repo, args.issue, ["harness:done"])
-                for label in (
-                    "harness:active", "harness:continue", "harness:task",
-                    "harness:dry-run", "harness:failed", "harness:needs-approval",
-                ):
-                    core.remove_label(issue_repo, args.issue, label)
-                core.comment(
-                    issue_repo,
-                    args.issue,
-                    "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
-                    "verify пройден на текущей версии. Задача закрыта без нового PR.",
+                post_state(
+                    core, issue_repo, args.issue, state, iteration,
+                    head=head or None, run_id=args.run_id,
                 )
-                return 0
+                # Накопленный код лежит в PR прошлой итерации. Закрывать issue
+                # нельзя, пока этот PR не замержен: иначе задача «успешна»,
+                # а main не получил ни одного файла.
+                existing = find_open_pr(target_api, target_repo, head=branch, base=branch_name)
+                if existing:
+                    pr = existing
+                    head = str(existing.get("head", {}).get("sha") or "")
+                    reuse_pr_only = True
+                    log(f"final state-only iteration: finishing PR #{pr['number']}")
+                elif state.get("pr"):
+                    core.add_labels(issue_repo, args.issue, ["harness:failed"])
+                    for label in ("harness:active", "harness:continue", "harness:dry-run"):
+                        core.remove_label(issue_repo, args.issue, label)
+                    core.comment(
+                        issue_repo,
+                        args.issue,
+                        "## Harness: ошибка\n\nФинальная итерация не изменила файлы, "
+                        f"но PR {state.get('pr')} из прошлой итерации не найден открытым. "
+                        "Issue оставлен открытым — проверьте PR вручную.",
+                    )
+                    return 0
+                else:
+                    # Код никогда не создавался: закрывать без merge безопасно.
+                    core.add_labels(issue_repo, args.issue, ["harness:done"])
+                    for label in (
+                        "harness:active", "harness:continue", "harness:task",
+                        "harness:dry-run", "harness:failed", "harness:needs-approval",
+                    ):
+                        core.remove_label(issue_repo, args.issue, label)
+                    core.comment(
+                        issue_repo,
+                        args.issue,
+                        "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
+                        "verify пройден, PR не 요구ется — задача закрыта без PR.",
+                    )
+                    core.set_variable(issue_repo, FAILURE_VAR, "0")
+                    return 0
             core.add_labels(issue_repo, args.issue, ["harness:continue"])
             for label in ("harness:active", "harness:task", "harness:dry-run", "harness:failed"):
                 core.remove_label(issue_repo, args.issue, label)
@@ -378,6 +412,10 @@ def publish(args: argparse.Namespace) -> int:
                         "iteration": iteration,
                         "verify": "ok",
                         "pr": state.get("pr"),
+                        "run_id": args.run_id,
+                        "head_sha": head or None,
+                        "work_run_url": env("WORK_RUN_URL") or None,
+                        "publish_run_url": env("PUBLISH_RUN_URL") or None,
                     }
                 ),
             )
@@ -385,34 +423,59 @@ def publish(args: argparse.Namespace) -> int:
             return 0
 
         message = f"harness: {title} (#{args.issue})"
-        commit_all(target_dir, message)
-        head = head_sha(target_dir)
+        if not reuse_pr_only:
+            commit_all(target_dir, message)
+            head = head_sha(target_dir)
 
-        # Повторный publish того же artifact (например, после снятия dry-run)
-        # не должен падать с «PR already exists»: используем открытый PR и
-        # обновляем его ветку, если коммит пересоздан.
-        existing = find_open_pr(target_api, target_repo, head=branch, base=branch_name)
-        if existing:
-            log(f"reusing open PR #{existing['number']} for {branch}")
-            push_branch(target_dir, branch, target_token, force=True)
-            pr = existing
-        else:
-            push_branch(target_dir, branch, target_token)
-            pr = create_pr(
-                target_api,
-                target_repo,
-                title=message,
-                head=branch,
-                base=branch_name,
-                body=(
-                    f"Closes #{args.issue}\n\n"
-                    f"Target: `{args.target}`\n"
-                    f"Route: `{route or 'unknown'}`\n"
-                    f"Base SHA: `{base_sha}`\n\n"
-                    "Generated by harness. Guard and verify passed before PR creation."
-                ),
-            )
+            # Повторный publish того же artifact (например, после снятия dry-run)
+            # не должен падать с «PR already exists»: используем открытый PR и
+            # обновляем его ветку, если коммит пересоздан.
+            existing = find_open_pr(target_api, target_repo, head=branch, base=branch_name)
+            if existing:
+                log(f"reusing open PR #{existing['number']} for {branch}")
+                push_branch(target_dir, branch, target_token, force=True)
+                pr = existing
+            else:
+                push_branch(target_dir, branch, target_token)
+                pr = create_pr(
+                    target_api,
+                    target_repo,
+                    title=message,
+                    head=branch,
+                    base=branch_name,
+                    body=(
+                        f"Closes #{args.issue}\n\n"
+                        f"Target: `{args.target}`\n"
+                        f"Route: `{route or 'unknown'}`\n"
+                        f"Model: `{meta.get('model') or 'unknown'}`\n"
+                        f"Attempts: {len(meta.get('attempts') or [])}\n"
+                        f"Base SHA: `{base_sha}`\n\n"
+                        "Generated by harness. Guard and verify passed before PR creation."
+                    ),
+                )
         set_status(target_api, target_repo, head, "success", "guard + verify passed", publish_url)
+
+        # Отчёт проверок в PR: раньше verify-json удалялся вместе с tempdir.
+        checks_line = ", ".join(
+            f"{c['name']}={'ok' if c['ok'] else 'fail'}"
+            for c in verify_report.get("checks", [])
+        )
+        try:
+            target_api.post(
+                f"/repos/{target_repo}/issues/{int(pr['number'])}/comments",
+                {
+                    "body": redact_secrets(
+                        "## Harness verify\n\n"
+                        f"- Guard: {'ok' if guard_report['ok'] else 'fail'}\n"
+                        f"- Verify: {checks_line or '—'}\n"
+                        f"- Files: {', '.join(guard_report.get('files', [])) or '—'}\n"
+                        f"- State: iteration {iteration}, finished={state.get('finished') if state else 'n/a'}\n"
+                        f"- Publish: {publish_url}"
+                    )
+                },
+            )
+        except HarnessError as exc:
+            log(f"cannot post verify report to PR: {exc}")
 
         verify_repo = env("VERIFY_REPO") or ""
         verify_token = env("VERIFY_TOKEN") or ""
@@ -439,7 +502,7 @@ def publish(args: argparse.Namespace) -> int:
         # Финальная итерация тоже оставляет state в issue: иначе последний
         # план/summary теряется и по комментариям нельзя восстановить число
         # прогонов (при finished=true publish уходит сразу к merge/dry-run).
-        if state and truthy(str(state.get("finished"))):
+        if state and truthy(str(state.get("finished"))) and not reuse_pr_only:
             post_state(
                 core,
                 issue_repo,
@@ -447,6 +510,8 @@ def publish(args: argparse.Namespace) -> int:
                 state,
                 iteration,
                 pr_url=pr.get("html_url"),
+                head=head,
+                run_id=args.run_id,
             )
 
         # Многошаговая задача: PR остаётся открытым, состояние уходит в issue,
@@ -464,6 +529,10 @@ def publish(args: argparse.Namespace) -> int:
                         "iteration": iteration,
                         "verify": "ok",
                         "pr": pr.get("html_url"),
+                        "run_id": args.run_id,
+                        "head_sha": head,
+                        "work_run_url": env("WORK_RUN_URL") or None,
+                        "publish_run_url": env("PUBLISH_RUN_URL") or None,
                     }
                 ),
             )
@@ -517,7 +586,15 @@ def publish(args: argparse.Namespace) -> int:
             message=f"Harness issue #{args.issue}, route {route or 'unknown'}",
         )
         merge_sha = str(merge_result.get("sha") or "")
-        time.sleep(3)
+        # GitHub отдаёт merge API раньше, чем обновляет git-ref. Verify должен
+        # читать именно замерженное дерево, а не прежний tip ветки.
+        if merge_sha and not wait_for_ref(
+            target_api, target_repo, branch_name, merge_sha,
+            timeout=int(env("MERGE_REF_WAIT_SECONDS", "120")),
+        ):
+            raise HarnessError(
+                f"branch {branch_name} did not reach merge sha {merge_sha[:12]} in time"
+            )
 
         post = post_merge_verify(target_repo, branch_name, manifest, target_token)
         write_json(workdir / "post-merge-verify.json", post)

@@ -62,9 +62,14 @@ def run_check(workdir: Path, check: dict[str, Any], env: dict[str, str]) -> dict
 
 
 def verify(workdir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    env = os.environ.copy()
-    env.setdefault("CI", "1")
-    env["HARNESS_TARGET"] = str(manifest.get("alias", ""))
+    # Проверки выполняют команды из манифеста: не передаём им токены раннера.
+    env = {
+        "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+        "HOME": os.environ.get("HOME", "/tmp"),
+        "LANG": os.environ.get("LANG", "C.UTF-8"),
+        "CI": "1",
+        "HARNESS_TARGET": str(manifest.get("alias", "")),
+    }
     results = [run_check(workdir, check, env) for check in manifest.get("verify", [])]
     return {
         "ok": all(item["ok"] for item in results),

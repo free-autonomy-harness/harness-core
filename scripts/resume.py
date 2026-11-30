@@ -9,7 +9,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, HarnessError, env, issue_labels  # noqa: E402
+from scripts.common import (  # noqa: E402
+    GitHub,
+    HarnessError,
+    env,
+    issue_labels,
+    parse_state_comment,
+    truthy,
+)
 
 
 def main() -> int:
@@ -24,11 +31,23 @@ def main() -> int:
         labels = issue_labels(issue)
         api.remove_label(repo, number, "harness:blocked")
         api.remove_label(repo, number, "harness:failed")
-        api.add_labels(repo, number, ["harness:task"])
+
+        state = None
+        for comment in reversed(api.issue_comments(repo, number)):
+            parsed = parse_state_comment(str(comment.get("body") or ""))
+            if parsed:
+                state = parsed
+                break
+        resume_label = (
+            "harness:continue"
+            if state and not truthy(str(state.get("finished")))
+            else "harness:task"
+        )
+        api.add_labels(repo, number, [resume_label])
         api.comment(
             repo,
             number,
-            "`core / resume`: блокировка снята, задача возвращена в очередь (`harness:task`).",
+            f"`core / resume`: блокировка снята, задача возвращена в очередь (`{resume_label}`).",
         )
         print(f"[resume] unblocked #{number}")
     return 0

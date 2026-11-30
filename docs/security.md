@@ -37,7 +37,8 @@
   - deny клиентских секретов в добавленных строках: `import.meta.env.*KEY`,
     `VITE_*_KEY/TOKEN/SECRET`, `process.env.*KEY` и т.п.;
   - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены);
-  - symlinks, submodules, binary, файлы > 1 МБ;
+  - symlinks, submodules, binary, файлы > 1 МБ; исключение — `assets/*.png/jpg/jpeg/webp/gif`
+    с лейблом `allow-assets` и лимитом 1 МБ;
   - max 300 файлов / 2 МБ патча / 20k строк;
   - gitleaks по дереву (v8.30.1 в publish workflow);
 - gitleaks в `work/agent` (ранний скан workspace до artifact);
@@ -51,8 +52,9 @@
 - В логах ключи редактируются.
 - **Egress allowlist**: контейнер запускается с `--cap-add=NET_ADMIN,NET_RAW`
   и кастомным entrypoint (`work/scripts/egress-allowlist.sh`), который
-  настраивает iptables: default DROP OUTPUT, разрешены только ESTABLISHED/RELATED,
-  loopback, DNS (UDP/TCP 53) и HTTPS (443) к API провайдеров:
+  настраивает iptables/ip6tables: default DROP OUTPUT (IPv4 и IPv6), разрешены
+  только ESTABLISHED/RELATED, loopback, DNS (UDP/TCP 53), HTTP (80) и HTTPS (443)
+  к API провайдеров и источникам легальных ассетов:
   - NVIDIA NIM: `integrate.api.nvidia.com` (все модели идут сюда)
   Плюс `models.dev` (метаданные провайдеров), `registry.npmjs.org`,
   `pypi.org`, `files.pythonhosted.org` для зависимостей.

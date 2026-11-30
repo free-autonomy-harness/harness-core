@@ -50,11 +50,32 @@ def revert_merge(
             f"Автоматический revert.\n\nПричина: {reason}\n\nИсходный merge: {merge_sha}",
         )
         set_status(api, repo, sha, "success", "revert to last known good", run_url)
+
+        verify_repo = env("VERIFY_REPO") or ""
+        verify_token = env("VERIFY_TOKEN") or ""
+        external_enabled = bool(
+            verify_repo and verify_token and manifest.get("require_external_verify", False)
+        )
+        if external_enabled:
+            # Revert не имеет artifact: проверяем уже запушенный коммит.
+            GitHub(verify_token).post(
+                f"/repos/{verify_repo}/dispatches",
+                {
+                    "event_type": "verify-ref",
+                    "client_payload": {
+                        "mode": "ref",
+                        "target": manifest.get("alias") or repo.split("/", 1)[-1],
+                        "target_repo": repo,
+                        "head_sha": sha,
+                    },
+                },
+            )
         ok, message = wait_for_checks(
             api,
             repo,
             sha,
             require_native_ci=bool(manifest.get("require_native_ci", True)),
+            require_external=external_enabled,
             timeout=int(env("REVERT_WAIT_SECONDS", "600")),
         )
         if not ok:

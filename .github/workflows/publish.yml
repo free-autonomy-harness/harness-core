@@ -51,13 +51,15 @@ jobs:
         id: target
         run: |
           python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
           from scripts.common import load_target
-          repo = load_target("${{ inputs.target }}")["repo"]
+          repo = load_target(os.environ["TARGET_ALIAS"])["repo"]
           print("repo=" + repo)
           print("name=" + repo.split("/", 1)[1])
           PY
           echo "work_name=${WORK_REPO#*/}" >> "$GITHUB_OUTPUT"
         env:
+          TARGET_ALIAS: ${{ inputs.target }}
           WORK_REPO: ${{ inputs.work_repo }}
 
       - name: Resolve verify repo
@@ -76,7 +78,7 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.verify.outputs.name }}
-          # repository_dispatch требует Contents: write (Actions单独不足以 create dispatch).
+          # repository_dispatch требует Contents: write (одних Actions недостаточно).
           permission-contents: write
           permission-actions: write
 
@@ -133,6 +135,7 @@ jobs:
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
       - name: Publish
+        id: publish
         env:
           ISSUE_REPO: ${{ github.repository }}
           TARGET_REPO: ${{ steps.target.outputs.repo }}
@@ -151,3 +154,19 @@ jobs:
             --target "${{ inputs.target }}" \
             --issue "${{ inputs.issue }}" \
             --run-id "${{ inputs.run_id }}"
+
+      - name: Job summary
+        if: always()
+        env:
+          TARGET: ${{ inputs.target }}
+          ISSUE: ${{ inputs.issue }}
+          RUN_ID: ${{ inputs.run_id }}
+          OUTCOME: ${{ steps.publish.outcome }}
+        run: |
+          {
+            echo "## core / publish"
+            echo "- target: \`$TARGET\`"
+            echo "- issue: #$ISSUE"
+            echo "- work run: $RUN_ID"
+            echo "- outcome: $OUTCOME"
+          } >> "$GITHUB_STEP_SUMMARY"

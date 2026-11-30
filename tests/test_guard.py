@@ -109,10 +109,38 @@ class GuardTest(unittest.TestCase):
         self.assertTrue(any("node_modules" in v for v in report["violations"]))
         self.assertTrue(any("dist" in v for v in report["violations"]))
 
+    def test_asset_allowed_with_label(self) -> None:
+        assets = self.repo / "assets"
+        assets.mkdir()
+        (assets / "fuji.png").write_bytes(b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR" + b"0" * 100)
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        report = self.run_guard(labels={"allow-assets"})
+        self.assertTrue(report["ok"], report["violations"])
+
     def test_client_secret_pattern_denied(self) -> None:
         (self.repo / "app.js").write_text(
             "const key = import.meta.env.VITE_NVIDIA_API_KEY;\n", encoding="utf-8"
         )
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("client-side secret" in v for v in report["violations"]))
+
+    def test_rename_of_denied_path_is_detected(self) -> None:
+        workflows = self.repo / ".github" / "workflows"
+        workflows.mkdir(parents=True)
+        (workflows / "ci.yml").write_text("name: ci\n", encoding="utf-8")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "workflow")
+        target = self.repo / "workflows"
+        target.mkdir()
+        git(self.repo, "mv", ".github/workflows/ci.yml", "workflows/ci.yml")
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any(".github/workflows" in v for v in report["violations"]))
+
+    def test_added_line_starting_with_plus_is_scanned(self) -> None:
+        (self.repo / "app.js").write_text('++VITE_API_KEY = "x";\n', encoding="utf-8")
         report = self.run_guard()
         self.assertFalse(report["ok"])
         self.assertTrue(any("client-side secret" in v for v in report["violations"]))

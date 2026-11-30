@@ -44,19 +44,21 @@ def age_minutes(issue: dict) -> float:
 
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     """Снять застрявший active, если прогон не завершился за отведённое время."""
-    limit = float(env("WATCHDOG_MINUTES", "90"))
+    # work/agent имеет таймаут 115 мин: watchdog не должен срабатывать раньше.
+    limit = float(env("WATCHDOG_MINUTES", "130"))
     issue = active[0]
     minutes = age_minutes(issue)
     if minutes < limit:
         return False
     number = int(issue["number"])
     api.remove_label(repo, number, "harness:active")
-    api.add_labels(repo, number, ["harness:task", "harness:failed"])
+    api.add_labels(repo, number, ["harness:failed"])
     api.comment(
         repo,
         number,
         f"## Watchdog\n\n`harness:active` висел {minutes:.0f} мин (лимит {limit:.0f}). "
-        "Задача возвращена в очередь с `harness:failed`. Проверьте `work / agent`.",
+        "Задача помечена `harness:failed` и не будет перезапущена автоматически: "
+        "проверьте `work / agent`, затем верните `harness:task` вручную.",
     )
     log(f"watchdog: reset stale active #{number} ({minutes:.0f}m)")
     return True
@@ -165,7 +167,7 @@ def main() -> int:
             log(f"issue #{number}: author {association} is not allowed, skipped")
             continue
         labels = issue_labels(issue)
-        if "harness:blocked" in labels:
+        if "harness:blocked" in labels or "harness:failed" in labels:
             continue
         target = target_alias(labels)
         if not target:

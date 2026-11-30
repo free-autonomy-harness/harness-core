@@ -82,6 +82,20 @@ class PublishTest(unittest.TestCase):
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
 
+    def test_wait_for_checks_fails_fast_on_bad_status(self) -> None:
+        api = mock.Mock()
+        api.combined_status.return_value = {
+            "statuses": [{"context": "harness/verify", "state": "failure"}]
+        }
+        api.check_runs.return_value = []
+        with mock.patch("publish.pr.time.sleep") as sleep:
+            ok, message = wait_for_checks(
+                api, "org/repo", "abc", require_native_ci=False
+            )
+        self.assertFalse(ok)
+        self.assertIn("harness/verify", message)
+        sleep.assert_not_called()
+
     def test_wait_for_checks_requires_external_status(self) -> None:
         api = mock.Mock()
         api.combined_status.return_value = {

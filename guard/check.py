@@ -42,8 +42,24 @@ def load_rules(path: Path) -> dict[str, Any]:
 
 
 def changed_paths(repo: Path) -> list[str]:
-    proc = git(repo, "diff", "--cached", "--name-only", "-z")
-    return [p for p in proc.stdout.split("\0") if p]
+    """Все затронутые пути, включая оба конца rename (иначе deny обходится)."""
+    proc = git(repo, "diff", "--cached", "--name-status", "-z")
+    parts = [p for p in proc.stdout.split("\0")]
+    paths: list[str] = []
+    i = 0
+    while i < len(parts):
+        status = parts[i]
+        i += 1
+        if not status:
+            continue
+        if status.startswith(("R", "C")):
+            if i + 1 < len(parts):
+                paths.extend([parts[i], parts[i + 1]])
+                i += 2
+        elif i < len(parts):
+            paths.append(parts[i])
+            i += 1
+    return [p for p in paths if p]
 
 
 def file_mode(repo: Path, path: str) -> str | None:
@@ -94,7 +110,11 @@ def added_lines(patch_path: Path | None) -> list[str]:
         return []
     lines: list[str] = []
     for line in patch_path.read_text(encoding="utf-8", errors="replace").splitlines():
-        if line.startswith("+") and not line.startswith("+++"):
+        # Заголовки diff — `+++ b/file` / `+++/dev/null`; добавленная строка
+        # исходника, начинающаяся с `++`, даёт diff-строку `+++...` без пробела.
+        if line.startswith("+") and not (
+            line.startswith("+++ ") or line == "+++/dev/null"
+        ):
             lines.append(line[1:])
     return lines
 
@@ -165,14 +185,22 @@ def check(
         if mode == "160000" and rules.get("deny_submodules", True):
             violations.append(f"submodule denied: {path}")
 
+        asset = (
+            matches_any(path, rules.get("asset_paths", []))
+            and "allow-assets" in labels
+        )
         added, deleted = stats.get(path, (None, None))
-        if rules.get("deny_binary", True) and (added is None or deleted is None):
+        if rules.get("deny_binary", True) and (added is None or deleted is None) and not asset:
             violations.append(f"binary file denied: {path}")
 
         full = repo / path
         if full.is_file() and not full.is_symlink():
             size = full.stat().st_size
-            max_file = int(limits.get("max_file_bytes", 1024 * 1024))
+            max_file = int(
+                rules.get("max_asset_bytes", 1024 * 1024)
+                if asset
+                else limits.get("max_file_bytes", 1024 * 1024)
+            )
             if rules.get("deny_large_files", True) and size > max_file:
                 violations.append(f"file too large: {path} ({size} > {max_file} bytes)")
 
