@@ -1,6 +1,10 @@
 # Guard rules. Kernel path: изменения только через approve.
 deny_paths:
-  - ".env*"
+  # Реальные env-файлы запрещены. Шаблоны без секретов (.env.example и т.п.)
+  # разрешены через allow_deny_paths ниже: их содержимое всё равно сканируется
+  # deny_content_patterns и gitleaks.
+  - ".env"
+  - ".env.*"
   - "*.pem"
   - "*.key"
   - "id_*"
@@ -13,6 +17,13 @@ deny_paths:
   - ".next/**"
   - ".turbo/**"
   - "*.map"
+
+# Исключения из deny_paths: шаблоны переменных окружения не содержат секретов.
+# Values в них должны быть плейсхолдерами — реальные ключи ловят pattern-ы ниже.
+allow_deny_paths:
+  - ".env.example"
+  - ".env.sample"
+  - ".env.template"
 
 # Легальные бинарные ассеты только с лейблом allow-assets и лимитом 1 МБ.
 asset_paths:

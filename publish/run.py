@@ -105,6 +105,13 @@ def record_failure(
 
     body = "## Harness: ошибка\n\n"
     body += f"```\n{redact_secrets(truncate(reason, 6000))}\n```\n"
+    if "requires label" in reason:
+        body += (
+            "\nGuard требует лейблы на issue: `allow-deps` для dependency-файлов "
+            "(`package.json`, `package-lock.json`, `requirements*.txt`, …) и "
+            "`allow-tests` для тестов. Добавьте нужный лейбл вручную и "
+            "перезапустите `core / publish` с тем же `run_id`."
+        )
     if run_url:
         body += f"\nRun: {run_url}\n"
     try:
@@ -133,6 +140,63 @@ def record_failure(
     except HarnessError as exc:
         log(f"cannot update failure counter: {exc}")
     return 1
+
+
+def label_only_violations(violations: list[str]) -> list[str]:
+    """Лейблы, которых не хватило, если других причин отказа guard нет."""
+    needed: set[str] = set()
+    for violation in violations:
+        if violation.startswith("dependency file requires label "):
+            needed.add("allow-deps")
+        elif violation.startswith("test file requires label "):
+            needed.add("allow-tests")
+        else:
+            return []
+    return sorted(needed)
+
+
+def record_needs_labels(
+    core: GitHub,
+    issue_repo: str,
+    issue_number: int,
+    reason: str,
+    *,
+    needed: list[str],
+    run_id: str,
+    run_url: str | None,
+) -> int:
+    """Отказ только из-за лейблов — это конфигурация, не сбой агента.
+
+    Не увеличивает HARNESS_FAILURES и не ставит harness:failed/harness:blocked:
+    две такие задачи подряд не должны останавливать весь харнес.
+    """
+    upsert_progress(
+        core,
+        issue_repo,
+        issue_number,
+        patch={"state": "failed", "detail": truncate(reason, 180)},
+    )
+    labels = ", ".join(f"`{name}`" for name in needed) or "—"
+    body = (
+        "## Harness: нужны лейблы\n\n"
+        f"Guard отклонил патч только из-за отсутствующих лейблов: {labels}. "
+        "Это настройка задачи, а не ошибка модели — счётчик ошибок не увеличен.\n\n"
+        f"```\n{redact_secrets(truncate(reason, 4000))}\n```\n\n"
+        "Что сделать:\n"
+        "1. Добавьте перечисленные лейблы в issue.\n"
+        "2. Перезапустите `core / publish` с теми же `target`, `issue`, "
+        f"`run_id={run_id}` и `work_repo` "
+        "(`force_merge=true`, если включён `HARNESS_DRY_RUN`).\n"
+    )
+    if run_url:
+        body += f"\nRun: {run_url}\n"
+    try:
+        core.add_labels(issue_repo, issue_number, ["harness:needs-labels"])
+        core.remove_label(issue_repo, issue_number, "harness:active")
+        core.comment(issue_repo, issue_number, body)
+    except HarnessError as exc:
+        log(f"cannot update issue: {exc}")
+    return 0
 
 
 def record_success(
@@ -371,7 +435,19 @@ def publish(args: argparse.Namespace) -> int:
             )
         write_json(workdir / "guard.json", guard_report)
         if not guard_report["ok"]:
-            raise HarnessError("guard failed:\n" + "\n".join(guard_report["violations"]))
+            reason = "guard failed:\n" + "\n".join(guard_report["violations"])
+            needed = label_only_violations(list(guard_report["violations"]))
+            if needed:
+                return record_needs_labels(
+                    core,
+                    issue_repo,
+                    args.issue,
+                    reason,
+                    needed=needed,
+                    run_id=str(args.run_id),
+                    run_url=publish_url,
+                )
+            raise HarnessError(reason)
 
         verify_report = verify_in_copy(target_dir, manifest)
         write_json(workdir / "verify.json", verify_report)

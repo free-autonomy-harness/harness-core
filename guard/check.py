@@ -151,6 +151,9 @@ def check(
     stats, total_lines = numstat(repo)
 
     deny_paths = list(rules.get("deny_paths", []))
+    # Шаблоны env-файлов (.env.example и т.п.) — документация, а не секреты.
+    # Исключаем их из deny до проверки; содержимое всё равно сканируется ниже.
+    allow_deny_paths = list(rules.get("allow_deny_paths", []))
     protected_tests = list(rules.get("protected_tests", []))
     dependency_files = list(rules.get("dependency_files", []))
     limits = rules.get("limits", {}) or {}
@@ -166,12 +169,13 @@ def check(
         violations.append(f"too many changed lines: {total_lines} > {limits.get('max_lines')}")
 
     for path in paths:
+        exempt = matches_any(path, allow_deny_paths)
         # .github/workflows в target запрещены; в core это kernel-путь.
-        if target != "core" and matches_any(path, deny_paths):
+        if target != "core" and not exempt and matches_any(path, deny_paths):
             violations.append(f"denied path: {path}")
         elif target == "core" and matches_any(path, [".github/workflows/**"]):
             approval_paths.append(path)
-        elif matches_any(path, [p for p in deny_paths if p != ".github/workflows/**"]):
+        elif not exempt and matches_any(path, [p for p in deny_paths if p != ".github/workflows/**"]):
             violations.append(f"denied path: {path}")
 
         if matches_any(path, protected_tests) and "allow-tests" not in labels and target != "core":

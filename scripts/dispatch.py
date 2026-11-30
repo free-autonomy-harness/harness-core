@@ -126,6 +126,9 @@ def main() -> int:
     # Лейблы создаются сами — чтобы новый механизм не требовал ручного bootstrap.
     api.ensure_label(core_repo, "harness:publish", "0e8a16", "replay publish для открытого PR")
     api.ensure_label(core_repo, "harness:continue", "fbca04", "продолжить многошаговую задачу")
+    api.ensure_label(
+        core_repo, "harness:needs-labels", "fbca04", "guard ждёт allow-deps / allow-tests"
+    )
 
     if truthy(api.get_variable(core_repo, "HARNESS_PAUSED")):
         log("HARNESS_PAUSED=true, skip")

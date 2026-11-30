@@ -108,6 +108,7 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `harness:blocked` | вторая ошибка, не брать |
 | `harness:done` | закрыта |
 | `harness:needs-approval` | kernel PR ждёт approve |
+| `harness:needs-labels` | guard ждёт `allow-deps` / `allow-tests` |
 | `harness:dry-run` | PR создан без merge |
 | `allow-tests` | разрешить менять tests |
 | `allow-deps` | разрешить менять зависимости |

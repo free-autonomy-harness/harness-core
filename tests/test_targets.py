@@ -39,7 +39,8 @@ class TargetsTest(unittest.TestCase):
 
     def test_guard_rules(self) -> None:
         rules = load_rules(ROOT / "guard" / "rules.yml")
-        self.assertIn(".env*", rules["deny_paths"])
+        self.assertIn(".env", rules["deny_paths"])
+        self.assertIn(".env.example", rules["allow_deny_paths"])
         self.assertIn("tests/**", rules["protected_tests"])
         self.assertEqual(rules["limits"]["max_files"], 300)
 

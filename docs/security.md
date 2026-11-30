@@ -29,14 +29,19 @@
 - Рабочее дерево копируется без `.git`; hooks/external diff не участвуют.
 - `git add -A; git diff --cached --binary`.
 - Guard:
-  - deny `.env*`, `*.pem`, `*.key`, `id_*`;
+  - deny `.env`, `.env.*`, `*.pem`, `*.key`, `id_*`; шаблоны
+    `.env.example`/`.env.sample`/`.env.template` разрешены (без реальных
+    значений — их всё равно проверяют pattern-ы и gitleaks);
   - deny `.github/workflows/**` в target (в core — kernel approval);
   - deny сгенерированных каталогов: `node_modules/`, `dist/`, `build/`,
     `coverage/`, `.next/`, `.turbo/`, `*.map`; они же исключаются из патча
     на стороне worker (rsync);
   - deny клиентских секретов в добавленных строках: `import.meta.env.*KEY`,
     `VITE_*_KEY/TOKEN/SECRET`, `process.env.*KEY` и т.п.;
-  - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены);
+  - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены).
+    Отказ только из-за нехватки этих лейблов — мягкий: issue получает
+    `harness:needs-labels` и комментарий с `run_id` для повтора publish,
+    счётчик ошибок и `HARNESS_PAUSED` не трогаются;
   - symlinks, submodules, binary, файлы > 1 МБ; исключение — `assets/*.png/jpg/jpeg/webp/gif`
     с лейблом `allow-assets` и лимитом 1 МБ;
   - max 300 файлов / 2 МБ патча / 20k строк;

@@ -23,6 +23,7 @@ LABELS = {
     "harness:blocked": "Вторая ошибка, не брать",
     "harness:done": "Закрыта",
     "harness:needs-approval": "Kernel PR ждёт ручного approve",
+    "harness:needs-labels": "Guard ждёт лейблы allow-deps / allow-tests",
     "harness:dry-run": "PR создан без merge (phase 0)",
     "harness:continue": "Многошаговая задача: продолжать со следующего прогона",
     "harness:publish": "Перезапустить publish для уже созданного PR",

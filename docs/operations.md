@@ -58,6 +58,7 @@ GH_TOKEN=... python scripts/notify.py \
 | Модель 429/5xx | wrapper идёт по chain; проверить `work / check-models` |
 | Все маршруты упали | issue `harness:failed`; смотреть `route-*.log` в artifact |
 | Guard отклонил патч | issue `harness:failed`; при необходимости добавить `allow-tests`/`allow-deps` |
+| Guard: только `requires label …` | issue `harness:needs-labels`; добавить лейбл и повторить `core / publish` с тем же `run_id` (счётчик ошибок не растёт) |
 | Guard: `node_modules`/`dist`/client secret | агент вёл сгенерированные файлы или ключ в бандл; переписать задачу/промпт, повторить прогон |
 | `external / verify` failure | смотреть job в `harness-verify`: токен, `base_sha`, проверки из `verify/checks.yml`; статус не выставлен — PR останется в pending |
 | Dispatch молчит при живом `harness:task` | проверить `HARNESS_PAUSED`; снять `core / resume`, затем перевешать лейбл `harness:task` |

@@ -67,6 +67,27 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any(".env" in v for v in report["violations"]))
 
+    def test_env_template_allowed(self) -> None:
+        (self.repo / ".env.example").write_text(
+            "NVIDIA_API_KEY=your-key-here\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertTrue(report["ok"], report["violations"])
+
+    def test_env_variant_denied(self) -> None:
+        (self.repo / ".env.production").write_text("SECRET=1\n", encoding="utf-8")
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any(".env.production" in v for v in report["violations"]))
+
+    def test_secret_in_env_template_still_denied(self) -> None:
+        (self.repo / ".env.example").write_text(
+            "VITE_NVIDIA_API_KEY=sk-real-secret\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("client-side secret" in v for v in report["violations"]))
+
     def test_tests_require_label(self) -> None:
         tests = self.repo / "tests"
         tests.mkdir()

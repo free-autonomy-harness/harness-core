@@ -701,6 +701,7 @@ def label_color(name: str) -> str:
         "harness:blocked": "B60205",
         "harness:done": "0E8A16",
         "harness:needs-approval": "5319E7",
+        "harness:needs-labels": "FBCA04",
         "harness:dry-run": "F9D0C4",
         "allow-tests": "C2E0C6",
         "allow-deps": "C2E0C6",
