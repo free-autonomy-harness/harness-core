@@ -118,7 +118,8 @@ def render_progress(progress: dict[str, Any]) -> str:
 def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any]) -> None:
     """Обновить один комментарий-статус в issue (не создавать новый каждый раз)."""
     try:
-        bot_login = str((api.get("/user") or {}).get("login") or "")
+        # Installation token не имеет права GET /user (403). Логин бота фиксирован.
+        bot_login = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
         comments = api.issue_comments(repo, issue)
         progress = load_progress(comments, bot_login)
         progress.update(updates)
