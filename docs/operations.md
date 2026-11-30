@@ -1,5 +1,21 @@
 # Operations
 
+## Живой статус в issue
+
+В каждой issue с задачей бот ведёт **один** комментарий с маркером
+`<!-- harness-progress v1 -->` и обновляет его на месте:
+
+```
+Issue в очереди → Диспетчер → work/agent → Агент и модель →
+Патч и guard → Проверки target → Pull request → Внешняя проверка → Merge → Итог
+```
+
+Каждый шаг имеет состояние `pending / running / done / failed / skipped` и
+короткую деталь (base SHA, маршрут, модель, номер PR, итог проверок).
+Комментарий создаётся dispatcher'ом, обновляется `work/agent`, `work/notify` и
+`core/publish`. Старый state-комментарий `<!-- harness-state v1 -->` остаётся
+отдельно — он используется как план следующей итерации.
+
 ## Ежедневно
 
 - Проверить `harness:blocked` и `HARNESS_PAUSED`.

@@ -21,6 +21,7 @@ from scripts.common import (  # noqa: E402
     load_target,
     target_alias,
     truthy,
+    upsert_progress,
 )
 
 
@@ -214,6 +215,21 @@ def main() -> int:
         if iterative:
             api.remove_label(core_repo, number, "harness:continue")
 
+        upsert_progress(
+            api,
+            core_repo,
+            number,
+            queued={"state": "done", "detail": f"target: `{target}`, итерация из state"},
+            dispatch={"state": "running", "detail": f"base `{base_sha[:12]}`"},
+            agent={"state": "pending"},
+            patch={"state": "pending"},
+            verify={"state": "pending"},
+            pr={"state": "pending"},
+            external={"state": "pending"},
+            merge={"state": "pending"},
+            done={"state": "pending"},
+        )
+
         try:
             api.dispatch_workflow(
                 work_repo,
@@ -234,9 +250,18 @@ def main() -> int:
         except (GitHubError, HarnessError) as exc:
             api.remove_label(core_repo, number, "harness:active")
             api.add_labels(core_repo, number, ["harness:task", "harness:failed"])
+            upsert_progress(
+                api, core_repo, number,
+                dispatch={"state": "failed", "detail": str(exc)[:160]},
+            )
             api.comment(core_repo, number, f"Не удалось запустить `work/agent`: {exc}")
             return 1
 
+        upsert_progress(
+            api, core_repo, number,
+            dispatch={"state": "done", "detail": "work/agent dispatch'ован"},
+            agent={"state": "running", "detail": "ожидаем запуск контейнера"},
+        )
         log(f"dispatched #{number} target={target} base={base_sha[:12]} -> {work_repo}")
         return 0
 

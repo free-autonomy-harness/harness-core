@@ -43,6 +43,7 @@ from scripts.common import (  # noqa: E402
     load_target,
     redact_secrets,
     state_comment,
+    upsert_progress,
     truncate,
     truthy,
     write_json,
@@ -87,6 +88,21 @@ def record_failure(
         except HarnessError as exc:
             log(f"cannot delete branch: {exc}")
 
+    failed_stage = "patch"
+    lowered = reason.lower()
+    if "external/verify" in lowered or "checks failed" in lowered:
+        failed_stage = "external"
+    elif "merge" in lowered or "post-merge" in lowered:
+        failed_stage = "merge"
+    elif "verify failed" in lowered:
+        failed_stage = "verify"
+    upsert_progress(
+        core,
+        issue_repo,
+        issue_number,
+        **{failed_stage: {"state": "failed", "detail": truncate(reason, 180)}},
+    )
+
     body = "## Harness: ошибка\n\n"
     body += f"```\n{redact_secrets(truncate(reason, 6000))}\n```\n"
     if run_url:
@@ -129,6 +145,14 @@ def record_success(
     files: list[str],
     verify_report: dict[str, Any],
 ) -> None:
+    upsert_progress(
+        core,
+        issue_repo,
+        issue_number,
+        external={"state": "done", "detail": "внешняя проверка пройдена"},
+        merge={"state": "done", "detail": f"PR #{pr['number']} замержен"},
+        done={"state": "done", "detail": "issue закрыта после merge"},
+    )
     checks = ", ".join(
         f"{c['name']}={'ok' if c['ok'] else 'fail'}" for c in verify_report.get("checks", [])
     )
@@ -293,6 +317,10 @@ def publish(args: argparse.Namespace) -> int:
     base_sha = str(meta["base_sha"])
     route = meta.get("route")
     log(f"issue #{args.issue} target={args.target} base={base_sha[:12]} route={route}")
+    upsert_progress(
+        core, issue_repo, args.issue,
+        verify={"state": "running", "detail": "guard + verify в чистом clone"},
+    )
 
     workdir = Path(tempfile.mkdtemp(prefix="harness-publish-"))
     target_dir = workdir / "target"
@@ -347,6 +375,14 @@ def publish(args: argparse.Namespace) -> int:
 
         verify_report = verify_in_copy(target_dir, manifest)
         write_json(workdir / "verify.json", verify_report)
+        checks_short = ", ".join(
+            f"{c['name']}={'ok' if c['ok'] else 'fail'}"
+            for c in verify_report.get("checks", [])
+        )
+        upsert_progress(
+            core, issue_repo, args.issue,
+            verify={"state": "done", "detail": checks_short[:250]},
+        )
         if not verify_report["ok"]:
             failed = [c for c in verify_report.get("checks", []) if not c["ok"]]
             details = "\n".join(
@@ -419,6 +455,11 @@ def publish(args: argparse.Namespace) -> int:
                     }
                 ),
             )
+            upsert_progress(
+                core, issue_repo, args.issue,
+                agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
+                done={"state": "running", "detail": f"итерация {iteration} завершена"},
+            )
             log(f"iteration {iteration} produced no code changes, state saved")
             return 0
 
@@ -454,6 +495,11 @@ def publish(args: argparse.Namespace) -> int:
                     ),
                 )
         set_status(target_api, target_repo, head, "success", "guard + verify passed", publish_url)
+        upsert_progress(
+            core, issue_repo, args.issue,
+            pr={"state": "done", "detail": f"PR #{pr['number']} создан/обновлён"},
+            external={"state": "running" if external_enabled else "skipped", "detail": "ожидаем external/verify" if external_enabled else "выключен"},
+        )
 
         # Отчёт проверок в PR: раньше verify-json удалялся вместе с tempdir.
         checks_line = ", ".join(
@@ -536,6 +582,11 @@ def publish(args: argparse.Namespace) -> int:
                     }
                 ),
             )
+            upsert_progress(
+                core, issue_repo, args.issue,
+                agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
+                done={"state": "running", "detail": f"итерация {iteration} завершена"},
+            )
             core.set_variable(issue_repo, FAILURE_VAR, "0")
             log(f"iteration {iteration} stored, waiting for next run")
             return 0
@@ -547,6 +598,12 @@ def publish(args: argparse.Namespace) -> int:
         if dry_run:
             core.add_labels(issue_repo, args.issue, ["harness:dry-run"])
             core.remove_label(issue_repo, args.issue, "harness:active")
+            upsert_progress(
+                core, issue_repo, args.issue,
+                external={"state": "done", "detail": "диспатч внешней проверки"},
+                merge={"state": "skipped", "detail": "HARNESS_DRY_RUN"},
+                done={"state": "running", "detail": "PR ожидает действий оператора"},
+            )
             core.comment(
                 issue_repo,
                 args.issue,

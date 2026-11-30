@@ -50,6 +50,95 @@ def state_comment(state: dict[str, Any]) -> str:
     return STATE_MARKER + "\n```json\n" + json.dumps(state, indent=2, ensure_ascii=False) + "\n```\n"
 
 
+PROGRESS_MARKER = "<!-- harness-progress v1 -->"
+PROGRESS_STAGES: list[tuple[str, str]] = [
+    ("queued", "Issue в очереди"),
+    ("dispatch", "Диспетчер → work/agent"),
+    ("agent", "Агент и модель"),
+    ("patch", "Патч и guard"),
+    ("verify", "Проверки target"),
+    ("pr", "Pull request"),
+    ("external", "Внешняя проверка"),
+    ("merge", "Merge"),
+    ("done", "Итог"),
+]
+
+
+def load_progress(comments: list[dict[str, Any]], bot_login: str) -> dict[str, Any]:
+    """Достать последний progress-блок, написанный ботом."""
+    for comment in reversed(comments):
+        author = str((comment.get("user") or {}).get("login") or "")
+        if bot_login and author != bot_login:
+            continue
+        body = str(comment.get("body") or "")
+        if PROGRESS_MARKER not in body:
+            continue
+        payload = body.split(PROGRESS_MARKER, 1)[1].strip()
+        if payload.startswith("```"):
+            parts = payload.split("```")
+            if len(parts) >= 3:
+                payload = parts[1].strip()
+        start, end = payload.find("{"), payload.rfind("}")
+        if start < 0 or end <= start:
+            continue
+        try:
+            data = json.loads(payload[start : end + 1])
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            return data
+    return {}
+
+
+def render_progress(progress: dict[str, Any]) -> str:
+    icons = {
+        "done": "✅",
+        "running": "🔄",
+        "failed": "❌",
+        "skipped": "⏭️",
+        "pending": "⏳",
+    }
+    lines = ["## Harness: что происходит сейчас", ""]
+    for key, label in PROGRESS_STAGES:
+        item = progress.get(key) or {}
+        state = str(item.get("state") or "pending")
+        detail = str(item.get("detail") or "")
+        suffix = f" — {detail}" if detail else ""
+        lines.append(f"- {icons.get(state, '⏳')} **{label}**: {state}{suffix}")
+    return (
+        "\n".join(lines)
+        + "\n\n"
+        + PROGRESS_MARKER
+        + "\n```json\n"
+        + json.dumps(progress, indent=2, ensure_ascii=False)
+        + "\n```\n"
+    )
+
+
+def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any]) -> None:
+    """Обновить один комментарий-статус в issue (не создавать новый каждый раз)."""
+    try:
+        bot_login = str((api.get("/user") or {}).get("login") or "")
+        comments = api.issue_comments(repo, issue)
+        progress = load_progress(comments, bot_login)
+        progress.update(updates)
+        body = render_progress(progress)
+        target_id: int | None = None
+        for comment in comments:
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot_login and author != bot_login:
+                continue
+            if PROGRESS_MARKER in str(comment.get("body") or ""):
+                target_id = int(comment["id"])
+                break
+        if target_id is not None:
+            api.update_comment(repo, target_id, body)
+        else:
+            api.comment(repo, issue, body)
+    except HarnessError as exc:
+        print(f"[progress] cannot update issue: {exc}", file=sys.stderr)
+
+
 class HarnessError(RuntimeError):
     """Ошибка harness, которую можно показать в issue."""
 
@@ -188,6 +277,9 @@ class GitHub:
 
     def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
         return self.post(f"/repos/{repo}/issues/{number}/comments", {"body": body})
+
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
+        return self.patch(f"/repos/{repo}/issues/comments/{comment_id}", {"body": body})
 
     def issue_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []

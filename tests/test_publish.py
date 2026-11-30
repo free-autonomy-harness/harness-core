@@ -11,7 +11,14 @@ from publish.apply import apply_patch, commit_all, has_staged_changes, take_stat
 from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
 from publish.run import post_state
-from scripts.common import HarnessError, parse_state_comment, render_prompt, state_comment
+from scripts.common import (
+    HarnessError,
+    PROGRESS_MARKER,
+    parse_state_comment,
+    render_prompt,
+    state_comment,
+    render_progress,
+)
 
 
 def git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
@@ -134,6 +141,19 @@ class PublishTest(unittest.TestCase):
         parsed = parse_state_comment(state_comment(state))
         self.assertEqual(parsed, state)
         self.assertIsNone(parse_state_comment("обычный комментарий"))
+
+    def test_progress_render_shows_current_stage(self) -> None:
+        text = render_progress(
+            {
+                "queued": {"state": "done"},
+                "dispatch": {"state": "done"},
+                "agent": {"state": "running", "detail": "route=nemotron"},
+            }
+        )
+        self.assertIn(PROGRESS_MARKER, text)
+        self.assertIn("Агент и модель", text)
+        self.assertIn("route=nemotron", text)
+        self.assertIn("Pull request", text)
 
     def test_post_state_records_final_iteration(self) -> None:
         core = mock.Mock()
