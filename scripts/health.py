@@ -4,13 +4,48 @@ from __future__ import annotations
 
 import os
 import sys
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, env, parse_state_comment  # noqa: E402
+from scripts.common import (  # noqa: E402
+    GitHub,
+    env,
+    load_progress,
+    parse_state_comment,
+    upsert_progress,
+)
+
+
+def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
+    """Обновить деталь этапа «агент», чтобы сводка не висела без пояснения."""
+    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+    now = datetime.now(timezone.utc)
+    for issue in issues:
+        number = int(issue["number"])
+        comments = api.issue_comments(repo, number)
+        agent = load_progress(comments, bot).get("agent") or {}
+        if str(agent.get("state")) != "running":
+            continue
+        raw = str(issue.get("updated_at") or "")
+        try:
+            started = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            minutes = max(0, int((now - started).total_seconds() // 60))
+        except ValueError:
+            minutes = 0
+        upsert_progress(
+            api,
+            repo,
+            number,
+            agent={
+                "state": "running",
+                "detail": f"агент выполняется ~{minutes} мин, ждём work / notify",
+                "url": str(agent.get("url") or ""),
+            },
+        )
 
 
 def main() -> int:
@@ -36,6 +71,8 @@ def main() -> int:
     ]
     for name, issues in labels.items():
         lines.append(f"- {name}: {len(issues)} " + ", ".join(f"#{i['number']}" for i in issues))
+
+    heartbeat(api, repo, labels["active"])
 
     for issue in labels["continue"]:
         state = None

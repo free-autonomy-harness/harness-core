@@ -11,6 +11,7 @@ from publish.apply import apply_patch, commit_all, has_staged_changes, take_stat
 from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
 from publish.run import post_state
+from scripts.health import heartbeat
 from scripts.common import (
     RUN_LEDGER_MARKER,
     HarnessError,
@@ -90,6 +91,22 @@ class PublishTest(unittest.TestCase):
     def test_render_prompt(self) -> None:
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
+
+    def test_health_heartbeat_refreshes_running_agent(self) -> None:
+        api = mock.Mock()
+        body = render_progress({"agent": {"state": "running", "detail": "old", "url": "u"}})
+        api.issue_comments.return_value = [
+            {"id": 7, "body": body, "user": {"login": "free-autonomy-harness-bot[bot]"}}
+        ]
+        heartbeat(
+            api,
+            "o/r",
+            [{"number": 9, "updated_at": "2026-11-30T15:00:00Z"}],
+        )
+        updated = api.update_comment.call_args.args[2]
+        self.assertIn("агент выполняется", updated)
+        self.assertIn("мин", updated)
+        self.assertIn("\"url\": \"u\"", updated)
 
     def test_run_ledger_keeps_summary_across_resets(self) -> None:
         api = mock.Mock()
