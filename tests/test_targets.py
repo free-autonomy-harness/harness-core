@@ -24,6 +24,10 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(manifest["repo"], "free-autonomy-harness/harness-sandbox")
         self.assertFalse(manifest["require_native_ci"])
         self.assertTrue(manifest["require_external_verify"])
+        # Песочница одобряет deps/ассеты без ручного лейбла.
+        self.assertIn("allow-deps", manifest["auto_labels"])
+        self.assertIn("allow-assets", manifest["auto_labels"])
+        self.assertNotIn("auto_labels", load_target("core"))
 
     def test_core_kernel_paths(self) -> None:
         manifest = load_target("core")

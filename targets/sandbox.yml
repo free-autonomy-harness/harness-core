@@ -1,6 +1,12 @@
 alias: sandbox
 repo: free-autonomy-harness/harness-sandbox
 branch: main
+# Песочница — одноразовый полигон: зависимости и ассеты ≤1 МБ в assets/
+# одобряются автоматически. Секреты, сгенерированные каталоги, лимиты
+# размеров и остальные правила guard продолжают действовать.
+auto_labels:
+  - allow-deps
+  - allow-assets
 require_native_ci: false
 require_external_verify: true
 verify:

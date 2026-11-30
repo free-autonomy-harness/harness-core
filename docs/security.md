@@ -38,7 +38,9 @@
     на стороне worker (rsync);
   - deny клиентских секретов в добавленных строках: `import.meta.env.*KEY`,
     `VITE_*_KEY/TOKEN/SECRET`, `process.env.*KEY` и т.п.;
-  - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены).
+  - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены);
+    для sandbox `allow-deps`/`allow-assets` приходят из `auto_labels` манифеста
+    и не требуют ручного лейбла (лимиты и скан секретов сохраняются).
     Отказ только из-за нехватки этих лейблов — мягкий: issue получает
     `harness:needs-labels` и комментарий с `run_id` для повтора publish,
     счётчик ошибок и `HARNESS_PAUSED` не трогаются;

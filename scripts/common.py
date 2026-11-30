@@ -119,6 +119,64 @@ def render_progress(progress: dict[str, Any]) -> str:
     )
 
 
+RUN_LEDGER_MARKER = "<!-- harness-run-ledger v1 -->"
+
+
+def append_run_summary(
+    api: GitHub,
+    repo: str,
+    issue: int,
+    progress: dict[str, Any],
+    *,
+    comments: list[dict[str, Any]] | None = None,
+) -> None:
+    """Сохранить резюме прогона перед сбросом stage-ов новым dispatch.
+
+    Живой комментарий перезаписывается при каждом запуске; журнал — отдельный
+    комментарий с маркером, который не трогают worker и publish.
+    """
+    icons = {"done": "✅", "running": "🔄", "failed": "❌", "skipped": "⏭️"}
+    lines: list[str] = []
+    for key, label in PROGRESS_STAGES:
+        item = progress.get(key) or {}
+        state = str(item.get("state") or "pending")
+        if state == "pending":
+            continue
+        detail = truncate(str(item.get("detail") or ""), 120)
+        lines.append(
+            f"- {icons.get(state, '⏳')} **{label}**: {state}"
+            + (f" — {detail}" if detail else "")
+        )
+    if not lines:
+        return
+    old_run = re.search(r"/runs/(\d+)", str((progress.get("agent") or {}).get("url") or ""))
+    header = f"### {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}"
+    if old_run:
+        header += f" · run `{old_run.group(1)}`"
+    entry = header + "\n" + "\n".join(lines)
+    try:
+        if comments is None:
+            comments = api.issue_comments(repo, issue)
+        body = ""
+        comment_id: int | None = None
+        for comment in comments:
+            if RUN_LEDGER_MARKER in str(comment.get("body") or ""):
+                comment_id = int(comment["id"])
+                body = str(comment.get("body") or "")
+                break
+        if not body:
+            body = "## Harness: журнал прогонов\n\n" + RUN_LEDGER_MARKER
+        body = body.replace(RUN_LEDGER_MARKER, RUN_LEDGER_MARKER + "\n\n" + entry, 1)
+        if len(body) > 20000:
+            body = body[:20000] + "\n\n...старые записи обрезаны..."
+        if comment_id is not None:
+            api.update_comment(repo, comment_id, body)
+        else:
+            api.comment(repo, issue, body)
+    except HarnessError as exc:
+        print(f"[ledger] cannot update issue: {exc}", file=sys.stderr)
+
+
 def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any]) -> None:
     """Обновить один комментарий-статус в issue (не создавать новый каждый раз)."""
     try:

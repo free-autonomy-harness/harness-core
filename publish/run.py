@@ -411,6 +411,12 @@ def publish(args: argparse.Namespace) -> int:
         # Перечитываем labels: пользователь мог добавить allow-tests/allow-deps
         # уже после dispatch.
         labels = set(issue_labels(core.get_issue(issue_repo, args.issue)))
+        # Политика target: sandbox одобряет deps/ассеты сам, core — только вручную.
+        labels |= {
+            str(name).strip()
+            for name in manifest.get("auto_labels", [])
+            if str(name).strip()
+        }
         rules = load_rules(ROOT / "guard" / "rules.yml")
         if state_only:
             guard_report = {

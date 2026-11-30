@@ -12,8 +12,10 @@ from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
 from publish.run import post_state
 from scripts.common import (
+    RUN_LEDGER_MARKER,
     HarnessError,
     PROGRESS_MARKER,
+    append_run_summary,
     parse_state_comment,
     render_prompt,
     state_comment,
@@ -88,6 +90,33 @@ class PublishTest(unittest.TestCase):
     def test_render_prompt(self) -> None:
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
+
+    def test_run_ledger_keeps_summary_across_resets(self) -> None:
+        api = mock.Mock()
+        api.issue_comments.return_value = []
+        previous = {
+            "agent": {
+                "state": "done",
+                "detail": "route=x",
+                "url": "https://github.com/o/r/actions/runs/123",
+            },
+            "patch": {"state": "failed", "detail": "guard failed: allow-deps"},
+        }
+        append_run_summary(api, "o/r", 9, previous)
+        first = api.comment.call_args.args[2]
+        self.assertIn(RUN_LEDGER_MARKER, first)
+        self.assertIn("allow-deps", first)
+        self.assertIn("123", first)
+
+        comments = [{"id": 42, "body": first}]
+        append_run_summary(
+            api, "o/r", 9,
+            {"agent": {"state": "running", "detail": "second run"}},
+            comments=comments,
+        )
+        updated = api.update_comment.call_args.args[2]
+        self.assertIn("allow-deps", updated)
+        self.assertIn("second run", updated)
 
     def test_wait_for_checks_fails_fast_on_bad_status(self) -> None:
         api = mock.Mock()

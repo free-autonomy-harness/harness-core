@@ -17,8 +17,10 @@ from scripts.common import (  # noqa: E402
     GitHub,
     GitHubError,
     HarnessError,
+    append_run_summary,
     env,
     issue_labels,
+    load_progress,
     load_target,
     target_alias,
     truthy,
@@ -220,6 +222,18 @@ def main() -> int:
             api.remove_label(core_repo, number, "harness:continue")
 
         os.environ["WORK_RUN_REPO"] = work_repo
+        # Сводка предыдущего прогона не должна исчезать при сбросе stage-ов.
+        existing_comments = api.issue_comments(core_repo, number)
+        append_run_summary(
+            api,
+            core_repo,
+            number,
+            load_progress(
+                existing_comments,
+                env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]",
+            ),
+            comments=existing_comments,
+        )
         upsert_progress(
             api,
             core_repo,
