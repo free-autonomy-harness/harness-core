@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 import unittest
@@ -10,7 +11,7 @@ from unittest import mock
 from publish.apply import apply_patch, commit_all, has_staged_changes, take_state
 from publish.pr import find_open_pr, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
-from publish.run import post_state
+from publish.run import external_verify_enabled, post_state
 from scripts.health import heartbeat
 from scripts.common import (
     RUN_LEDGER_MARKER,
@@ -92,6 +93,18 @@ class PublishTest(unittest.TestCase):
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})
         self.assertEqual(text, "t\nb")
 
+    def test_external_verify_enabled_needs_all_inputs(self) -> None:
+        manifest = {"require_external_verify": True}
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(external_verify_enabled(manifest))
+        with mock.patch.dict(
+            os.environ,
+            {"VERIFY_REPO": "o/verify", "VERIFY_TOKEN": "t"},
+            clear=True,
+        ):
+            self.assertTrue(external_verify_enabled(manifest))
+            self.assertFalse(external_verify_enabled({"require_external_verify": False}))
+
     def test_health_heartbeat_refreshes_running_agent(self) -> None:
         api = mock.Mock()
         body = render_progress({"agent": {"state": "running", "detail": "old", "url": "u"}})
@@ -107,6 +120,21 @@ class PublishTest(unittest.TestCase):
         self.assertIn("агент выполняется", updated)
         self.assertIn("мин", updated)
         self.assertIn("\"url\": \"u\"", updated)
+
+    def test_resume_clears_pause_and_dry_run(self) -> None:
+        from scripts import resume
+
+        api = mock.Mock()
+        api.list_issues.return_value = []
+        with (
+            mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": "o/r"}, clear=True),
+            mock.patch.object(resume, "GitHub", return_value=api),
+        ):
+            resume.main()
+        names = [call.args[1] for call in api.set_variable.call_args_list]
+        self.assertIn("HARNESS_PAUSED", names)
+        self.assertIn("HARNESS_FAILURES", names)
+        self.assertIn("HARNESS_DRY_RUN", names)
 
     def test_run_ledger_keeps_summary_across_resets(self) -> None:
         api = mock.Mock()

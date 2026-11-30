@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Resume: снять HARNESS_PAUSED, сбросить failures, вернуть blocked -> task."""
+"""Resume: снять HARNESS_PAUSED/dry-run, сбросить failures, вернуть blocked -> task."""
 from __future__ import annotations
 
 import sys
@@ -24,7 +24,9 @@ def main() -> int:
     api = GitHub()
     api.set_variable(repo, "HARNESS_PAUSED", "false")
     api.set_variable(repo, "HARNESS_FAILURES", "0")
-    print("[resume] pause=false failures=0")
+    # Возвращаем полностью автономный цикл: без ручного merge после publish.
+    api.set_variable(repo, "HARNESS_DRY_RUN", "false")
+    print("[resume] pause=false failures=0 dry_run=false")
 
     for issue in api.list_issues(repo, labels="harness:blocked"):
         number = int(issue["number"])

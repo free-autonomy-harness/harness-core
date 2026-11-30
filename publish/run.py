@@ -58,6 +58,15 @@ def log(message: str) -> None:
     print(f"[publish] {message}", flush=True)
 
 
+def external_verify_enabled(manifest: dict[str, Any]) -> bool:
+    """Внешняя проверка включается до первого upsert_progress с её статусом."""
+    return bool(
+        env("VERIFY_REPO")
+        and env("VERIFY_TOKEN")
+        and manifest.get("require_external_verify", False)
+    )
+
+
 def record_failure(
     core: GitHub,
     issue_repo: str,
@@ -354,6 +363,7 @@ def publish(args: argparse.Namespace) -> int:
     core = GitHub(core_token)
     target_api = GitHub(target_token)
     manifest = load_target(args.target)
+    external_enabled = external_verify_enabled(manifest)
     if manifest["repo"] != target_repo:
         raise HarnessError(f"target repo mismatch: manifest={manifest['repo']} input={target_repo}")
     branch_name = manifest["branch"]
@@ -605,14 +615,9 @@ def publish(args: argparse.Namespace) -> int:
         except HarnessError as exc:
             log(f"cannot post verify report to PR: {exc}")
 
-        verify_repo = env("VERIFY_REPO") or ""
-        verify_token = env("VERIFY_TOKEN") or ""
-        external_enabled = bool(
-            verify_repo and verify_token and manifest.get("require_external_verify", False)
-        )
         if external_enabled:
-            GitHub(verify_token).post(
-                f"/repos/{verify_repo}/dispatches",
+            GitHub(env("VERIFY_TOKEN") or "").post(
+                f"/repos/{env('VERIFY_REPO') or ''}/dispatches",
                 {
                     "event_type": "verify-patch",
                     "client_payload": {

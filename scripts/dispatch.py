@@ -203,7 +203,10 @@ def main() -> int:
         continue_branch = f"harness/issue-{number}-continue"
         task_branch = f"harness/issue-{number}"
         base_branch = manifest["branch"]
-        candidates = [continue_branch, task_branch] if iterative else [task_branch]
+        # Ветка -continue существует только после реального многошагового
+        # прогона. Используем её и без лейбла: после resume/ошибки publish
+        # накопленный код не должен теряться и агент не должен начинать с main.
+        candidates = [continue_branch, task_branch]
         base_sha = ""
         for candidate in candidates:
             try:
