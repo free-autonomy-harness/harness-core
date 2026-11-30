@@ -1,6 +1,8 @@
 # Architecture
 
-Один issue = один прогон = один патч.
+Один issue = одна многошаговая задача: до 7 прогонов агента, состояние между
+ними хранится в комментарии `<!-- harness-state v1 -->`, а накопленный код —
+в ветке `harness/issue-N-continue`. Каждая итерация с изменениями даёт свой PR.
 
 ## Роли
 
@@ -13,47 +15,57 @@
 ## Цепочка
 
 1. `core/dispatch` (cron 15m или manual):
-   - проверяет `HARNESS_PAUSED`;
+   - проверяет `HARNESS_PAUSED` (если `true` — выход без обработки issue);
    - не запускает второй прогон, если есть `harness:active`;
-   - берёт старейший `harness:task`, ставит `harness:active`;
-   - читает `targets/<alias>.yml`, берёт base SHA target;
-   - dispatch `work/agent`.
+   - берёт старейший `harness:task` или `harness:continue`, ставит `harness:active`;
+   - для continue берёт base SHA ветки `harness/issue-N-continue`, иначе
+     `harness/issue-N` / `main`;
+   - читает `targets/<alias>.yml`, dispatch `work/agent`.
 2. `work/agent`:
    - checkout target на base SHA с `persist-credentials: false`;
-   - host забирает title/body issue (только их) и рендерит prompt;
+   - host забирает title/body issue, последний state-комментарий, точные ID
+     моделей из `model_chain.json` и команды verify из манифеста, затем рендерит prompt;
    - `run_chain.py` по очереди запускает Hermes в Docker для каждого маршрута;
    - workspace сбрасывается перед попыткой; ключ передаётся только в свой контейнер;
+   - `node_modules/`, `dist/`, `build/`, `coverage/` исключаются при сборке патча;
+   - патч прогоняет verify-команды манифеста до того, как маршрут считается успешным;
    - успешный патч собирается в чистом worktree на base SHA;
    - artifact `harness-output` (`meta.json`, `patch.diff`, `usage*.json`, логи).
 3. `work/notify` (workflow_run):
    - скачивает `meta.json`;
    - dispatch `core/publish` с target/issue/run_id.
-4. `core/publish`: (при `require_external_verify` и заданном `HARNESS_VERIFY_REPO`
-   дополнительно dispatch'ит отдельный репозиторий `harness-verify`; он ставит
-   статус `external/verify`, без которого merge не произойдёт.)
+4. `core/publish`:
 
    - скачивает artifact из `work` по `actions/download-artifact` (cross-repo token);
    - чистый clone target на base SHA;
    - `git apply --index --binary`;
-   - guard (пути, режимы, binary, размеры, labels, gitleaks);
-   - verify (манифест из base core, отдельная копия дерева);
-   - commit + push ветки, PR, status `harness/verify`;
-   - dry-run: PR без merge;
+   - guard (пути, сгенерированные каталоги, клиентские секреты, режимы, binary,
+     размеры, labels, gitleaks);
+   - verify (команды манифеста в отдельной копии дерева);
+   - commit + push ветки (`-continue` для итераций), PR, status `harness/verify`;
+   - при `require_external_verify` и заданном `HARNESS_VERIFY_REPO` dispatch'ит
+     `harness-verify`; тот применяет патч к `base_sha` и ставит `external/verify`
+     на head PR — без него merge не произойдёт;
+   - state итерации публикуется комментарием всегда, включая `finished=true`;
+   - multi-run: `finished=false` → `harness:continue` ожидание следующего прогона;
+   - dry-run: PR без merge (`force_merge=true` обходит);
    - kernel core: PR + `harness:needs-approval`, без merge;
    - иначе wait CI -> squash merge -> post-merge verify;
    - ошибка: revert PR + issue + `harness:failed`; две подряд -> `harness:blocked`
-     и `HARNESS_PAUSED=true`.
+     и `HARNESS_PAUSED=true`; ветка `-continue` при ошибке не удаляется.
 5. `core/resume` снимает pause, сбрасывает failures и возвращает blocked -> task.
 
 ## Модели
 
 Chain в `work/scripts/model_chain.json` (все NVIDIA через NIM, один ключ `NVIDIA_API_KEY`):
 
-1. `zai-org/glm-5.3-flash` (NVIDIA NIM) — primary, 60 мин таймаут.
-2. `nvidia/nemotron-3-ultra-550b-a55b` (NVIDIA NIM) — fallback на таймаут GLM, 30 мин.
-3. `nvidia/nemotron-3.5-super-vl-120b-a12b` (NVIDIA NIM) — fallback, 20 мин.
+1. `z-ai/glm-5.3-flash` — primary, маршрут `glm-5.3-flash-nvidia`, 2400 с.
+2. `nvidia/nemotron-3-ultra-550b-a55b` — fallback, маршрут `nemotron-ultra-nvidia`, 1800 с.
+3. `nvidia/nemotron-3.5-super-vl-120b-a12b` — fallback, маршрут `nemotron-super-vl-nvidia`, 1200 с.
 
-`validate_chain()` разрешает только эти три NVIDIA-модели с ключом `NVIDIA_API_KEY`.
+`validate_chain()` разрешает только эти три NVIDIA-модели. Точные ID подставляются
+в prompt агента: если код задачи использует модель харнеса, он обязан взять
+строку отсюда, а не придуманный вариант.
 
 ## Границы
 

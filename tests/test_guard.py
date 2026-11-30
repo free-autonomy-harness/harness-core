@@ -53,6 +53,7 @@ class GuardTest(unittest.TestCase):
             patch_bytes=size,
             kernel_paths=["guard/", "verify/", ".github/"],
             use_gitleaks=False,
+            patch_path=patch,
         )
 
     def test_normal_change_ok(self) -> None:
@@ -95,6 +96,26 @@ class GuardTest(unittest.TestCase):
         report = self.run_guard()
         self.assertFalse(report["ok"])
         self.assertTrue(any("binary" in v for v in report["violations"]))
+
+    def test_generated_artifacts_denied(self) -> None:
+        node = self.repo / "node_modules" / "left-pad"
+        node.mkdir(parents=True)
+        (node / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+        dist = self.repo / "dist"
+        dist.mkdir()
+        (dist / "bundle.js").write_text("console.log(1)\n", encoding="utf-8")
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("node_modules" in v for v in report["violations"]))
+        self.assertTrue(any("dist" in v for v in report["violations"]))
+
+    def test_client_secret_pattern_denied(self) -> None:
+        (self.repo / "app.js").write_text(
+            "const key = import.meta.env.VITE_NVIDIA_API_KEY;\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("client-side secret" in v for v in report["violations"]))
 
     def test_dependency_requires_label(self) -> None:
         (self.repo / "requirements.txt").write_text("requests\n", encoding="utf-8")

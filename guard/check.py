@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import shutil
 import subprocess
 import sys
@@ -87,6 +88,17 @@ def numstat(repo: Path) -> tuple[dict[str, tuple[int | None, int | None]], int]:
     return stats, total
 
 
+def added_lines(patch_path: Path | None) -> list[str]:
+    """Строки, добавленные патчем (без заголовков diff)."""
+    if not patch_path or not patch_path.exists():
+        return []
+    lines: list[str] = []
+    for line in patch_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("+") and not line.startswith("+++"):
+            lines.append(line[1:])
+    return lines
+
+
 def gitleaks(repo: Path) -> list[str]:
     if not shutil.which("gitleaks"):
         return []
@@ -111,6 +123,7 @@ def check(
     patch_bytes: int,
     kernel_paths: list[str],
     use_gitleaks: bool = True,
+    patch_path: Path | None = None,
 ) -> dict[str, Any]:
     violations: list[str] = []
     approval_paths: list[str] = []
@@ -166,6 +179,19 @@ def check(
         if target == "core" and is_kernel_path(path, kernel_paths):
             approval_paths.append(path)
 
+    patterns = [str(p) for p in rules.get("deny_content_patterns", []) if str(p).strip()]
+    if patterns and patch_path:
+        try:
+            compiled = [(p, re.compile(p)) for p in patterns]
+        except re.error as exc:
+            violations.append(f"invalid deny_content_patterns: {exc}")
+        else:
+            for line in added_lines(patch_path):
+                for source, regex in compiled:
+                    if regex.search(line):
+                        violations.append(f"client-side secret pattern: {source}")
+                        break
+
     if use_gitleaks and rules.get("secrets", {}).get("gitleaks", True):
         violations.extend(gitleaks(repo))
 
@@ -215,6 +241,7 @@ def main(argv: list[str] | None = None) -> int:
         patch_bytes=patch.stat().st_size if patch.exists() else 0,
         kernel_paths=list(target_manifest.get("kernel_paths", [])),
         use_gitleaks=not args.no_gitleaks,
+        patch_path=patch,
     )
     if args.report:
         write_json(args.report, report)

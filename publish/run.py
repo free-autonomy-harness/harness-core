@@ -332,6 +332,7 @@ def publish(args: argparse.Namespace) -> int:
                 patch_bytes=patch.stat().st_size,
                 kernel_paths=list(manifest.get("kernel_paths", [])),
                 use_gitleaks=True,
+                patch_path=patch,
             )
         write_json(workdir / "guard.json", guard_report)
         if not guard_report["ok"]:

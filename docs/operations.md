@@ -12,12 +12,14 @@
 | Workflow | Когда |
 |---|---|
 | `core / dispatch` | запустить очередь вне cron |
-| `core / publish` | повторить публикацию artifact (нужны target, issue, run_id, work_repo) |
-| `core / resume` | снять pause и разблокировать задачи |
+| `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
+| `core / resume` | снять pause, сбросить failures, вернуть открытые blocked в очередь |
 | `core / selftest` | тесты, config check, guard dry-run |
-| `work / check-models` | smoke четырёх маршрутов |
+| `work / check-models` | smoke трёх маршрутов |
+| `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha |
 
-Повтор publish вручную:
+Повтор publish вручную (UI: Actions → `core / publish` → Run workflow,
+`force_merge=true` обходит `HARNESS_DRY_RUN`):
 
 ```bash
 GH_TOKEN=... python scripts/notify.py \
@@ -25,6 +27,10 @@ GH_TOKEN=... python scripts/notify.py \
   --target sandbox --issue 12 --run-id 123456789 \
   --work-repo OWNER/harness-work
 ```
+
+Для многошаговой задачи лейбл `harness:publish` **не подходит**: он ищет ветку
+`harness/issue-N-<run_id>`, а continue-задача живёт в `harness/issue-N-continue`.
+Используйте ручной `core / publish` с известным run_id из `work/agent`.
 
 ## Инциденты
 
@@ -36,8 +42,11 @@ GH_TOKEN=... python scripts/notify.py \
 | Модель 429/5xx | wrapper идёт по chain; проверить `work / check-models` |
 | Все маршруты упали | issue `harness:failed`; смотреть `route-*.log` в artifact |
 | Guard отклонил патч | issue `harness:failed`; при необходимости добавить `allow-tests`/`allow-deps` |
+| Guard: `node_modules`/`dist`/client secret | агент вёл сгенерированные файлы или ключ в бандл; переписать задачу/промпт, повторить прогон |
+| `external / verify` failure | смотреть job в `harness-verify`: токен, `base_sha`, проверки из `verify/checks.yml`; статус не выставлен — PR останется в pending |
+| Dispatch молчит при живом `harness:task` | проверить `HARNESS_PAUSED`; снять `core / resume`, затем перевешать лейбл `harness:task` |
 | Kernel PR ждёт approve | merge вручную, затем закрыть issue |
-| Dry-run PR | проверить diff, выключить `HARNESS_DRY_RUN`, перезапустить publish |
+| Dry-run PR | проверить diff, перезапустить publish с `force_merge=true` |
 
 ## Переменные состояния
 
@@ -47,15 +56,15 @@ GH_TOKEN=... python scripts/notify.py \
 
 ## Очистка
 
-- Ветки `harness/issue-*` удаляются при ошибке publish; успешные ветки можно
+- Ветки `harness/issue-*` удаляются при ошибке publish, **кроме** `-continue`:
+  в ней лежит накопленный патч многошаговой задачи. Успешные ветки можно
   удалять после merge (GitHub делает это автоматически при настройке).
 - Artifact `harness-output` хранится 7 дней.
 - `HARNESS_PAUSED`/`HARNESS_FAILURES` можно сбросить `core / resume`.
 
 ## TODO phase 3
 
-- egress allowlist для контейнера агента;
+- браузерные проверки «Done when» (сейчас харнес доверяет статическим командам);
 - scout;
-- notifications;
 - cost dashboard;
 - multi-target onboarding.

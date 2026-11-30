@@ -35,7 +35,10 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
   - Metadata: Read-only
 - Install App на `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
 
-Сгенерируйте private key. В `harness-core` и `harness-work` добавьте secrets:
+Сгенерируйте private key. `APP_ID` и `APP_PRIVATE_KEY` удобнее сделать
+организационными secrets с видимостью **All repositories** — тогда их видят
+все четыре репозитория, включая `harness-verify`. Если secrets локальные,
+добавьте их минимум в `harness-core`, `harness-work` и `harness-verify`:
 
 - `APP_ID`
 - `APP_PRIVATE_KEY` (содержимое `.pem`, полный PEM с реальными переносами строк; задать через `gh secret set APP_PRIVATE_KEY < key.pem`)
@@ -56,6 +59,7 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
 openssl pkey -in key.pem -noout -check
 gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-core
 gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-work
+gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-verify
 ```
 
 ## 3. Secrets и variables
@@ -80,7 +84,10 @@ Variables (опционально):
 В `harness-core` variables:
 
 - `HARNESS_WORK_REPO` — `OWNER/harness-work`.
-- `HARNESS_DRY_RUN` — `true` для phase 0, потом `false`.
+- `HARNESS_VERIFY_REPO` — `OWNER/harness-verify`; без него внешняя проверка не
+  dispatch'ится и не требуется перед merge.
+- `HARNESS_DRY_RUN` — `true` для phase 0, потом `false`; `core/publish` с
+  `force_merge=true` обходит её по запросу оператора.
 - `HARNESS_PAUSED` и `HARNESS_FAILURES` создаются автоматически.
 
 ## 4. Labels

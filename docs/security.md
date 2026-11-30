@@ -7,7 +7,8 @@
 - `work/agent`: `contents:read`; контейнер не получает GitHub-токен.
 - `work/notify`: только dispatch `core/publish`.
 - `core/publish`: единственный write/merge.
-- Branch protection: PR + `harness/verify` + родной CI + squash, direct push запрещён.
+- Branch protection: PR + `harness/verify` + `external/verify` + родной CI + squash,
+  direct push запрещён. Внешний проверяющий живёт в отдельном `harness-verify`.
 - App permissions: Contents RW, PR RW, Issues RW, Statuses RW, Checks R,
   Actions RW, Secrets RW, Variables RW (переменные Actions `HARNESS_*` идут под
   отдельным правом `Variables`, не под `Actions` и не под `Secrets`),
@@ -30,6 +31,11 @@
 - Guard:
   - deny `.env*`, `*.pem`, `*.key`, `id_*`;
   - deny `.github/workflows/**` в target (в core — kernel approval);
+  - deny сгенерированных каталогов: `node_modules/`, `dist/`, `build/`,
+    `coverage/`, `.next/`, `.turbo/`, `*.map`; они же исключаются из патча
+    на стороне worker (rsync);
+  - deny клиентских секретов в добавленных строках: `import.meta.env.*KEY`,
+    `VITE_*_KEY/TOKEN/SECRET`, `process.env.*KEY` и т.п.;
   - tests/deps только с `allow-tests`/`allow-deps` (tests в core разрешены);
   - symlinks, submodules, binary, файлы > 1 МБ;
   - max 300 файлов / 2 МБ патча / 20k строк;
@@ -54,9 +60,22 @@
 ## Проверки
 
 - Verify запускается в отдельной копии дерева, чтобы тесты не попали в патч.
+- Команды verify берутся из `core/targets/<alias>.yml`; они же передаются агенту
+  в prompt как «реальные проверки». Текстовый self-report агента ничего не
+  подтверждает — харнес верит только exit code этих команд.
+- Внешний `external / verify` применяет патч к `base_sha` из артефакта (не к head,
+  где патч уже закоммичен), гонит `verify/checks.yml` и ставит статус на head PR.
 - Post-merge verify идёт на main; ошибка -> revert PR.
 - Две ошибки подряд -> `harness:blocked` + pause.
 - Kernel PR требуют ручного merge; CODEOWNERS дублирует это на уровне GitHub.
+
+## Итерации
+
+- Последний state-комментарий `<!-- harness-state v1 -->` — единственный источник
+  плана для следующего прогона. Publish публикует его и при `finished=true`.
+- `finished: true` при незавершённом `next` — противоречие, которое больше не
+  должно попадать в патч незамеченным: промпт явно запрещает так писать.
+- Максимум 7 итераций, затем `harness:blocked`.
 
 ## TODO
 

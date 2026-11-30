@@ -5,6 +5,20 @@ deny_paths:
   - "*.key"
   - "id_*"
   - ".github/workflows/**"
+  # Сгенерированные каталоги и артефакты сборки не должны попадать в патч.
+  - "node_modules/**"
+  - "dist/**"
+  - "build/**"
+  - "coverage/**"
+  - ".next/**"
+  - ".turbo/**"
+  - "*.map"
+
+# Ищется в добавленных строках патча. Защищает от ключей во фронтенд-бандле.
+deny_content_patterns:
+  - 'import\.meta\.env\.[A-Z_]*(KEY|TOKEN|SECRET)'
+  - 'VITE_[A-Z_]*(KEY|TOKEN|SECRET)'
+  - '(process\.env|import\.meta\.env)\.[A-Z_]*(NVIDIA|OPENAI|ANTHROPIC)[A-Z_]*(KEY|TOKEN)'
 
 # Требуют label allow-tests.
 protected_tests:
