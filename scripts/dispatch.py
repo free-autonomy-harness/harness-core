@@ -228,9 +228,18 @@ def main() -> int:
         os.environ["WORK_RUN_REPO"] = work_repo
         # Архив прошлого прогона уходит в тот же комментарий, чтобы в issue
         # был один живой отчёт со ссылками, а не отдельное «старое» сообщение.
+        existing_comments = api.issue_comments(core_repo, number)
+        # Удаляем отдельные комментарии-архивы старой версии: теперь архив
+        # лежит внутри живого progress-комментария.
+        for comment in existing_comments:
+            if "<!-- harness-run-ledger v1 -->" in str(comment.get("body") or ""):
+                try:
+                    api.delete_comment(core_repo, int(comment["id"]))
+                except HarnessError as exc:
+                    log(f"cannot delete legacy ledger comment: {exc}")
         previous = previous_run_snapshot(
             load_progress(
-                api.issue_comments(core_repo, number),
+                existing_comments,
                 env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]",
             )
         )

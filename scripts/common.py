@@ -342,6 +342,9 @@ class GitHub:
     def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
         return self.patch(f"/repos/{repo}/issues/comments/{comment_id}", {"body": body})
 
+    def delete_comment(self, repo: str, comment_id: int) -> None:
+        self.delete(f"/repos/{repo}/issues/comments/{comment_id}")
+
     def issue_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
         out: list[dict[str, Any]] = []
         page = 1
