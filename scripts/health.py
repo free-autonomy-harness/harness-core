@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 
 from scripts.common import (  # noqa: E402
     GitHub,
+    HarnessError,
     env,
     load_progress,
     parse_state_comment,
@@ -27,6 +28,12 @@ def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
     for issue in issues:
         number = int(issue["number"])
         comments = api.issue_comments(repo, number)
+        for comment in comments:
+            if "<!-- harness-run-ledger v1 -->" in str(comment.get("body") or ""):
+                try:
+                    api.delete_comment(repo, int(comment["id"]))
+                except HarnessError:
+                    pass
         agent = load_progress(comments, bot).get("agent") or {}
         if str(agent.get("state")) != "running":
             continue
