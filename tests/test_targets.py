@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 
 from guard.check import load_rules
-from scripts.common import TARGETS_DIR, load_target, matches_any
+from scripts.common import TARGETS_DIR, load_target, matches_any, target_alias
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -47,6 +47,21 @@ class TargetsTest(unittest.TestCase):
         self.assertIn(".env.example", rules["allow_deny_paths"])
         self.assertIn("tests/**", rules["protected_tests"])
         self.assertEqual(rules["limits"]["max_files"], 300)
+
+    def test_target_alias_from_labels(self) -> None:
+        # Target detected from label
+        self.assertEqual(target_alias(["target:sandbox", "harness:task"]), "sandbox")
+        self.assertEqual(target_alias(["harness:task", "target:core"]), "core")
+        # No target label
+        self.assertIsNone(target_alias(["harness:task"]))
+        self.assertIsNone(target_alias([]))
+        # Unknown target (still returns the alias, validation happens later)
+        self.assertEqual(target_alias(["target:unknown"]), "unknown")
+
+    def test_target_alias_from_title_prefix(self) -> None:
+        # This is tested indirectly via dispatch.py logic, but target_alias only checks labels
+        # Title prefix handling is in dispatch.py
+        pass
 
 
 if __name__ == "__main__":
