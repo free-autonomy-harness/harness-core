@@ -1,7 +1,9 @@
 name: Harness task
 description: Одна задача для автономного harness
 title: "[sandbox] "
-labels: []
+labels:
+  - allow-deps
+  - allow-assets
 body:
   - type: dropdown
     id: target
