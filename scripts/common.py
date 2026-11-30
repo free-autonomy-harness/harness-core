@@ -109,6 +109,24 @@ def render_progress(progress: dict[str, Any]) -> str:
             title = f"[{label}]({url})"
         suffix = f" — {detail}" if detail else ""
         lines.append(f"- {icons.get(state, '⏳')} **{title}**: {state}{suffix}")
+    previous = progress.get("previous_run") or {}
+    archived = [
+        (key, label, previous.get(key) or {})
+        for key, label in PROGRESS_STAGES
+        if str((previous.get(key) or {}).get("state") or "pending") != "pending"
+    ]
+    if archived:
+        lines += ["", "<details><summary>Предыдущий прогон (архив)</summary>", ""]
+        for key, label, item in archived:
+            state = str(item.get("state") or "pending")
+            detail = truncate(str(item.get("detail") or ""), 120)
+            url = str(item.get("url") or "")
+            title = f"[{label}]({url})" if url else label
+            lines.append(
+                f"- {icons.get(state, '⏳')} **{title}**: {state}"
+                + (f" — {detail}" if detail else "")
+            )
+        lines += ["", "</details>"]
     return (
         "\n".join(lines)
         + "\n\n"
@@ -119,62 +137,16 @@ def render_progress(progress: dict[str, Any]) -> str:
     )
 
 
-RUN_LEDGER_MARKER = "<!-- harness-run-ledger v1 -->"
-
-
-def append_run_summary(
-    api: GitHub,
-    repo: str,
-    issue: int,
-    progress: dict[str, Any],
-    *,
-    comments: list[dict[str, Any]] | None = None,
-) -> None:
-    """Сохранить резюме прогона перед сбросом stage-ов новым dispatch.
-
-    Живой комментарий перезаписывается при каждом запуске; журнал — отдельный
-    комментарий с маркером, который не трогают worker и publish.
-    """
-    icons = {"done": "✅", "running": "🔄", "failed": "❌", "skipped": "⏭️"}
-    lines: list[str] = []
-    for key, label in PROGRESS_STAGES:
-        item = progress.get(key) or {}
-        state = str(item.get("state") or "pending")
-        if state == "pending":
-            continue
-        detail = truncate(str(item.get("detail") or ""), 120)
-        lines.append(
-            f"- {icons.get(state, '⏳')} **{label}**: {state}"
-            + (f" — {detail}" if detail else "")
-        )
-    if not lines:
-        return
-    old_run = re.search(r"/runs/(\d+)", str((progress.get("agent") or {}).get("url") or ""))
-    header = f"### {datetime.now(timezone.utc):%Y-%m-%d %H:%M UTC}"
-    if old_run:
-        header += f" · run `{old_run.group(1)}`"
-    entry = header + "\n" + "\n".join(lines)
-    try:
-        if comments is None:
-            comments = api.issue_comments(repo, issue)
-        body = ""
-        comment_id: int | None = None
-        for comment in comments:
-            if RUN_LEDGER_MARKER in str(comment.get("body") or ""):
-                comment_id = int(comment["id"])
-                body = str(comment.get("body") or "")
-                break
-        if not body:
-            body = "## Harness: журнал прогонов\n\n" + RUN_LEDGER_MARKER
-        body = body.replace(RUN_LEDGER_MARKER, RUN_LEDGER_MARKER + "\n\n" + entry, 1)
-        if len(body) > 20000:
-            body = body[:20000] + "\n\n...старые записи обрезаны..."
-        if comment_id is not None:
-            api.update_comment(repo, comment_id, body)
-        else:
-            api.comment(repo, issue, body)
-    except HarnessError as exc:
-        print(f"[ledger] cannot update issue: {exc}", file=sys.stderr)
+def previous_run_snapshot(progress: dict[str, Any]) -> dict[str, Any]:
+    """Резюме прошлого прогона — кладётся в тот же progress-комментарий."""
+    stages = {key for key, _ in PROGRESS_STAGES}
+    return {
+        key: value
+        for key, value in progress.items()
+        if key in stages
+        and isinstance(value, dict)
+        and str(value.get("state") or "pending") != "pending"
+    }
 
 
 def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any]) -> None:
@@ -187,9 +159,12 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
         work_repo = env("WORK_RUN_REPO") or ""
         work_run = env("WORK_RUN_ID") or ""
         publish_run = env("PUBLISH_RUN_ID") or ""
-        if "dispatch" in updates and work_repo and work_run:
+        if "queued" in updates:
+            updates["queued"].setdefault("url", f"{server}/{repo}/issues/{issue}")
+        # core/dispatch его собственный run — ссылка на него видна сразу.
+        if "dispatch" in updates and env("GITHUB_RUN_ID"):
             updates["dispatch"].setdefault(
-                "url", f"{server}/{work_repo}/actions/runs/{work_run}"
+                "url", f"{server}/{repo}/actions/runs/{env('GITHUB_RUN_ID')}"
             )
         if "agent" in updates and work_repo and work_run:
             updates["agent"].setdefault(

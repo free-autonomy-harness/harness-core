@@ -14,11 +14,10 @@ from publish.prepare import load_meta, load_patch, validate_meta
 from publish.run import external_verify_enabled, post_state
 from scripts.health import heartbeat
 from scripts.common import (
-    RUN_LEDGER_MARKER,
     HarnessError,
     PROGRESS_MARKER,
-    append_run_summary,
     parse_state_comment,
+    previous_run_snapshot,
     render_prompt,
     state_comment,
     render_progress,
@@ -136,9 +135,7 @@ class PublishTest(unittest.TestCase):
         self.assertIn("HARNESS_FAILURES", names)
         self.assertIn("HARNESS_DRY_RUN", names)
 
-    def test_run_ledger_keeps_summary_across_resets(self) -> None:
-        api = mock.Mock()
-        api.issue_comments.return_value = []
+    def test_previous_run_is_rendered_inside_live_progress(self) -> None:
         previous = {
             "agent": {
                 "state": "done",
@@ -146,22 +143,22 @@ class PublishTest(unittest.TestCase):
                 "url": "https://github.com/o/r/actions/runs/123",
             },
             "patch": {"state": "failed", "detail": "guard failed: allow-deps"},
+            "verify": {"state": "pending"},
         }
-        append_run_summary(api, "o/r", 9, previous)
-        first = api.comment.call_args.args[2]
-        self.assertIn(RUN_LEDGER_MARKER, first)
-        self.assertIn("allow-deps", first)
-        self.assertIn("123", first)
-
-        comments = [{"id": 42, "body": first}]
-        append_run_summary(
-            api, "o/r", 9,
-            {"agent": {"state": "running", "detail": "second run"}},
-            comments=comments,
+        snapshot = previous_run_snapshot(previous)
+        self.assertNotIn("verify", snapshot)
+        body = render_progress(
+            {
+                **snapshot,
+                "agent": {"state": "running", "detail": "current run"},
+                "previous_run": snapshot,
+            }
         )
-        updated = api.update_comment.call_args.args[2]
-        self.assertIn("allow-deps", updated)
-        self.assertIn("second run", updated)
+        self.assertIn("<details><summary>Предыдущий прогон", body)
+        self.assertIn("allow-deps", body)
+        self.assertIn("actions/runs/123", body)
+        self.assertIn("current run", body)
+        self.assertNotIn("журнал прогонов", body)
 
     def test_wait_for_checks_fails_fast_on_bad_status(self) -> None:
         api = mock.Mock()

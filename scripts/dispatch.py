@@ -8,6 +8,7 @@ import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -17,11 +18,11 @@ from scripts.common import (  # noqa: E402
     GitHub,
     GitHubError,
     HarnessError,
-    append_run_summary,
     env,
     issue_labels,
     load_progress,
     load_target,
+    previous_run_snapshot,
     target_alias,
     truthy,
     upsert_progress,
@@ -225,22 +226,20 @@ def main() -> int:
             api.remove_label(core_repo, number, "harness:continue")
 
         os.environ["WORK_RUN_REPO"] = work_repo
-        # Сводка предыдущего прогона не должна исчезать при сбросе stage-ов.
-        existing_comments = api.issue_comments(core_repo, number)
-        append_run_summary(
-            api,
-            core_repo,
-            number,
+        # Архив прошлого прогона уходит в тот же комментарий, чтобы в issue
+        # был один живой отчёт со ссылками, а не отдельное «старое» сообщение.
+        previous = previous_run_snapshot(
             load_progress(
-                existing_comments,
+                api.issue_comments(core_repo, number),
                 env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]",
-            ),
-            comments=existing_comments,
+            )
         )
+        reset_updates: dict[str, Any] = {"previous_run": previous} if previous else {}
         upsert_progress(
             api,
             core_repo,
             number,
+            **reset_updates,
             queued={"state": "done", "detail": f"target: `{target}`, итерация из state"},
             dispatch={"state": "running", "detail": f"base `{base_sha[:12]}`"},
             agent={"state": "pending"},
