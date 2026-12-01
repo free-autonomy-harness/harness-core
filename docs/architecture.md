@@ -59,11 +59,11 @@
 
 Chain в `work/scripts/model_chain.json` (все NVIDIA через NIM, один ключ `NVIDIA_API_KEY`):
 
-1. `z-ai/glm-5.3-flash` — primary, маршрут `glm-5.3-flash-nvidia`, 2400 с.
+1. `nvidia/nemotron-3.5-super-vl-120b-a12b` — primary, маршрут `nemotron-super-vl-nvidia`, 1200 с.
 2. `nvidia/nemotron-3-ultra-550b-a55b` — fallback, маршрут `nemotron-ultra-nvidia`, 1800 с.
-3. `nvidia/nemotron-3.5-super-vl-120b-a12b` — fallback, маршрут `nemotron-super-vl-nvidia`, 1200 с.
 
-`validate_chain()` разрешает только эти три NVIDIA-модели. Точные ID подставляются
+`validate_chain()` разрешает три NVIDIA-ID (включая удалённый из chain
+`z-ai/glm-5.3-flash`), но активны только два маршрута выше. Точные ID подставляются
 в prompt агента: если код задачи использует модель харнеса, он обязан взять
 строку отсюда, а не придуманный вариант.
 

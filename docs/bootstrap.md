@@ -161,11 +161,10 @@ base SHA из target.
 ## 7. Smoke моделей
 
 В `harness-work` запустите `work / check-models` (workflow_dispatch). Должны
-пройти три маршрута:
+пройти два активных маршрута (порядок — как в `model_chain.json`):
 
-- `glm-5.3-flash-nvidia` (NVIDIA NIM, GLM-5.3-Flash, **холодный старт до 45 сек**, таймаут 40 мин)
-- `nemotron-ultra-nvidia` (NVIDIA NIM, Nemotron 3 Ultra 550B)
-- `nemotron-super-vl-nvidia` (NVIDIA NIM, Nemotron 3.5 Super VL)
+- `nemotron-super-vl-nvidia` (NVIDIA NIM, Nemotron 3.5 Super VL) — primary
+- `nemotron-ultra-nvidia` (NVIDIA NIM, Nemotron 3 Ultra 550B) — fallback
 
 ## 8. Phase 0: dry-run
 
