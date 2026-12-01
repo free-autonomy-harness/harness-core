@@ -101,6 +101,19 @@ class CommonTest(unittest.TestCase):
         api.remove_label.assert_called_once_with("o/r", 10, "harness:active")
         api.add_labels.assert_called_once_with("o/r", 10, ["harness:failed"])
 
+    def test_state_comment_shows_subagent_count(self) -> None:
+        text = state_comment(
+            {
+                "iteration": 2,
+                "finished": False,
+                "plan": ["a"],
+                "subagents": {"calls": 3, "failed": 1, "by_type": {"explore": 2, "general": 1}},
+            }
+        )
+        self.assertIn("Сабагентов за итерацию: **3**", text)
+        self.assertIn("explore=2", text)
+        self.assertIn("нет — работа продолжается", text)
+
     def test_state_loader_validates_plan_and_iteration(self) -> None:
         state = load_state('{"iteration":"2","plan":[" a ","","b"]}')
         self.assertEqual(state["iteration"], 2)

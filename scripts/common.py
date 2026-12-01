@@ -85,6 +85,17 @@ def state_comment(state: dict[str, Any]) -> str:
     if state.get("finished") is not None:
         finished = "да ✅" if truthy(str(state.get("finished"))) else "нет — работа продолжается"
         lines.append(f"- Завершено: **{finished}**")
+    sub = state.get("subagents")
+    if isinstance(sub, dict):
+        calls = sub.get("calls", 0)
+        failed = sub.get("failed", 0)
+        by_type = sub.get("by_type") or {}
+        types = ", ".join(f"{k}={v}" for k, v in sorted(by_type.items())) if isinstance(by_type, dict) else ""
+        lines.append(
+            f"- Сабагентов за итерацию: **{calls}**"
+            + (f" (неудачных: {failed})" if failed else "")
+            + (f" — {types}" if types else "")
+        )
     plan = state.get("plan")
     if isinstance(plan, list) and plan:
         lines += ["", "План:"] + [f"{i}. {step}" for i, step in enumerate(plan, 1)]

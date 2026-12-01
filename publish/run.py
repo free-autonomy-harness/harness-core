@@ -7,6 +7,7 @@ post-merge verify -> close issue. Любая ошибка: labels, comment, paus
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import shutil
 import sys
@@ -319,9 +320,16 @@ def post_state(
     Комментарий один и обновляется на месте: state, поставленный сразу после
     take_state(), не теряется при падении guard/verify и не дублируется.
     """
+    try:
+        posted_subagents = json.loads(os.environ.get("HARNESS_SUBAGENTS") or "{}")
+    except json.JSONDecodeError:
+        posted_subagents = {}
+    if not isinstance(posted_subagents, dict):
+        posted_subagents = {}
     body = state_comment(
         {
-            **state,
+            **(state or {}),
+            "subagents": posted_subagents or state.get("subagents"),
             "iteration": iteration,
             "verify": verify,
             "pr": pr_url if pr_url is not None else state.get("pr"),
@@ -418,6 +426,9 @@ def publish(args: argparse.Namespace) -> int:
 
     artifact_dir = Path(args.artifact_dir).resolve()
     meta = load_meta(artifact_dir)
+    # Счётчик сабагентов из артефакта должен дойти и до state-комментария.
+    subagents = meta.get("subagents")
+    os.environ["HARNESS_SUBAGENTS"] = json.dumps(subagents if isinstance(subagents, dict) else {})
     try:
         validate_meta(meta, target=args.target, issue=args.issue)
         patch = load_patch(artifact_dir)
@@ -648,6 +659,7 @@ def publish(args: argparse.Namespace) -> int:
                         f"- Verify: {checks_line or '—'}\n"
                         f"- Files: {', '.join(guard_report.get('files', [])) or '—'}\n"
                         f"- State: iteration {iteration}, finished={state.get('finished') if state else 'n/a'}\n"
+                        f"- Subagents: {int((subagents or {}).get('calls') or 0)}\n"
                         f"- Publish: {publish_url}"
                     )
                 },
