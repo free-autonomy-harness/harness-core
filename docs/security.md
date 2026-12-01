@@ -19,9 +19,14 @@
 `core / dispatch` и `manage / settings` берут в работу только issue в
 `harness-core` с лейблом `harness:task`, созданные `OWNER`, `MEMBER`,
 `COLLABORATOR` или `CONTRIBUTOR` (то есть у кого уже были принятые коммиты).
-Чужие issue с этим лейблом отклоняются: лейбл снимается,
+Чужие issue с этим лейблом отклоняются: queue-label снимается,
 ставится `harness:failed` и пишется комментарий. Шаблон issue не вешает
 `harness:task` автоматически — его ставит поддерживающий после проверки.
+Команды `/harness …` в issue_comment дополнительно требуют ту же доверенную
+`author_association` комментария и не выполняются для PR. Bot/Bot-login (включая
+собственные progress/state comments) игнорируются на уровне workflow и parser,
+поэтому автоматический комментарий не запускает новый dispatch. Retry через task
+или `/harness retry` снимает failed, но не обходит active/blocked/done.
 
 ## Патч
 

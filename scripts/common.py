@@ -143,7 +143,10 @@ def render_progress(progress: dict[str, Any]) -> str:
         "skipped": "⏭️",
         "pending": "⏳",
     }
-    lines = ["## Harness: что происходит сейчас", ""]
+    lines = ["## Harness: что происходит", ""]
+    heartbeat_at = str(progress.get("heartbeat_at") or "")
+    if heartbeat_at:
+        lines += [f"_Обновлено: {heartbeat_at}_", ""]
     for key, label in PROGRESS_STAGES:
         item = progress.get(key) or {}
         state = str(item.get("state") or "pending")
@@ -228,6 +231,9 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
         comments = api.issue_comments(repo, issue)
         progress = load_progress(comments, bot_login)
         progress.update(updates)
+        # Любой существенный переход оставляет видимый heartbeat. Health
+        # обновляет тот же комментарий, поэтому оператор видит, что harness жив.
+        progress["heartbeat_at"] = utcnow()
         body = render_progress(progress)
         # Действие — изменение комментария: PATCH последнего живого блока,
         # POST только если его ещё нет. Иначе при нескольких старых блоках
@@ -239,6 +245,48 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
             api.comment(repo, issue, body)
     except HarnessError as exc:
         print(f"[progress] cannot update issue: {exc}", file=sys.stderr)
+
+
+SUMMARY_START = "<!-- harness-summary v1 -->"
+SUMMARY_END = "<!-- /harness-summary -->"
+
+
+def render_issue_summary(state: dict[str, Any]) -> str:
+    """Короткий блок в теле issue: он виден сверху, в отличие от отредактированного комментария."""
+    finished = "да ✅" if truthy(str(state.get("finished"))) else "нет — работа продолжается"
+    lines = [
+        SUMMARY_START,
+        "## Harness: текущее состояние",
+        f"- Итерация: **{state.get('iteration', 1)}** / {MAX_ITERATIONS}",
+        f"- Завершено: **{finished}**",
+    ]
+    sub = state.get("subagents")
+    if isinstance(sub, dict):
+        lines.append(f"- Сабагентов за итерацию: **{sub.get('calls', 0)}**")
+    next_step = str(state.get("next") or "").strip()
+    if next_step:
+        lines.append(f"- Следующий шаг: {next_step[:300]}")
+    plan = state.get("plan")
+    if isinstance(plan, list) and plan:
+        lines.append("- План: " + " | ".join(str(x)[:80] for x in plan[:7]))
+    lines.append(SUMMARY_END)
+    return "\n".join(lines)
+
+
+def upsert_issue_summary(api: "GitHub", repo: str, issue: int, state: dict[str, Any]) -> None:
+    """Вставить/обновить сводку в теле issue (только между нашими маркерами)."""
+    try:
+        current = str((api.get_issue(repo, issue) or {}).get("body") or "")
+        block = render_issue_summary(state)
+        start = current.find(SUMMARY_START)
+        end = current.find(SUMMARY_END, start)
+        if start >= 0 and end > start:
+            body = current[:start] + block + current[end + len(SUMMARY_END) :]
+        else:
+            body = current.rstrip() + "\n\n" + block + "\n"
+        api.update_issue(repo, issue, body=body)
+    except HarnessError as exc:
+        print(f"[summary] cannot update issue body: {exc}", file=sys.stderr)
 
 
 def upsert_state(
@@ -259,10 +307,20 @@ def upsert_state(
     existing = latest_marked_comment(comments, STATE_MARKER, bot)
     body = state_comment(state)
     if existing is not None:
-        api.update_comment(repo, int(existing["id"]), body)
-        return "updated"
-    api.comment(repo, issue, body)
-    return "created"
+        try:
+            api.update_comment(repo, int(existing["id"]), body)
+            action = "updated"
+        except HarnessError:
+            # Комментарий могли удалить между GET и PATCH: план не теряем.
+            api.comment(repo, issue, body)
+            action = "created"
+    else:
+        api.comment(repo, issue, body)
+        action = "created"
+    # Комментарий редактируется на месте и не поднимается вверх ленты —
+    # дублируем краткую сводку в тело issue, чтобы результат был виден сразу.
+    upsert_issue_summary(api, repo, issue, state)
+    return action
 
 
 class HarnessError(RuntimeError):

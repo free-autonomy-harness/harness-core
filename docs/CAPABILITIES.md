@@ -11,7 +11,7 @@
 - Статусы: `OK` (реализовано и покрыто), `PARTIAL` (есть нюанс), `LOST` (было,
   сломано), `PLANNED`.
 
-Проверено: 2026-11-30. Код: `core`, `work`, `verify`, `manage-settings`.
+Проверено: 2026-12-02. Код: `core`, `work`, `verify`, `manage-settings`.
 
 ## 1. Цикл и диспетчеризация
 
@@ -20,7 +20,7 @@
 | CV01 | `core / dispatch`: watchdog, выбор старейшего `harness:task`/`harness:continue`, запуск `work/agent` | `core/scripts/dispatch.py`, `.github/workflows/dispatch.yml` | OK |
 | CV02 | Доверенные авторы: OWNER/MEMBER/COLLABORATOR/CONTRIBUTOR, остальных — `harness:failed` | `core/scripts/dispatch.py:29,159` | OK |
 | CV03 | Target из label `target:<alias>` или префикса `[alias]` в title; манифесты `core.yml`/`sandbox.yml` | `core/scripts/dispatch.py:174-201`, `core/targets/` | OK |
-| CV04 | Watchdog снимает застрявший `harness:active` после `WATCHDOG_MINUTES` (по умолчанию 130) | `core/scripts/dispatch.py:47-66` | OK |
+| CV04 | Watchdog снимает застрявший `harness:active` после `WATCHDOG_MINUTES` (по умолчанию 450) | `core/scripts/dispatch.py`, `tests/test_flow.py` | OK |
 | CV05 | Повтор publish по лейблу `harness:publish` (ищет открытый PR `harness/issue-N-<run_id>`) | `core/scripts/dispatch.py:69-118` | OK |
 | CV06 | `HARNESS_PAUSED=true` останавливает dispatch; `core / resume` снимает pause, failures и dry-run | `core/scripts/dispatch.py:130`, `core/scripts/resume.py` | OK |
 | CV07 | Две ошибки подряд → `harness:blocked` + pause; одна ошибка — только `harness:failed` | `core/publish/run.py:118-135` | OK |
@@ -101,8 +101,15 @@
 | CV52 | Branch protection из `manage-settings/settings.yml`: required `test` + `external/verify`, защита `harness-verify`; `apply.py` не падает на пустом репозитории | `manage-settings/` | OK |
 | CV53 | `check_config.py` валидирует targets, guard rules, workflows (7) | `core/scripts/check_config.py` | OK |
 | CV54 | Документация: core/docs/{architecture,operations,security,bootstrap,CAPABILITIES}, work/README, verify/README, manage-settings/README, корневой README | репозитории | OK |
+| CV55 | Последовательный FSM: явный task-retry снимает failed; failed/done очищают queue-labels; ранний continue-event останавливается active, а explicit re-dispatch идёт после cleanup/state/progress | `core/scripts/dispatch.py`, `core/publish/run.py`, `core/tests/test_flow.py` | OK |
+| CV56 | Доверенные `/harness run|start|retry|continue|publish` в issue; обычные и bot comments не запускают агента | `core/.github/workflows/dispatch.yml`, `core/scripts/dispatch.py`, `core/tests/test_flow.py` | OK |
+| CV57 | Watchdog пяти маршрутов: 390 мин calls + 25 мин preflight, default 450 мин и override `WATCHDOG_MINUTES`; резерв при потерянном notify | `core/scripts/dispatch.py`, `core/docs/architecture.md`, `core/tests/test_flow.py` | OK |
+| CV58 | Health включает failed без KeyError; heartbeat считает длительность от run_started_at, а каждый progress upsert обновляет heartbeat_at | `core/scripts/health.py`, `core/scripts/common.py`, `core/tests/` | OK |
+| CV59 | Пять точных NVIDIA model IDs в одном chain для main/subagents; последовательный 300-с preflight перед main, handoff накопленных правок между routes и текущий failed-run ledger | `work/scripts/model_chain.json`, `run_chain.py`, `subagent_monitor.py`, `notify.py`, `work/tests/` | OK |
 
 ## Журнал изменений (только добавлять)
 
 - 2026-11-30 — создан реестр CV01–CV54 по состоянию после исправлений: `.env.example`, мягкие label-отказы, sandbox `auto_labels`, единый progress с архивом и ссылками, heartbeat, ранний публикационный state, resume failed+blocked.
 - 2026-11-30 — `external_enabled` инициализируется до использования (Убрана причина `UnboundLocalError` в publish).
+- 2026-12-02 — добавлены CV55–CV58: последовательные label-переходы и manual retry, доверенные issue-команды без bot-петель, устойчивый health/heartbeat. Уточнение CV04: default watchdog теперь 450 минут для пяти маршрутов (CV57), с override `WATCHDOG_MINUTES`. Дополнительно покрыты failed-transition для отсутствующего/повреждённого artifact и закрытие state-only финала без PR.
+- 2026-12-02 — добавлена CV59: единый chain Kimi K3.1 Pro → Mistral Large 4 → GLM 5.3 Flash → MiniMax M3.1 Flash → Nemotron Super VL для main/subagents, 300-секундный preflight, continuity/handoff и failed-run ledger.

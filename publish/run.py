@@ -38,15 +38,14 @@ from publish.prepare import load_meta, load_patch, validate_meta  # noqa: E402
 from publish.revert import revert_merge  # noqa: E402
 from scripts.common import (  # noqa: E402
     MAX_ITERATIONS,
-    STATE_MARKER,
     GitHub,
     HarnessError,
     env,
     issue_labels,
     load_target,
     redact_secrets,
-    state_comment,
     upsert_progress,
+    upsert_state,
     truncate,
     truthy,
     write_json,
@@ -113,6 +112,7 @@ def record_failure(
         issue_repo,
         issue_number,
         **{failed_stage: {"state": "failed", "detail": truncate(reason, 180)}},
+        done={"state": "failed", "detail": "pipeline остановлен; нужен разбор или manual retry"},
     )
 
     body = "## Harness: ошибка\n\n"
@@ -128,7 +128,7 @@ def record_failure(
         body += f"\nRun: {run_url}\n"
     try:
         core.add_labels(issue_repo, issue_number, ["harness:failed"])
-        for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels"):
+        for label in ("harness:active", "harness:task", "harness:continue", "harness:dry-run", "harness:needs-labels"):
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
@@ -187,6 +187,10 @@ def record_needs_labels(
         issue_repo,
         issue_number,
         patch={"state": "failed", "detail": truncate(reason, 180)},
+        done={
+            "state": "running",
+            "detail": "ожидает allow-deps/allow-tests и повтор publish с тем же run_id",
+        },
     )
     labels = ", ".join(f"`{name}`" for name in needed) or "—"
     body = (
@@ -204,7 +208,8 @@ def record_needs_labels(
         body += f"\nRun: {run_url}\n"
     try:
         core.add_labels(issue_repo, issue_number, ["harness:needs-labels"])
-        core.remove_label(issue_repo, issue_number, "harness:active")
+        for label in ("harness:active", "harness:task", "harness:continue"):
+            core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
         log(f"cannot update issue: {exc}")
@@ -263,6 +268,7 @@ def record_success(
             "harness:needs-labels",
             "harness:dry-run",
             "harness:task",
+            "harness:continue",
         ):
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
@@ -293,9 +299,16 @@ def record_approval(
     )
     if run_url:
         body += f"\n\nRun: {run_url}"
+    upsert_progress(
+        core,
+        issue_repo,
+        issue_number,
+        merge={"state": "running", "detail": "ждёт ручного approve/merge kernel PR"},
+        done={"state": "running", "detail": "автономный pipeline остановлен до approve"},
+    )
     try:
         core.add_labels(issue_repo, issue_number, ["harness:needs-approval"])
-        for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels"):
+        for label in ("harness:active", "harness:task", "harness:continue", "harness:dry-run", "harness:needs-labels"):
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
     except HarnessError as exc:
@@ -326,42 +339,65 @@ def post_state(
         posted_subagents = {}
     if not isinstance(posted_subagents, dict):
         posted_subagents = {}
-    body = state_comment(
-        {
-            **(state or {}),
-            "subagents": posted_subagents or state.get("subagents"),
-            "iteration": iteration,
-            "verify": verify,
-            "pr": pr_url if pr_url is not None else state.get("pr"),
-            # Run ledger: по issue можно восстановить всю цепочку.
-            "run_id": run_id,
-            "head_sha": head,
-            "work_run_url": env("WORK_RUN_URL") or None,
-            "publish_run_url": env("PUBLISH_RUN_URL") or None,
-        }
-    )
+    posted_state = {
+        **(state or {}),
+        "subagents": posted_subagents or state.get("subagents"),
+        "iteration": iteration,
+        "verify": verify,
+        "pr": pr_url if pr_url is not None else state.get("pr"),
+        # Run ledger: по issue можно восстановить всю цепочку.
+        "run_id": run_id,
+        "head_sha": head,
+        "work_run_url": env("WORK_RUN_URL") or None,
+        "publish_run_url": env("PUBLISH_RUN_URL") or None,
+    }
     try:
-        bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
-        existing = None
-        for comment in reversed(core.issue_comments(repo, issue)):
-            author = str((comment.get("user") or {}).get("login") or "")
-            if bot and author != bot:
-                continue
-            if STATE_MARKER in str(comment.get("body") or ""):
-                existing = int(comment["id"])
-                break
-        if existing is not None:
-            try:
-                core.update_comment(repo, existing, body)
-            except HarnessError as exc:
-                # PATCH может упасть на 404/422 (комментарий удалён/заблокирован).
-                # Терять план нельзя: создаём новый комментарий с тем же маркером.
-                log(f"cannot patch harness state, fallback to new comment: {exc}")
-                core.comment(repo, issue, body)
-        else:
-            core.comment(repo, issue, body)
+        # Тот же upsert, что dispatch/state: один state-комментарий и живая
+        # summary в теле issue, без отдельной расходящейся реализации PATCH.
+        upsert_state(core, repo, issue, posted_state)
     except HarnessError as exc:
         log(f"cannot post harness state: {exc}")
+
+
+def transition_to_continue(core: GitHub, repo: str, issue: int) -> None:
+    """Опубликовать continue, затем завершить cleanup старого active.
+
+    Ранний issues:labeled увидит active и выйдет. Следующую итерацию запускает
+    explicit dispatch_next_iteration после окончательных state/progress updates.
+    """
+    core.add_labels(repo, issue, ["harness:continue"])
+    for label in (
+        "harness:active",
+        "harness:task",
+        "harness:dry-run",
+        "harness:needs-labels",
+        "harness:failed",
+    ):
+        core.remove_label(repo, issue, label)
+
+
+def dispatch_next_iteration(core: GitHub, repo: str, issue: int, iteration: int) -> None:
+    """Разбудить dispatch только после полного перехода active -> continue.
+
+    Ранний issues:labeled мог выйти из-за ещё живого active; этот вызов после
+    смены labels/state/progress закрывает также потерянное event и случай, когда
+    continue уже был на issue и нового issues:labeled вообще не возникло.
+    Cron остаётся резервом при сетевой ошибке самого wake-up.
+    """
+    try:
+        core.dispatch_workflow(repo, "dispatch.yml", core.default_branch(repo), {})
+        log(f"iteration {iteration}: next dispatch requested for issue #{issue}")
+    except HarnessError as exc:
+        log(f"cannot request next dispatch for issue #{issue}: {exc}")
+        upsert_progress(
+            core,
+            repo,
+            issue,
+            dispatch={
+                "state": "pending",
+                "detail": "continue сохранён; следующий запуск выполнит scheduled dispatch",
+            },
+        )
 
 
 def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, run_url: str | None) -> int:
@@ -374,6 +410,12 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
     )
     if run_url:
         body += f"\n\nRun: {run_url}"
+    upsert_progress(
+        core,
+        repo,
+        issue,
+        done={"state": "failed", "detail": f"исчерпан лимит {MAX_ITERATIONS} итераций"},
+    )
     try:
         core.add_labels(repo, issue, ["harness:blocked", "harness:failed"])
         # Лимит итераций —terminal: continue снимаем, иначе resume зациклится.
@@ -425,11 +467,10 @@ def publish(args: argparse.Namespace) -> int:
     title = str(issue.get("title") or f"issue {args.issue}")
 
     artifact_dir = Path(args.artifact_dir).resolve()
-    meta = load_meta(artifact_dir)
-    # Счётчик сабагентов из артефакта должен дойти и до state-комментария.
-    subagents = meta.get("subagents")
-    os.environ["HARNESS_SUBAGENTS"] = json.dumps(subagents if isinstance(subagents, dict) else {})
     try:
+        # download-artifact намеренно continue-on-error: отсутствующий meta.json
+        # тоже обязан пройти обычный transition -> failed, а не только fatal log.
+        meta = load_meta(artifact_dir)
         validate_meta(meta, target=args.target, issue=args.issue)
         patch = load_patch(artifact_dir)
     except HarnessError as exc:
@@ -443,6 +484,9 @@ def publish(args: argparse.Namespace) -> int:
             target_repo=target_repo,
         )
 
+    # Счётчик сабагентов из артефакта должен дойти и до state-комментария.
+    subagents = meta.get("subagents")
+    os.environ["HARNESS_SUBAGENTS"] = json.dumps(subagents if isinstance(subagents, dict) else {})
     base_sha = str(meta["base_sha"])
     route = meta.get("route")
     log(f"issue #{args.issue} target={args.target} base={base_sha[:12]} route={route}")
@@ -575,32 +619,42 @@ def publish(args: argparse.Namespace) -> int:
                     return 0
                 else:
                     # Код никогда не создавался: закрывать без merge безопасно.
-                    core.add_labels(issue_repo, args.issue, ["harness:done"])
                     for label in (
                         "harness:active", "harness:continue", "harness:task",
                         "harness:dry-run", "harness:failed", "harness:needs-approval",
+                        "harness:needs-labels", "harness:blocked",
                     ):
                         core.remove_label(issue_repo, args.issue, label)
+                    core.add_labels(issue_repo, args.issue, ["harness:done"])
                     core.comment(
                         issue_repo,
                         args.issue,
                         "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
                         "verify пройден, PR не 요구ется — задача закрыта без PR.",
                     )
+                    core.close_issue(issue_repo, args.issue)
+                    upsert_progress(
+                        core,
+                        issue_repo,
+                        args.issue,
+                        merge={"state": "skipped", "detail": "PR не требуется"},
+                        done={"state": "done", "detail": "issue закрыта без PR"},
+                    )
                     core.set_variable(issue_repo, FAILURE_VAR, "0")
                     return 0
-            core.add_labels(issue_repo, args.issue, ["harness:continue"])
-            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels", "harness:failed"):
-                core.remove_label(issue_repo, args.issue, label)
+            transition_to_continue(core, issue_repo, args.issue)
             post_state(
                 core, issue_repo, args.issue, state, iteration,
                 pr_url=state.get("pr"), head=head or None, run_id=str(args.run_id),
             )
             upsert_progress(
                 core, issue_repo, args.issue,
+                queued={"state": "running", "detail": f"итерация {iteration + 1} готова к запуску"},
+                dispatch={"state": "running", "detail": "запрашиваем следующий core/dispatch"},
                 agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
                 done={"state": "running", "detail": f"итерация {iteration} завершена"},
             )
+            dispatch_next_iteration(core, issue_repo, args.issue, iteration)
             log(f"iteration {iteration} produced no code changes, state saved")
             return 0
 
@@ -630,7 +684,7 @@ def publish(args: argparse.Namespace) -> int:
                         f"Target: `{args.target}`\n"
                         f"Route: `{route or 'unknown'}`\n"
                         f"Model: `{meta.get('model') or 'unknown'}`\n"
-                        f"Attempts: {len(meta.get('attempts') or [])}\n"
+                        f"Attempts: {sum(1 for item in (meta.get('attempts') or []) if item.get('kind') != 'preflight')}\n"
                         f"Base SHA: `{base_sha}`\n\n"
                         "Generated by harness. Guard and verify passed before PR creation."
                     ),
@@ -703,19 +757,20 @@ def publish(args: argparse.Namespace) -> int:
         # Многошаговая задача: PR остаётся открытым, состояние уходит в issue,
         # а после ближайшего прогона с finished=true пройдёт обычный merge.
         if state and not truthy(str(state.get("finished"))):
-            core.add_labels(issue_repo, args.issue, ["harness:continue"])
-            for label in ("harness:active", "harness:task", "harness:dry-run", "harness:needs-labels", "harness:failed"):
-                core.remove_label(issue_repo, args.issue, label)
+            transition_to_continue(core, issue_repo, args.issue)
             post_state(
                 core, issue_repo, args.issue, state, iteration,
                 pr_url=pr.get("html_url"), head=head, run_id=str(args.run_id),
             )
             upsert_progress(
                 core, issue_repo, args.issue,
+                queued={"state": "running", "detail": f"итерация {iteration + 1} готова к запуску"},
+                dispatch={"state": "running", "detail": "запрашиваем следующий core/dispatch"},
                 agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
                 done={"state": "running", "detail": f"итерация {iteration} завершена"},
             )
             core.set_variable(issue_repo, FAILURE_VAR, "0")
+            dispatch_next_iteration(core, issue_repo, args.issue, iteration)
             log(f"iteration {iteration} stored, waiting for next run")
             return 0
 

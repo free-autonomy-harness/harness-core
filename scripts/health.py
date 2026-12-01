@@ -34,10 +34,13 @@ def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
                     api.delete_comment(repo, int(comment["id"]))
                 except HarnessError:
                     pass
-        agent = load_progress(comments, bot).get("agent") or {}
+        progress = load_progress(comments, bot)
+        agent = progress.get("agent") or {}
         if str(agent.get("state")) != "running":
             continue
-        raw = str(issue.get("updated_at") or "")
+        # heartbeat сам обновляет issue.updated_at; длительность считаем от
+        # фактического dispatch, как и watchdog.
+        raw = str(progress.get("run_started_at") or issue.get("updated_at") or "")
         try:
             started = datetime.fromisoformat(raw.replace("Z", "+00:00"))
             minutes = max(0, int((now - started).total_seconds() // 60))
@@ -69,6 +72,8 @@ def main() -> int:
         "active": api.list_issues(repo, labels="harness:active"),
         "continue": api.list_issues(repo, labels="harness:continue"),
         "task": api.list_issues(repo, labels="harness:task"),
+        # Ниже failed входит в state/plan report: ключ обязан существовать.
+        "failed": api.list_issues(repo, labels="harness:failed"),
     }
 
     lines = [

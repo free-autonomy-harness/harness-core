@@ -18,7 +18,10 @@ def load_meta(artifact_dir: Path) -> dict[str, Any]:
     path = artifact_dir / "meta.json"
     if not path.exists():
         raise HarnessError(f"artifact meta.json not found in {artifact_dir}")
-    data = read_json(path)
+    try:
+        data = read_json(path)
+    except (OSError, json.JSONDecodeError) as exc:
+        raise HarnessError(f"invalid artifact meta.json in {artifact_dir}: {exc}") from exc
     if not isinstance(data, dict):
         raise HarnessError("meta.json must be an object")
     return data

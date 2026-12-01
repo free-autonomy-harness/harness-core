@@ -51,6 +51,9 @@ class CommonTest(unittest.TestCase):
             upsert_progress(api, "o/r", 10, agent={"state": "done"})
         api.update_comment.assert_called_once()
         self.assertEqual(api.update_comment.call_args.args[1], 2)
+        body = api.update_comment.call_args.args[2]
+        self.assertIn("## Harness: что происходит\n", body)
+        self.assertIn("_Обновлено:", body)
         api.comment.assert_not_called()
 
     def test_upsert_state_edits_existing_state_comment(self) -> None:
@@ -64,6 +67,9 @@ class CommonTest(unittest.TestCase):
         api.update_comment.assert_called_once()
         self.assertIn("2. b", api.update_comment.call_args.args[2])
         api.comment.assert_not_called()
+        # Summary меняет только body: labels не перезаписываются, а issues:edited
+        # не является триггером dispatch, поэтому петли update_issue нет.
+        self.assertEqual(set(api.update_issue.call_args.kwargs), {"body"})
 
     def test_dispatch_seed_preserves_unfinished_plan(self) -> None:
         seeded = seed_state({"iteration": 3, "finished": False, "plan": ["шаг 4"]})
@@ -98,7 +104,14 @@ class CommonTest(unittest.TestCase):
             clear=False,
         ):
             self.assertTrue(watchdog(api, "o/r", [issue]))
-        api.remove_label.assert_called_once_with("o/r", 10, "harness:active")
+        self.assertEqual(
+            api.remove_label.call_args_list,
+            [
+                mock.call("o/r", 10, "harness:active"),
+                mock.call("o/r", 10, "harness:task"),
+                mock.call("o/r", 10, "harness:continue"),
+            ],
+        )
         api.add_labels.assert_called_once_with("o/r", 10, ["harness:failed"])
 
     def test_state_comment_shows_subagent_count(self) -> None:

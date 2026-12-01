@@ -68,7 +68,8 @@ gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-verify
 
 Secrets:
 
-- `NVIDIA_API_KEY` (все NVIDIA NIM модели: GLM-5.3-Flash, Nemotron 3 Ultra, Nemotron 3.5 Super VL)
+- Ключи пяти маршрутов из `work/scripts/model_chain.json` (включая Kimi, Mistral,
+  GLM, MiniMax и Nemotron); имена secrets и провайдеры задаются в work.
 
 Variables (опционально):
 
@@ -89,6 +90,8 @@ Variables (опционально):
 - `HARNESS_DRY_RUN` — `true` для phase 0, потом `false`; `core/publish` с
   `force_merge=true` обходит её по запросу оператора.
 - `HARNESS_PAUSED` и `HARNESS_FAILURES` создаются автоматически.
+- `WATCHDOG_MINUTES` (опционально) — override core watchdog; без переменной 450
+  минут. Меняйте при изменении суммарного timeout work/model chain.
 
 ## 4. Labels
 
@@ -110,6 +113,8 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `harness:needs-approval` | kernel PR ждёт approve |
 | `harness:needs-labels` | guard ждёт `allow-deps` / `allow-tests` |
 | `harness:dry-run` | PR создан без merge |
+| `harness:continue` | незавершённая итерация в очереди на следующий прогон |
+| `harness:publish` | повтор publish для существующего PR |
 | `allow-tests` | разрешить менять tests |
 | `allow-deps` | разрешить менять зависимости |
 | `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
@@ -161,10 +166,9 @@ base SHA из target.
 ## 7. Smoke моделей
 
 В `harness-work` запустите `work / check-models` (workflow_dispatch). Должны
-пройти два активных маршрута (порядок — как в `model_chain.json`):
-
-- `nemotron-super-vl-nvidia` (NVIDIA NIM, Nemotron 3.5 Super VL) — primary
-- `nemotron-ultra-nvidia` (NVIDIA NIM, Nemotron 3 Ultra 550B) — fallback
+пройти пять маршрутов в порядке `model_chain.json`: Kimi K3.1 Pro, Mistral Large 4,
+GLM 5.3 Flash, MiniMax M3.1 Flash, Nemotron Super VL 120B A12B. Их timeouts и
+расчёт резервного core watchdog описаны в `docs/architecture.md`.
 
 ## 8. Phase 0: dry-run
 

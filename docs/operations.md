@@ -14,7 +14,34 @@ Issue в очереди → Диспетчер → work/agent → Агент и 
 короткую деталь (base SHA, маршрут, модель, номер PR, итог проверок).
 Комментарий создаётся dispatcher'ом, обновляется `work/agent`, `work/notify` и
 `core/publish`. Старый state-комментарий `<!-- harness-state v1 -->` остаётся
-отдельно — он используется как план следующей итерации.
+отдельно — он используется как план следующей итерации. Поле `heartbeat_at`
+обновляется при каждом upsert; health каждые 10 минут обновляет активный прогон.
+
+## Конечный автомат labels и ручной retry
+
+| Состояние | Переход |
+|---|---|
+| `harness:task` / `harness:continue` | Dispatch снимает queue-label и ставит `harness:active`. Явный `task` при одновременном `failed` означает retry и сначала снимает `failed`. |
+| `harness:active` | Второй agent не запускается. Ошибка dispatch/publish снимает active/task/continue и оставляет `harness:failed`. |
+| Незавершённая итерация | Publish ставит `harness:continue`, снимает active/task/failed, сохраняет state/progress и явно запускает следующий dispatch. Ранний `issues:labeled` ещё видит active и выходит, поэтому запуск не зависит только от гонки событий. |
+| `harness:failed` | Terminal до явного retry: добавьте `harness:task` (для продолжения по незавершённому state можно `core / resume`). |
+| `harness:blocked` | Не обходится лейблом task; требуется разбор и `core / resume`. |
+| `harness:needs-labels` | Не failure: добавьте указанные allow-labels и повторите publish с тем же run_id. Actions job может быть green — итог смотрите в live progress. |
+| Завершение | `harness:done`; dry-run и kernel approval являются отдельными состояниями ожидания оператора. |
+
+В open issue доступны команды от доверенного пользователя (OWNER/MEMBER/
+COLLABORATOR/CONTRIBUTOR): `/harness run` или `/harness start`, `/harness retry`,
+`/harness continue`, `/harness publish`. Команда применяет соответствующий label и
+сразу выполняет обычный dispatch. Обычные комментарии ничего не запускают;
+комментарии ботов (включая progress/state/notify) отфильтрованы и не образуют
+цикл. Команды не обходят active/blocked/done и проверки автора issue.
+
+Комментарий называется `Harness: что происходит`. Каждый upsert обновляет поле
+`heartbeat_at`; новый комментарий создаётся только если живого комментария бота
+с маркером ещё нет. Heartbeat приходит от `core/health`, а переходы также пишут
+`core/resume` и `scripts/notify.py`. Краткая summary между
+`<!-- harness-summary v1 -->` и `<!-- /harness-summary -->` обновляется в теле
+issue. Summary меняет только `body`; `issues:edited` не запускает dispatch.
 
 ## Ежедневно
 
@@ -29,9 +56,9 @@ Issue в очереди → Диспетчер → work/agent → Агент и 
 |---|---|
 | `core / dispatch` | запустить очередь вне cron |
 | `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
-| `core / resume` | снять pause, сбросить failures, вернуть открытые blocked в очередь |
+| `core / resume` | снять pause, сбросить failures, вернуть открытые failed/blocked в очередь |
 | `core / selftest` | тесты, config check, guard dry-run |
-| `work / check-models` | smoke трёх маршрутов |
+| `work / check-models` | 5-минутный API preflight пяти маршрутов |
 | `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha |
 
 Повтор publish вручную (UI: Actions → `core / publish` → Run workflow,
@@ -59,10 +86,11 @@ GH_TOKEN=... python scripts/notify.py \
 | Все маршруты упали | issue `harness:failed`; смотреть `route-*.log` в artifact |
 | Guard отклонил патч | issue `harness:failed`; при необходимости добавить `allow-tests`/`allow-deps` |
 | Guard: только `requires label …` | issue `harness:needs-labels`; добавить лейбл и повторить `core / publish` с тем же `run_id` (счётчик ошибок не растёт). Для sandbox лейблы `allow-deps`/`allow-assets` выставляются автоматически из манифеста — вручную не нужны |
-| Сводка прошлого прогона пропала после рестарта | в issue есть отдельный комментарий `<!-- harness-run-ledger v1 -->`: `core / dispatch` дописывает туда резюме перед сбросом stage-ов |
+| Сводка прошлого прогона пропала после рестарта | откройте `<details>` внутри единого live progress: dispatch архивирует предыдущие stages там |
 | Guard: `node_modules`/`dist`/client secret | агент вёл сгенерированные файлы или ключ в бандл; переписать задачу/промпт, повторить прогон |
 | `external / verify` failure | смотреть job в `harness-verify`: токен, `base_sha`, проверки из `verify/checks.yml`; статус не выставлен — PR останется в pending |
-| Dispatch молчит при живом `harness:task` | проверить `HARNESS_PAUSED`; снять `core / resume`, затем перевешать лейбл `harness:task` |
+| Dispatch молчит при живом `harness:task` | проверить `HARNESS_PAUSED`/active/blocked; для failed выполнить `/harness retry` или добавить task — одновременный failed теперь снимается как явный retry |
+| `harness:active` завис, notify потерян | watchdog снимет active/task/continue и поставит failed после `WATCHDOG_MINUTES` (по умолчанию 450 мин); затем разобрать run и сделать manual retry |
 | Kernel PR ждёт approve | merge вручную, затем закрыть issue |
 | Dry-run PR | проверить diff, перезапустить publish с `force_merge=true` |
 
@@ -71,6 +99,10 @@ GH_TOKEN=... python scripts/notify.py \
 - `HARNESS_PAUSED` — `true` останавливает dispatch.
 - `HARNESS_FAILURES` — число ошибок подряд; success сбрасывает в 0.
 - `HARNESS_DRY_RUN` — `true` запрещает merge.
+- `WATCHDOG_MINUTES` — repo variable core, override резервного watchdog. Default
+  450 минут: пять model calls дают 390 минут, preflight 5×300 секунд — ещё 25,
+  плюс запас на setup/verify. При hard stop GitHub-hosted work/job на 360 минутах
+  active должен очистить notify; watchdog нужен только если notify потерян.
 
 ## Очистка
 

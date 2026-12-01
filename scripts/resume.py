@@ -12,9 +12,11 @@ if str(ROOT) not in sys.path:
 from scripts.common import (  # noqa: E402
     MAX_ITERATIONS,
     GitHub,
+    HarnessError,
     env,
     parse_state_comment,
     truthy,
+    upsert_progress,
 )
 
 
@@ -46,6 +48,7 @@ def main() -> int:
     for label_name in ("harness:blocked", "harness:failed"):
         for issue in api.list_issues(repo, labels=label_name):
             targets[int(issue["number"])] = issue
+    requeued = False
     for number in sorted(targets):
         state = latest_bot_state(api, repo, number)
         try:
@@ -61,23 +64,45 @@ def main() -> int:
                 f"`core / resume`: лимит итераций ({MAX_ITERATIONS}) уже исчерпан, "
                 "задача оставлена заблокированной. Переформулируйте задачу.",
             )
+            upsert_progress(
+                api,
+                repo,
+                number,
+                done={"state": "failed", "detail": "лимит итераций исчерпан"},
+            )
             print(f"[resume] #{number}: iteration limit, skip")
             continue
 
-        api.remove_label(repo, number, "harness:blocked")
-        api.remove_label(repo, number, "harness:failed")
         resume_label = (
             "harness:continue"
             if state and not truthy(str(state.get("finished")))
             else "harness:task"
         )
+        # Resume тоже атомарно завершает старое состояние до queue-label.
+        for label in ("harness:blocked", "harness:failed", "harness:task", "harness:continue"):
+            if label != resume_label:
+                api.remove_label(repo, number, label)
         api.add_labels(repo, number, [resume_label])
+        upsert_progress(
+            api,
+            repo,
+            number,
+            queued={"state": "running", "detail": f"core / resume -> `{resume_label}`"},
+            done={"state": "pending"},
+        )
+        requeued = True
         api.comment(
             repo,
             number,
             f"`core / resume`: блокировка снята, задача возвращена в очередь (`{resume_label}`).",
         )
         print(f"[resume] unblocked #{number}")
+    if requeued:
+        try:
+            # label мог уже быть на issue и не дать нового события labeled.
+            api.dispatch_workflow(repo, "dispatch.yml", api.default_branch(repo), {})
+        except HarnessError as exc:
+            print(f"[resume] cannot request dispatch: {exc}", file=sys.stderr)
     return 0
 
 

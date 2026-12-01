@@ -14,10 +14,14 @@
 
 ## Цепочка
 
-1. `core/dispatch` (cron 15m или manual):
+1. `core/dispatch` (cron 15m, manual, `issues:labeled` для task/continue/publish
+   или доверенная команда `/harness …` в issue):
    - проверяет `HARNESS_PAUSED` (если `true` — выход без обработки issue);
    - не запускает второй прогон, если есть `harness:active`;
    - берёт старейший `harness:task` или `harness:continue`, ставит `harness:active`;
+   - явный retry лейблом `harness:task` снимает `harness:failed`, но не обходит
+     `harness:blocked`; обычная ошибка оставляет только `harness:failed`, без
+     неоднозначной пары queue-label + failed;
    - для continue берёт base SHA ветки `harness/issue-N-continue`, иначе
      `harness/issue-N` / `main`;
    - читает `targets/<alias>.yml`, dispatch `work/agent`.
@@ -47,33 +51,57 @@
      `harness-verify`; тот применяет патч к `base_sha` и ставит `external/verify`
      на head PR — без него merge не произойдёт;
    - state итерации публикуется комментарием всегда, включая `finished=true`;
-   - multi-run: `finished=false` → `harness:continue` ожидание следующего прогона;
+   - multi-run: `finished=false` → поставить `harness:continue`, завершить cleanup
+     active/task/failed и после записи state/progress явно dispatch'ить следующий
+     `core/dispatch`. Ранний label-event видит active и выходит, поэтому следующий
+     прогон не стартует до готовности state; cron остаётся резервным wake-up;
    - dry-run: PR без merge (`force_merge=true` обходит);
    - kernel core: PR + `harness:needs-approval`, без merge;
    - иначе wait CI -> squash merge -> post-merge verify;
    - ошибка: revert PR + issue + `harness:failed`; две подряд -> `harness:blocked`
      и `HARNESS_PAUSED=true`; ветка `-continue` при ошибке не удаляется.
-5. `core/resume` снимает pause, сбрасывает failures и возвращает blocked -> task.
+5. `core/resume` снимает pause, сбрасывает failures и возвращает failed/blocked в
+   task/continue по сохранённому state, затем явно будит dispatch.
 
-## Модели
+## Модели и watchdog
 
-Chain в `work/scripts/model_chain.json` (все NVIDIA через NIM, один ключ `NVIDIA_API_KEY`):
+Актуальные ID и порядок chain находятся в `work/scripts/model_chain.json`. Для
+расчёта core watchdog используются пять маршрутов (MiniMax — между GLM и Nemotron):
 
-1. `nvidia/nemotron-3.5-super-vl-120b-a12b` — primary, маршрут `nemotron-super-vl-nvidia`, 1200 с.
-2. `nvidia/nemotron-3-ultra-550b-a55b` — fallback, маршрут `nemotron-ultra-nvidia`, 1800 с.
+| Маршрут | Model call timeout |
+|---|---:|
+| Kimi K3.1 Pro | 7200 с |
+| Mistral Large 4 | 5400 с |
+| GLM 5.3 Flash | 3600 с |
+| MiniMax M3.1 Flash | 3600 с |
+| Nemotron Super VL 120B A12B | 3600 с |
 
-`validate_chain()` разрешает три NVIDIA-ID (включая удалённый из chain
-`z-ai/glm-5.3-flash`), но активны только два маршрута выше. Точные ID подставляются
-в prompt агента: если код задачи использует модель харнеса, он обязан взять
-строку отсюда, а не придуманный вариант.
+Перед каждым основным вызовом выполняется отдельный `2+2` preflight с жёстким
+лимитом 300 секунд; failed/empty/timeout пропускает модель без запуска Hermes.
+После failed main-route накопленные правки не сбрасываются: следующая модель
+получает workspace, `harness-state` и ограниченный redacted handoff. Сабагенты
+читают тот же `model_chain.json` и идут в том же порядке fallback, но используют
+таймаут конкретного subagent-запроса, а не многочасовой main timeout.
+
+Сумма model calls — 390 минут; пять preflight по 300 секунд добавляют 25 минут,
+итого **415 минут до setup/verify**. GitHub-hosted job принудительно ограничен
+360 минутами, поэтому `work/notify` обязан очистить `harness:active` и при таком
+принудительном завершении. Core watchdog по умолчанию равен **450 минутам** и
+служит резервом на потерянный notify, а не способом продлить GitHub job. Запас
+35 минут сверх теоретических 415 покрывает setup/verify; при изменении chain или
+общего timeout work согласуйте repo variable `WATCHDOG_MINUTES` в core.
 
 ## Живой статус задачи
 
 `<!-- harness-progress v1 -->` — один обновляемый комментарий в issue, который
 показывает текущий этап конвейера (очередь → dispatch → агент → патч → verify →
 PR → внешняя проверка → merge → итог). Обновляется dispatch'ом, work/notify и
-core/publish; детали короткие и проходят редукцию секретов. State-комментарий
-`<!-- harness-state v1 -->` по-прежнему отдельный — это план итераций.
+core/publish; детали короткие и проходят редукцию секретов. Каждый upsert ставит
+`heartbeat_at`; `core/health` обновляет тот же комментарий для активного агента.
+State-комментарий `<!-- harness-state v1 -->` по-прежнему отдельный — это план
+итераций; краткая summary между `harness-summary`-маркерами живёт в теле issue.
+Оба state-upsert выполняются через одну реализацию и не подписаны на
+`issues:edited`, поэтому обновление summary не создаёт цикл запусков.
 
 ## Границы
 

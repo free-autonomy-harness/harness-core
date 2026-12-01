@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common import (  # noqa: E402
+    DEFAULT_BOT_LOGIN,
     GitHub,
     GitHubError,
     HarnessError,
@@ -33,10 +34,98 @@ from scripts.common import (  # noqa: E402
 
 
 ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
+# Пять маршрутов дают 415 мин только на preflight+model calls. Notify должен
+# завершить active и при принудительной остановке work/job (hard limit 360 мин);
+# watchdog 450 мин — резерв на потерянный notify с запасом на setup/verify.
+DEFAULT_WATCHDOG_MINUTES = 450
+COMMENT_COMMANDS = {
+    "/harness run": "harness:task",
+    "/harness start": "harness:task",
+    "/harness retry": "harness:task",
+    "/harness continue": "harness:continue",
+    "/harness publish": "harness:publish",
+}
+QUEUE_LABELS = ("harness:task", "harness:continue")
 
 
 def log(message: str) -> None:
     print(f"[dispatch] {message}", flush=True)
+
+
+def comment_label(event: dict[str, Any]) -> str | None:
+    """Разобрать доверенную issue-command; bot/PR/обычные комментарии игнорировать."""
+    issue = event.get("issue") or {}
+    comment = event.get("comment") or {}
+    if not isinstance(issue, dict) or not isinstance(comment, dict) or issue.get("pull_request"):
+        return None
+    author = comment.get("user") or {}
+    login = str(author.get("login") or "")
+    if (
+        str(author.get("type") or "").lower() == "bot"
+        or login.lower() == DEFAULT_BOT_LOGIN.lower()
+        or login.lower().endswith("[bot]")
+    ):
+        return None
+    association = str(comment.get("author_association") or "").upper()
+    if association not in ALLOWED_TASK_AUTHORS:
+        return None
+    first_line = next(
+        (line.strip().lower() for line in str(comment.get("body") or "").splitlines() if line.strip()),
+        "",
+    )
+    return COMMENT_COMMANDS.get(first_line)
+
+
+def apply_comment_command(api: GitHub, repo: str, event: dict[str, Any]) -> bool:
+    """Применить `/harness …` до обычного прохода очереди в этом же workflow."""
+    label = comment_label(event)
+    if label is None:
+        return False
+    number = int((event.get("issue") or {})["number"])
+    issue = api.get_issue(repo, number)
+    labels = set(issue_labels(issue))
+    if label in QUEUE_LABELS and (
+        "harness:blocked" in labels or "harness:active" in labels or "harness:done" in labels
+    ):
+        upsert_progress(
+            api,
+            repo,
+            number,
+            queued={
+                "state": "pending",
+                "detail": "active/terminal state не изменён; используйте resume или дождитесь publish",
+            },
+        )
+        log(f"issue #{number}: {label} command ignored in current state")
+        return True
+
+    if label in QUEUE_LABELS:
+        # Старый failure снимаем ДО queue-label: событие issues:labeled не
+        # должно попасть в промежуточное task+failed.
+        for stale in ("harness:task", "harness:continue", "harness:failed"):
+            if stale != label:
+                api.remove_label(repo, number, stale)
+    api.add_labels(repo, number, [label])
+    detail = "publish запрошен комментарием" if label == "harness:publish" else "запуск запрошен комментарием"
+    upsert_progress(api, repo, number, queued={"state": "running", "detail": detail})
+    log(f"issue #{number}: comment command -> {label}")
+    return True
+
+
+def fail_issue(api: GitHub, repo: str, number: int, reason: str, *, stage: str = "dispatch") -> None:
+    """Перейти в failed без одновременно живого queue-label."""
+    for label in ("harness:active", "harness:task", "harness:continue"):
+        api.remove_label(repo, number, label)
+    api.add_labels(repo, number, ["harness:failed"])
+    upsert_progress(
+        api,
+        repo,
+        number,
+        **{
+            stage: {"state": "failed", "detail": reason[:160]},
+            "done": {"state": "failed", "detail": "нужен retry или core / resume"},
+        },
+    )
 
 
 def age_minutes(issue: dict) -> float:
@@ -89,10 +178,31 @@ def seed_state(previous_state: dict[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def acknowledge_manual_retry(
+    api: GitHub, repo: str, issue: int, labels: list[str]
+) -> list[str]:
+    """Явный `harness:task` снимает terminal failed и возвращает issue в очередь.
+
+    `harness:blocked` по-прежнему обрабатывается отдельно и не обходится retry.
+    """
+    if "harness:failed" not in labels or "harness:task" not in labels:
+        return labels
+    api.remove_label(repo, issue, "harness:failed")
+    upsert_progress(
+        api,
+        repo,
+        issue,
+        queued={"state": "running", "detail": "ручной retry по `harness:task`"},
+        done={"state": "pending"},
+    )
+    log(f"issue #{issue}: manual retry clears harness:failed")
+    return [name for name in labels if name != "harness:failed"]
+
+
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     """Снять застрявший active, если прогон не завершился за отведённое время."""
-    # work/agent имеет таймаут 115 мин: watchdog не должен срабатывать раньше.
-    limit = float(env("WATCHDOG_MINUTES", "130"))
+    # Должен быть позже принудительного завершения всей цепочки work + notify.
+    limit = float(env("WATCHDOG_MINUTES", str(DEFAULT_WATCHDOG_MINUTES)))
     issue = active[0]
     number = int(issue["number"])
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
@@ -100,8 +210,20 @@ def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     minutes = run_age_minutes(issue, progress)
     if minutes < limit:
         return False
-    api.remove_label(repo, number, "harness:active")
+    for label in ("harness:active", "harness:task", "harness:continue"):
+        api.remove_label(repo, number, label)
     api.add_labels(repo, number, ["harness:failed"])
+    upsert_progress(
+        api,
+        repo,
+        number,
+        agent={"state": "failed", "detail": "watchdog остановил ожидание work/agent"},
+        done={
+            "state": "failed",
+            "detail": f"watchdog: активность {minutes:.0f} мин, лимит {limit:.0f} мин",
+        },
+        run_ended_at=utcnow(),
+    )
     api.comment(
         repo,
         number,
@@ -165,6 +287,13 @@ def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
             },
         )
         api.remove_label(core_repo, number, "harness:publish")
+        upsert_progress(
+            api,
+            core_repo,
+            number,
+            verify={"state": "running", "detail": f"publish повторён для run `{run_id}`"},
+            done={"state": "running", "detail": "ожидаем core / publish"},
+        )
         api.comment(core_repo, number, f"Publish перезапущен по лейблу (run `{run_id}`).")
         log(f"resumed publish #{number} target={target} run={run_id}")
         resumed += 1
@@ -183,7 +312,37 @@ def main() -> int:
         core_repo, "harness:needs-labels", "fbca04", "guard ждёт allow-deps / allow-tests"
     )
 
-    if truthy(api.get_variable(core_repo, "HARNESS_PAUSED")):
+    if env("GITHUB_EVENT_NAME") == "issue_comment":
+        event_path = env("GITHUB_EVENT_PATH", required=True)
+        event = json.loads(Path(event_path).read_text(encoding="utf-8"))
+        apply_comment_command(api, core_repo, event)
+
+    paused = truthy(api.get_variable(core_repo, "HARNESS_PAUSED"))
+    issues = api.list_issues(core_repo, labels="harness:task")
+    continuing = api.list_issues(core_repo, labels="harness:continue")
+    merged = {int(i["number"]): i for i in issues + continuing}
+    # Heartbeat/summary меняют updated_at; очередь от этого не должна перескакивать.
+    issues = sorted(merged.values(), key=lambda i: (str(i.get("created_at") or ""), int(i["number"])))
+    for queued in issues:
+        number = int(queued["number"])
+        labels = issue_labels(queued)
+        if "harness:blocked" in labels:
+            detail = "ожидает core / resume: harness:blocked"
+            state = "pending"
+        elif "harness:failed" in labels and "harness:task" not in labels:
+            detail = "continue после failed требует retry или core / resume"
+            state = "pending"
+        else:
+            detail = "HARNESS_PAUSED=true" if paused else "ожидает свободный dispatch"
+            state = "pending" if paused else "running"
+        upsert_progress(
+            api,
+            core_repo,
+            number,
+            queued={"state": state, "detail": detail},
+        )
+
+    if paused:
         log("HARNESS_PAUSED=true, skip")
         return 0
 
@@ -199,12 +358,8 @@ def main() -> int:
             log(f"already active: #{active[0]['number']}, skip")
             return 0
 
-    issues = api.list_issues(core_repo, labels="harness:task")
-    continuing = api.list_issues(core_repo, labels="harness:continue")
-    merged = {int(i["number"]): i for i in issues + continuing}
-    issues = sorted(merged.values(), key=lambda i: (str(i.get("updated_at") or ""), int(i["number"])))
     if not issues:
-        log("no harness:task issues")
+        log("no harness:task/continue issues")
         return 0
 
     work_ref = api.default_branch(work_repo)
@@ -214,8 +369,7 @@ def main() -> int:
         # с лейблом harness:task от посторонних не допускаем.
         association = str(issue.get("author_association") or "").upper()
         if association not in ALLOWED_TASK_AUTHORS:
-            api.remove_label(core_repo, number, "harness:task")
-            api.add_labels(core_repo, number, ["harness:failed"])
+            fail_issue(api, core_repo, number, f"author_association={association}")
             api.comment(
                 core_repo,
                 number,
@@ -225,7 +379,12 @@ def main() -> int:
             log(f"issue #{number}: author {association} is not allowed, skipped")
             continue
         labels = issue_labels(issue)
-        if "harness:blocked" in labels or "harness:failed" in labels:
+        if "harness:blocked" in labels:
+            continue
+        # Повторное добавление task — явный ручной retry. Раньше одновременные
+        # task+failed беззвучно отбрасывались (такую пару ставил и exception path).
+        labels = acknowledge_manual_retry(api, core_repo, number, labels)
+        if "harness:failed" in labels:
             continue
         target = target_alias(labels)
         if not target:
@@ -234,16 +393,14 @@ def main() -> int:
                 target = match.group(1)
                 api.add_labels(core_repo, number, [f"target:{target}"])
         if not target:
-            api.add_labels(core_repo, number, ["harness:failed"])
-            api.remove_label(core_repo, number, "harness:task")
+            fail_issue(api, core_repo, number, "нет target:<alias>")
             api.comment(core_repo, number, "Нет label `target:<alias>` и префикса `[alias]` в title.")
             continue
 
         try:
             manifest = load_target(target)
         except HarnessError as exc:
-            api.add_labels(core_repo, number, ["harness:failed"])
-            api.remove_label(core_repo, number, "harness:task")
+            fail_issue(api, core_repo, number, str(exc))
             api.comment(core_repo, number, f"Неизвестный target: {exc}")
             continue
 
@@ -346,12 +503,9 @@ def main() -> int:
                 },
             )
         except (GitHubError, HarnessError) as exc:
-            api.remove_label(core_repo, number, "harness:active")
-            api.add_labels(core_repo, number, ["harness:task", "harness:failed"])
-            upsert_progress(
-                api, core_repo, number,
-                dispatch={"state": "failed", "detail": str(exc)[:160]},
-            )
+            # Ошибка dispatch — terminal failed до явного retry лейблом task.
+            # Не оставляем task+failed: такая комбинация раньше навсегда молчала.
+            fail_issue(api, core_repo, number, str(exc))
             api.comment(core_repo, number, f"Не удалось запустить `work/agent`: {exc}")
             return 1
 

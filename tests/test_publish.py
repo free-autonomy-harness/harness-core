@@ -88,6 +88,9 @@ class PublishTest(unittest.TestCase):
             validate_meta(loaded, target="core", issue=7)
         with self.assertRaises(HarnessError):
             validate_meta({**loaded, "status": "failed"}, target="sandbox", issue=7)
+        (artifact / "meta.json").write_text("{broken", encoding="utf-8")
+        with self.assertRaises(HarnessError):
+            load_meta(artifact)
 
     def test_render_prompt(self) -> None:
         text = render_prompt("{{TITLE}}\n{{BODY}}", {"TITLE": "t", "BODY": "b"})

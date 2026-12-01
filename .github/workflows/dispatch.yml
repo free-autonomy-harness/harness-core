@@ -6,6 +6,8 @@ on:
   # Стартовать сразу, как только на issue поставлен harness:task, а не ждать cron.
   issues:
     types: [labeled]
+  issue_comment:
+    types: [created]
 
 permissions:
   contents: read
@@ -17,14 +19,22 @@ concurrency:
 jobs:
   dispatch:
     if: >-
-      github.event_name != 'issues'
-      || github.event.label.name == 'harness:task'
-      || github.event.label.name == 'harness:publish'
-      || github.event.label.name == 'harness:continue'
+      (github.event_name != 'issues' && github.event_name != 'issue_comment')
+      || (github.event_name == 'issues'
+        && (github.event.label.name == 'harness:task'
+          || github.event.label.name == 'harness:publish'
+          || github.event.label.name == 'harness:continue'))
+      || (github.event_name == 'issue_comment'
+        && github.event.comment.user.type != 'Bot'
+        && github.event.sender.type != 'Bot'
+        && github.event.comment.user.login != 'free-autonomy-harness-bot[bot]'
+        && startsWith(github.event.comment.body, '/harness '))
     runs-on: ubuntu-latest
     timeout-minutes: 5
     env:
       HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
+      # 450 мин — резерв при потерянном notify; можно согласовать с work через variable.
+      WATCHDOG_MINUTES: ${{ vars.WATCHDOG_MINUTES || '450' }}
     steps:
       - uses: actions/checkout@v4
         with:
