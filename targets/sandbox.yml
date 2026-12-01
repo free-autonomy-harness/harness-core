@@ -7,6 +7,9 @@ branch: main
 auto_labels:
   - allow-deps
   - allow-assets
+  # Задачи sandbox требуют unit/E2E-тесты, поэтому тесты разрешаем так же,
+  # как зависимости: иначе guard останавливает патч на allow-tests.
+  - allow-tests
 require_native_ci: false
 require_external_verify: true
 verify:
