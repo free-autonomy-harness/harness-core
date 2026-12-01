@@ -1,0 +1,50 @@
+name: core / state
+# Записать/обновить план задачи в issue. Всегда редактирует один живой
+# state-комментарий; новый создаётся только при первом вызове.
+on:
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: номер issue в harness-core
+        required: true
+        type: string
+      state_json:
+        description: JSON состояния (iteration, finished, plan, summary, next)
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  state:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    env:
+      HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: write
+
+      - name: Upsert state comment
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          STATE_JSON: ${{ inputs.state_json }}
+          ISSUE: ${{ inputs.issue }}
+        run: python scripts/state.py --repo "$GITHUB_REPOSITORY" --issue "$ISSUE" --state "$STATE_JSON"

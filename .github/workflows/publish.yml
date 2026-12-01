@@ -35,6 +35,8 @@ jobs:
   publish:
     runs-on: ubuntu-latest
     timeout-minutes: 30
+    env:
+      HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
     steps:
       - uses: actions/checkout@v4
         with:

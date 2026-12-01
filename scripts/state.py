@@ -1,0 +1,99 @@
+#!/usr/bin/env python3
+"""Upsert комментария состояния/плана задачи (harness-state v1).
+
+Действие — изменение комментария: если живой state-комментарий бота уже
+есть, он редактируется на месте (PATCH). Новый комментарий создаётся только
+первый раз. Это канонический способ записать план, который агент прочитает
+в следующей итерации (work/scripts/fetch_issue.py).
+
+Пример:
+  python scripts/state.py --repo OWNER/harness-core --issue 10 \
+      --state '{"iteration":1,"finished":false,"plan":["шаг 1"],"summary":"", "next":"шаг 1"}'
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import (  # noqa: E402
+    GitHub,
+    HarnessError,
+    STATE_MARKER,
+    env,
+    latest_marked_comment,
+    parse_state_comment,
+    state_comment,
+)
+
+
+def upsert_state(api: GitHub, repo: str, issue: int, state: dict[str, Any]) -> str:
+    """Вернуть 'updated' или 'created' — для журнала Actions."""
+    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+    comments = api.issue_comments(repo, issue)
+    existing = latest_marked_comment(comments, STATE_MARKER, bot)
+    body = state_comment(state)
+    if existing is not None:
+        api.update_comment(repo, int(existing["id"]), body)
+        return "updated"
+    api.comment(repo, issue, body)
+    return "created"
+
+
+def load_state(raw: str) -> dict[str, Any]:
+    """--state принимает JSON строку или @путь к файлу."""
+    text = Path(raw[1:]).read_text(encoding="utf-8") if raw.startswith("@") else raw
+    data = json.loads(text)
+    if not isinstance(data, dict):
+        raise HarnessError("state must be a JSON object")
+    plan = data.get("plan")
+    if plan is not None:
+        if not isinstance(plan, list) or not all(isinstance(x, str) for x in plan):
+            raise HarnessError("state.plan must be a list of strings")
+        data["plan"] = [x.strip() for x in plan if x.strip()]
+    if data.get("iteration") is not None:
+        try:
+            data["iteration"] = int(data["iteration"])
+        except (TypeError, ValueError) as exc:
+            raise HarnessError("state.iteration must be an integer") from exc
+    return data
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", required=True, help="owner/harness-core")
+    parser.add_argument("--issue", required=True, type=int)
+    parser.add_argument("--state", required=True, help="JSON или @файл с JSON")
+    parser.add_argument(
+        "--merge",
+        action="store_true",
+        help="не перезаписывать отсутствующие поля из существующего state",
+    )
+    args = parser.parse_args(argv)
+
+    api = GitHub()
+    state = load_state(args.state)
+    if args.merge:
+        bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+        for comment in reversed(api.issue_comments(args.repo, args.issue)):
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot and author != bot:
+                continue
+            previous = parse_state_comment(str(comment.get("body") or ""))
+            if previous:
+                state = {**previous, **state}
+                break
+    action = upsert_state(api, args.repo, args.issue, state)
+    print(f"[state] {action} issue #{args.issue}: iteration={state.get('iteration')}, "
+          f"plan_steps={len(state.get('plan') or [])}")
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

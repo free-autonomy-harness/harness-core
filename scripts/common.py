@@ -26,23 +26,54 @@ STATE_MARKER = "<!-- harness-state v1 -->"
 MAX_ITERATIONS = 7
 
 
-def parse_state_comment(body: str) -> dict[str, Any] | None:
-    """Достать JSON состояния из комментария бота, если маркер есть."""
-    if STATE_MARKER not in body:
+def extract_marked_json(body: str, marker: str) -> dict[str, Any] | None:
+    """Строго вынуть JSON из fenced-блока сразу после нужного маркера.
+
+    старый вариант брал первый `{` и последний `}` после маркера: если в
+    комментарии оказывалось два маркера, JSON ломался и комментарий
+    пропускался. Здесь берётся только блок, следующий за конкретным маркером.
+    """
+    if marker not in body:
         return None
-    payload = body.split(STATE_MARKER, 1)[1].strip()
-    if payload.startswith("```"):
-        parts = payload.split("```")
-        if len(parts) >= 3:
-            payload = parts[1].strip()
-    start, end = payload.find("{"), payload.rfind("}")
-    if start >= 0 and end > start:
-        payload = payload[start : end + 1]
+    payload = body.split(marker, 1)[1]
+    match = re.search(r"```json\s*(.*?)\s*```", payload, re.DOTALL)
+    if match:
+        # Берём всё содержимое блока: JSON с вложенными объектами ({...})
+        # не должен обрезаться на первой закрывающей скобке.
+        match_payload = match.group(1).strip()
+    else:
+        # Обратная совместимость со старыми комментариями без обёртки.
+        start, end = payload.find("{"), payload.rfind("}")
+        if start < 0 or end <= start:
+            return None
+        match_payload = payload[start : end + 1]
     try:
-        data = json.loads(payload)
+        data = json.loads(match_payload)
     except json.JSONDecodeError:
         return None
     return data if isinstance(data, dict) else None
+
+
+def parse_state_comment(body: str) -> dict[str, Any] | None:
+    """Достать JSON состояния из комментария бота, если маркер есть."""
+    return extract_marked_json(body, STATE_MARKER)
+
+
+def latest_marked_comment(
+    comments: list[dict[str, Any]], marker: str, bot_login: str = ""
+) -> dict[str, Any] | None:
+    """Последний комментарий бота с заданным маркером.
+
+    Единственная точка выбора комментария для PATCH: редактируем всегда
+    самый свежий живой блок, а не первый попавшийся.
+    """
+    for comment in reversed(comments):
+        author = str((comment.get("user") or {}).get("login") or "")
+        if bot_login and author != bot_login:
+            continue
+        if marker in str(comment.get("body") or ""):
+            return comment
+    return None
 
 
 def state_comment(state: dict[str, Any]) -> str:
@@ -85,28 +116,10 @@ PROGRESS_STAGES: list[tuple[str, str]] = [
 
 def load_progress(comments: list[dict[str, Any]], bot_login: str) -> dict[str, Any]:
     """Достать последний progress-блок, написанный ботом."""
-    for comment in reversed(comments):
-        author = str((comment.get("user") or {}).get("login") or "")
-        if bot_login and author != bot_login:
-            continue
-        body = str(comment.get("body") or "")
-        if PROGRESS_MARKER not in body:
-            continue
-        payload = body.split(PROGRESS_MARKER, 1)[1].strip()
-        if payload.startswith("```"):
-            parts = payload.split("```")
-            if len(parts) >= 3:
-                payload = parts[1].strip()
-        start, end = payload.find("{"), payload.rfind("}")
-        if start < 0 or end <= start:
-            continue
-        try:
-            data = json.loads(payload[start : end + 1])
-        except json.JSONDecodeError:
-            continue
-        if isinstance(data, dict):
-            return data
-    return {}
+    comment = latest_marked_comment(comments, PROGRESS_MARKER, bot_login)
+    if comment is None:
+        return {}
+    return extract_marked_json(str(comment.get("body") or ""), PROGRESS_MARKER) or {}
 
 
 def render_progress(progress: dict[str, Any]) -> str:
@@ -203,16 +216,12 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
         progress = load_progress(comments, bot_login)
         progress.update(updates)
         body = render_progress(progress)
-        target_id: int | None = None
-        for comment in comments:
-            author = str((comment.get("user") or {}).get("login") or "")
-            if bot_login and author != bot_login:
-                continue
-            if PROGRESS_MARKER in str(comment.get("body") or ""):
-                target_id = int(comment["id"])
-                break
-        if target_id is not None:
-            api.update_comment(repo, target_id, body)
+        # Действие — изменение комментария: PATCH последнего живого блока,
+        # POST только если его ещё нет. Иначе при нескольких старых блоках
+        # core и work редактируют разные комментарии.
+        existing = latest_marked_comment(comments, PROGRESS_MARKER, bot_login)
+        if existing is not None:
+            api.update_comment(repo, int(existing["id"]), body)
         else:
             api.comment(repo, issue, body)
     except HarnessError as exc:

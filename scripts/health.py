@@ -50,7 +50,8 @@ def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
             agent={
                 "state": "running",
                 "detail": f"агент выполняется ~{minutes} мин, ждём work / notify",
-                "url": str(agent.get("url") or ""),
+                # Не затираем ссылку на work/agent, поставленную воркером.
+                "url": str(agent.get("url") or os.environ.get("WORK_RUN_URL") or ""),
             },
         )
 
@@ -82,21 +83,30 @@ def main() -> int:
     heartbeat(api, repo, labels["active"])
 
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
-    for issue in labels["continue"]:
-        state = None
-        for comment in reversed(api.issue_comments(repo, int(issue["number"]))):
-            author = str((comment.get("user") or {}).get("login") or "")
-            if bot and author != bot:
-                continue
-            parsed = parse_state_comment(str(comment.get("body") or ""))
-            if parsed:
-                state = parsed
-                break
-        if state:
-            lines.append(
-                f"- issue #{issue['number']}: iteration {state.get('iteration')}, "
-                f"finished={state.get('finished')}, next={str(state.get('next') or '')[:120]}"
-            )
+    # State и план должны быть видны и для активной задачи: в issue #10 их не
+    #было именно потому, что state создавался только после успешного publish.
+    for group in ("active", "continue", "failed"):
+        for issue in labels[group]:
+            number = int(issue["number"])
+            state = None
+            for comment in reversed(api.issue_comments(repo, number)):
+                author = str((comment.get("user") or {}).get("login") or "")
+                if bot and author != bot:
+                    continue
+                parsed = parse_state_comment(str(comment.get("body") or ""))
+                if parsed:
+                    state = parsed
+                    break
+            if state:
+                plan = state.get("plan")
+                steps = len(plan) if isinstance(plan, list) else 0
+                lines.append(
+                    f"- issue #{number}: iteration {state.get('iteration')}, "
+                    f"finished={state.get('finished')}, plan_steps={steps}, "
+                    f"next={str(state.get('next') or '')[:120]}"
+                )
+            else:
+                lines.append(f"- issue #{number}: state-комментарий отсутствует, план не записан")
 
     if paused or labels["blocked"]:
         lines.insert(1, "## ALERT: harness остановлен или есть заблокированные задачи")

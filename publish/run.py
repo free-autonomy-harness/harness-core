@@ -343,7 +343,13 @@ def post_state(
                 existing = int(comment["id"])
                 break
         if existing is not None:
-            core.update_comment(repo, existing, body)
+            try:
+                core.update_comment(repo, existing, body)
+            except HarnessError as exc:
+                # PATCH может упасть на 404/422 (комментарий удалён/заблокирован).
+                # Терять план нельзя: создаём новый комментарий с тем же маркером.
+                log(f"cannot patch harness state, fallback to new comment: {exc}")
+                core.comment(repo, issue, body)
         else:
             core.comment(repo, issue, body)
     except HarnessError as exc:

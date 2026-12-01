@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import json
+import os
+import unittest
+from datetime import datetime, timedelta, timezone
+from unittest import mock
+
+from scripts.common import (
+    PROGRESS_MARKER,
+    STATE_MARKER,
+    extract_marked_json,
+    upsert_progress,
+)
+from scripts.dispatch import watchdog
+from scripts.state import load_state
+
+
+def marked(marker: str, payload: dict) -> str:
+    return f"text\n\n{marker}\n```json\n{json.dumps(payload)}\n```\n"
+
+
+class CommonTest(unittest.TestCase):
+    def test_extract_only_json_after_requested_marker(self) -> None:
+        body = marked(PROGRESS_MARKER, {"agent": {"state": "done", "url": "u"}})
+        body += marked(STATE_MARKER, {"iteration": 2, "plan": ["x"], "meta": {"a": 1}})
+        self.assertEqual(extract_marked_json(body, STATE_MARKER)["meta"], {"a": 1})
+        self.assertEqual(
+            extract_marked_json(body, PROGRESS_MARKER)["agent"],
+            {"state": "done", "url": "u"},
+        )
+
+    def test_upsert_progress_edits_latest_bot_comment(self) -> None:
+        bot = "free-autonomy-harness-bot[bot]"
+        api = mock.Mock()
+        api.issue_comments.return_value = [
+            {
+                "id": 1,
+                "user": {"login": bot},
+                "body": marked(PROGRESS_MARKER, {"agent": {"state": "running"}}),
+            },
+            {
+                "id": 2,
+                "user": {"login": bot},
+                "body": marked(PROGRESS_MARKER, {"agent": {"state": "running"}}),
+            },
+        ]
+        with mock.patch.dict(os.environ, {"HARNESS_BOT_LOGIN": bot}, clear=False):
+            upsert_progress(api, "o/r", 10, agent={"state": "done"})
+        api.update_comment.assert_called_once()
+        self.assertEqual(api.update_comment.call_args.args[1], 2)
+        api.comment.assert_not_called()
+
+    def test_watchdog_uses_run_started_at_not_issue_updated_at(self) -> None:
+        bot = "free-autonomy-harness-bot[bot]"
+        started = datetime.now(timezone.utc) - timedelta(minutes=200)
+        api = mock.Mock()
+        api.issue_comments.return_value = [
+            {
+                "id": 5,
+                "user": {"login": bot},
+                "body": marked(
+                    PROGRESS_MARKER,
+                    {"run_started_at": started.isoformat(timespec="seconds")},
+                ),
+            }
+        ]
+        issue = {
+            "number": 10,
+            # heartbeat обновляет issue каждые 10 минут — возраст по нему всегда ~0.
+            "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
+        }
+        with mock.patch.dict(
+            os.environ,
+            {"HARNESS_BOT_LOGIN": bot, "WATCHDOG_MINUTES": "130"},
+            clear=False,
+        ):
+            self.assertTrue(watchdog(api, "o/r", [issue]))
+        api.remove_label.assert_called_once_with("o/r", 10, "harness:active")
+        api.add_labels.assert_called_once_with("o/r", 10, ["harness:failed"])
+
+    def test_state_loader_validates_plan_and_iteration(self) -> None:
+        state = load_state('{"iteration":"2","plan":[" a ","","b"]}')
+        self.assertEqual(state["iteration"], 2)
+        self.assertEqual(state["plan"], ["a", "b"])
+        with self.assertRaises(Exception):
+            load_state('{"plan":"everything"}')
+        with self.assertRaises(Exception):
+            load_state('{"iteration":"two"}')
+
+
+if __name__ == "__main__":
+    unittest.main()

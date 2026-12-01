@@ -7,6 +7,8 @@
 - `verify/run.py` — проверки target из `targets/<alias>.yml`.
 - `publish/run.py` — clone/apply/guard/verify/PR/merge/revert.
 - `scripts/resume.py` — снять pause.
+- `scripts/state.py` (`core / state`) — записать/обновить план и состояние
+  задачи в одном комментарии issue (маркер `harness-state v1`).
 - `targets/` — манифесты target-репозиториев.
 
 Локально:

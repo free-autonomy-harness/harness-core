@@ -26,6 +26,7 @@ from scripts.common import (  # noqa: E402
     target_alias,
     truthy,
     upsert_progress,
+    utcnow,
 )
 
 
@@ -47,15 +48,34 @@ def age_minutes(issue: dict) -> float:
     return (datetime.now(timezone.utc) - then).total_seconds() / 60.0
 
 
+def run_age_minutes(issue: dict, progress: dict) -> float:
+    """Возраст прогона по времени dispatch, а не по issue.updated_at.
+
+    core / health каждые 10 минут редактирует progress-комментарий, а это
+    обновляет issue.updated_at. Возраст по updated_at никогда не достигал
+    порога — issue #10 висел в active сутки.
+    """
+    raw = str(progress.get("run_started_at") or "")
+    if raw:
+        try:
+            started = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+            return max(0.0, (datetime.now(timezone.utc) - started).total_seconds() / 60.0)
+        except ValueError:
+            pass
+    return age_minutes(issue)
+
+
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     """Снять застрявший active, если прогон не завершился за отведённое время."""
     # work/agent имеет таймаут 115 мин: watchdog не должен срабатывать раньше.
     limit = float(env("WATCHDOG_MINUTES", "130"))
     issue = active[0]
-    minutes = age_minutes(issue)
+    number = int(issue["number"])
+    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+    progress = load_progress(api.issue_comments(repo, number), bot)
+    minutes = run_age_minutes(issue, progress)
     if minutes < limit:
         return False
-    number = int(issue["number"])
     api.remove_label(repo, number, "harness:active")
     api.add_labels(repo, number, ["harness:failed"])
     api.comment(
@@ -255,7 +275,10 @@ def main() -> int:
             core_repo,
             number,
             **reset_updates,
-            queued={"state": "done", "detail": f"target: `{target}`, итерация из state"},
+            # Явное время запуска: watchdog читает его, а не issue.updated_at,
+            # который обновляется каждые 10 минут heartbeat'ом health.
+            run_started_at=utcnow(),
+            queued={"state": "done", "detail": f"target: `{target}`"},
             dispatch={"state": "running", "detail": f"base `{base_sha[:12]}`"},
             agent={"state": "pending"},
             patch={"state": "pending"},
