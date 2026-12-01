@@ -23,27 +23,14 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common import (  # noqa: E402
+    DEFAULT_BOT_LOGIN,
     GitHub,
     HarnessError,
-    STATE_MARKER,
     env,
     latest_marked_comment,
     parse_state_comment,
-    state_comment,
+    upsert_state,
 )
-
-
-def upsert_state(api: GitHub, repo: str, issue: int, state: dict[str, Any]) -> str:
-    """Вернуть 'updated' или 'created' — для журнала Actions."""
-    bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
-    comments = api.issue_comments(repo, issue)
-    existing = latest_marked_comment(comments, STATE_MARKER, bot)
-    body = state_comment(state)
-    if existing is not None:
-        api.update_comment(repo, int(existing["id"]), body)
-        return "updated"
-    api.comment(repo, issue, body)
-    return "created"
 
 
 def load_state(raw: str) -> dict[str, Any]:
@@ -80,7 +67,7 @@ def main(argv: list[str] | None = None) -> int:
     api = GitHub()
     state = load_state(args.state)
     if args.merge:
-        bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+        bot = env("HARNESS_BOT_LOGIN") or DEFAULT_BOT_LOGIN
         for comment in reversed(api.issue_comments(args.repo, args.issue)):
             author = str((comment.get("user") or {}).get("login") or "")
             if bot and author != bot:

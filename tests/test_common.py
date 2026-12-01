@@ -10,9 +10,11 @@ from scripts.common import (
     PROGRESS_MARKER,
     STATE_MARKER,
     extract_marked_json,
+    state_comment,
     upsert_progress,
+    upsert_state,
 )
-from scripts.dispatch import watchdog
+from scripts.dispatch import seed_state, watchdog
 from scripts.state import load_state
 
 
@@ -50,6 +52,26 @@ class CommonTest(unittest.TestCase):
         api.update_comment.assert_called_once()
         self.assertEqual(api.update_comment.call_args.args[1], 2)
         api.comment.assert_not_called()
+
+    def test_upsert_state_edits_existing_state_comment(self) -> None:
+        bot = "free-autonomy-harness-bot[bot]"
+        api = mock.Mock()
+        api.issue_comments.return_value = [
+            {"id": 7, "user": {"login": bot}, "body": marked(STATE_MARKER, {"iteration": 1, "plan": ["a"]})}
+        ]
+        action = upsert_state(api, "o/r", 10, {"iteration": 1, "plan": ["a", "b"]}, bot_login=bot)
+        self.assertEqual(action, "updated")
+        api.update_comment.assert_called_once()
+        self.assertIn("2. b", api.update_comment.call_args.args[2])
+        api.comment.assert_not_called()
+
+    def test_dispatch_seed_preserves_unfinished_plan(self) -> None:
+        seeded = seed_state({"iteration": 3, "finished": False, "plan": ["шаг 4"]})
+        self.assertEqual(seeded["plan"], ["шаг 4"])
+        fresh = seed_state({"iteration": 7, "finished": True, "plan": ["старое"]})
+        self.assertEqual(fresh["iteration"], 1)
+        self.assertEqual(fresh["plan"], [])
+        self.assertIn("нет", state_comment(fresh))
 
     def test_watchdog_uses_run_started_at_not_issue_updated_at(self) -> None:
         bot = "free-autonomy-harness-bot[bot]"

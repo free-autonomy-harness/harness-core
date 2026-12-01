@@ -23,6 +23,7 @@ DEFAULT_API = "https://api.github.com"
 USER_AGENT = "free-autonomy-harness"
 
 STATE_MARKER = "<!-- harness-state v1 -->"
+DEFAULT_BOT_LOGIN = "free-autonomy-harness-bot[bot]"
 MAX_ITERATIONS = 7
 
 
@@ -82,7 +83,8 @@ def state_comment(state: dict[str, Any]) -> str:
     if state.get("iteration") is not None:
         lines.append(f"- Итерация: **{state['iteration']}** / {MAX_ITERATIONS}")
     if state.get("finished") is not None:
-        lines.append(f"- Завершено: **{truthy(str(state.get('finished')))}**")
+        finished = "да ✅" if truthy(str(state.get("finished"))) else "нет — работа продолжается"
+        lines.append(f"- Завершено: **{finished}**")
     plan = state.get("plan")
     if isinstance(plan, list) and plan:
         lines += ["", "План:"] + [f"{i}. {step}" for i, step in enumerate(plan, 1)]
@@ -226,6 +228,30 @@ def upsert_progress(api: GitHub, repo: str, issue: int, **updates: dict[str, Any
             api.comment(repo, issue, body)
     except HarnessError as exc:
         print(f"[progress] cannot update issue: {exc}", file=sys.stderr)
+
+
+def upsert_state(
+    api: "GitHub",
+    repo: str,
+    issue: int,
+    state: dict[str, Any],
+    *,
+    bot_login: str | None = None,
+) -> str:
+    """Опубликовать состояние в одном комментарии (PATCH), вернуть 'updated'/'created'.
+
+    Используется и dispatch (заготовка состояния до прогона), и publish
+    (реальный план из патча), и manual `core / state`. Все пишут в одно место.
+    """
+    bot = bot_login if bot_login is not None else (env("HARNESS_BOT_LOGIN") or DEFAULT_BOT_LOGIN)
+    comments = api.issue_comments(repo, issue)
+    existing = latest_marked_comment(comments, STATE_MARKER, bot)
+    body = state_comment(state)
+    if existing is not None:
+        api.update_comment(repo, int(existing["id"]), body)
+        return "updated"
+    api.comment(repo, issue, body)
+    return "created"
 
 
 class HarnessError(RuntimeError):

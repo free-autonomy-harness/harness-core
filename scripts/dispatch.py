@@ -22,10 +22,12 @@ from scripts.common import (  # noqa: E402
     issue_labels,
     load_progress,
     load_target,
+    parse_state_comment,
     previous_run_snapshot,
     target_alias,
     truthy,
     upsert_progress,
+    upsert_state,
     utcnow,
 )
 
@@ -63,6 +65,28 @@ def run_age_minutes(issue: dict, progress: dict) -> float:
         except ValueError:
             pass
     return age_minutes(issue)
+
+
+def seed_state(previous_state: dict[str, Any] | None) -> dict[str, Any]:
+    """Состояние, которое dispatch гарантированно оставляет в issue.
+
+    Незавершённый state (вместе с планом нейросети) сохраняется как есть;
+    пустой/завершённый заменяется заготовкой, которую агент дополнит.
+    """
+    if previous_state and not truthy(str(previous_state.get("finished"))):
+        state = dict(previous_state)
+        state.setdefault("plan", [])
+        return state
+    return {
+        "iteration": 1,
+        "finished": False,
+        "plan": [],
+        "summary": (
+            "Заготовка создана диспетчером. Агент должен составить план "
+            "по задаче и записать его в этот комментарий."
+        ),
+        "next": "Составить план, выполнить первый шаг и обновить состояние.",
+    }
 
 
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
@@ -255,6 +279,26 @@ def main() -> int:
         # Архив прошлого прогона уходит в тот же комментарий, чтобы в issue
         # был один живой отчёт со ссылками, а не отдельное «старое» сообщение.
         existing_comments = api.issue_comments(core_repo, number)
+        bot_login = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+
+        # Состояние/план обязаны существовать в issue с момента dispatch, а не
+        # только после успешного publish. Иначе при падении агента в issue
+        # остаётся только старый прогресс и оператору приходится писать план
+        # вручную. Существующий незавершённый state (и план в нём) сохраняем.
+        previous_state: dict[str, Any] | None = None
+        for comment in reversed(existing_comments):
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot_login and author != bot_login:
+                continue
+            parsed = parse_state_comment(str(comment.get("body") or ""))
+            if parsed is not None:
+                previous_state = parsed
+                break
+        state_action = upsert_state(
+            api, core_repo, number, seed_state(previous_state), bot_login=bot_login
+        )
+        log(f"issue #{number}: state {state_action} by dispatch")
+
         # Удаляем отдельные комментарии-архивы старой версии: теперь архив
         # лежит внутри живого progress-комментария.
         for comment in existing_comments:
@@ -263,12 +307,7 @@ def main() -> int:
                     api.delete_comment(core_repo, int(comment["id"]))
                 except HarnessError as exc:
                     log(f"cannot delete legacy ledger comment: {exc}")
-        previous = previous_run_snapshot(
-            load_progress(
-                existing_comments,
-                env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]",
-            )
-        )
+        previous = previous_run_snapshot(load_progress(existing_comments, bot_login))
         reset_updates: dict[str, Any] = {"previous_run": previous} if previous else {}
         upsert_progress(
             api,
