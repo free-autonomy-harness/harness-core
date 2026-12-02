@@ -19,6 +19,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.common import HarnessError, load_target, write_json  # noqa: E402
+from verify.profiles import expand_profiles  # noqa: E402
 
 
 def run_check(workdir: Path, check: dict[str, Any], env: dict[str, str]) -> dict[str, Any]:
@@ -70,7 +71,14 @@ def verify(workdir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
         "CI": "1",
         "HARNESS_TARGET": str(manifest.get("alias", "")),
     }
-    results = [run_check(workdir, check, env) for check in manifest.get("verify", [])]
+    # Сначала статические проверки манифеста (они должны видеть дерево до
+    # npm ci: no-generated-artifacts падает на node_modules/dist), затем
+    # проверки, сгенерированные профилями (profiles: [node-vite]) по
+    # package.json/lockfile/scripts. Профиль fail-closed: без lockfile/scripts
+    # его проверки падают с понятным сообщением.
+    checks = [dict(check) for check in manifest.get("verify", [])]
+    checks.extend(expand_profiles(workdir, manifest))
+    results = [run_check(workdir, check, env) for check in checks]
     return {
         "ok": all(item["ok"] for item in results),
         "target": manifest.get("alias"),

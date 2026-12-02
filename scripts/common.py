@@ -123,6 +123,7 @@ PROGRESS_STAGES: list[tuple[str, str]] = [
     ("pr", "Pull request"),
     ("external", "Внешняя проверка"),
     ("merge", "Merge"),
+    ("deploy", "Деплой и live-smoke"),
     ("done", "Итог"),
 ]
 
@@ -737,9 +738,57 @@ def load_target(alias: str) -> dict[str, Any]:
     data.setdefault("kernel_paths", [])
     data.setdefault("require_native_ci", alias != "sandbox")
     data.setdefault("require_external_verify", False)
+    data.setdefault("profiles", [])
+    data.setdefault("profile_options", {})
     for check in data["verify"]:
         if not isinstance(check, dict) or not check.get("name") or not check.get("run"):
             raise HarnessError(f"target {alias}: each verify entry needs name and run")
+
+    # Verification profiles: манифест называет только профиль, команды
+    # генерирует core/verify/profiles.py. Импорт ленивый, чтобы не было
+    # цикла импортов (verify.profiles импортирует scripts.common).
+    profiles = data["profiles"]
+    if not isinstance(profiles, list) or any(
+        not isinstance(p, str) or not re.fullmatch(r"[a-z0-9][a-z0-9-]*", p) for p in profiles
+    ):
+        raise HarnessError(f"target {alias}: profiles must be a list of profile names")
+    from verify.profiles import REGISTRY  # noqa: E402
+
+    unknown = [p for p in profiles if p not in REGISTRY]
+    if unknown:
+        raise HarnessError(
+            f"target {alias}: unknown profiles {unknown}; known: {sorted(REGISTRY)}"
+        )
+    if not isinstance(data["profile_options"], dict):
+        raise HarnessError(f"target {alias}: profile_options must be a mapping")
+
+    # Опциональный post-deploy gate после merge (deployment на merge_sha +
+    # live smoke до record_success/close issue).
+    deployment = data.get("deployment")
+    if deployment is not None:
+        if not isinstance(deployment, dict):
+            raise HarnessError(f"target {alias}: deployment must be a mapping")
+        if deployment.get("enabled", True) is False:
+            data["deployment"] = None
+        else:
+            if deployment.get("kind") != "github-pages":
+                raise HarnessError(
+                    f"target {alias}: deployment.kind must be 'github-pages' "
+                    f"(got {deployment.get('kind')!r})"
+                )
+            url = str(deployment.get("url") or "")
+            if not url.startswith("https://"):
+                raise HarnessError(f"target {alias}: deployment.url must be a https:// URL")
+            smoke = deployment.get("smoke") or []
+            if not isinstance(smoke, list) or any(
+                not isinstance(s, dict) or not s.get("name") for s in smoke
+            ):
+                raise HarnessError(f"target {alias}: deployment.smoke entries need name")
+            browser_verify = deployment.get("browser_verify")
+            if browser_verify is not None and not isinstance(browser_verify, (dict, bool)):
+                raise HarnessError(
+                    f"target {alias}: deployment.browser_verify must be a mapping or bool"
+                )
     return data
 
 

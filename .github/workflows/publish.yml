@@ -34,7 +34,7 @@ concurrency:
 jobs:
   publish:
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 90
     env:
       HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
     steps:
@@ -117,6 +117,7 @@ jobs:
           permission-pull-requests: write
           permission-statuses: write
           permission-checks: read
+          permission-actions: read
           permission-workflows: write
 
       - name: Download agent artifact
@@ -149,7 +150,9 @@ jobs:
           VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
           WORK_RUN_URL: ${{ github.server_url }}/${{ inputs.work_repo }}/actions/runs/${{ inputs.run_id }}
           PUBLISH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-          VERIFY_WAIT_SECONDS: "600"
+          VERIFY_WAIT_SECONDS: "2400"
+          DEPLOY_WAIT_SECONDS: "2400"
+          LIVE_VERIFY_WAIT_SECONDS: "2400"
         run: |
           python publish/run.py \
             --artifact-dir artifact \

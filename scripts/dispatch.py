@@ -482,6 +482,7 @@ def main() -> int:
             pr={"state": "pending"},
             external={"state": "pending"},
             merge={"state": "pending"},
+            deploy={"state": "pending" if manifest.get("deployment") else "skipped"},
             done={"state": "pending"},
         )
 

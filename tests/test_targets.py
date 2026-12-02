@@ -24,6 +24,9 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(manifest["repo"], "free-autonomy-harness/harness-sandbox")
         self.assertFalse(manifest["require_native_ci"])
         self.assertTrue(manifest["require_external_verify"])
+        self.assertEqual(manifest["profiles"], ["node-vite"])
+        self.assertEqual(manifest["deployment"]["kind"], "github-pages")
+        self.assertIn("Deploy to GitHub Pages", manifest["deployment"]["workflow_names"])
         # Песочница одобряет deps/ассеты без ручного лейбла.
         self.assertIn("allow-deps", manifest["auto_labels"])
         self.assertIn("allow-assets", manifest["auto_labels"])

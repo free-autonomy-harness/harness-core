@@ -1,0 +1,93 @@
+from __future__ import annotations
+
+import unittest
+from unittest import mock
+
+from publish.deploy import run_deployment_gate, wait_for_deployment
+from scripts.common import HarnessError
+
+
+class FakeTarget:
+    def __init__(self, runs=None, statuses=None):
+        self.runs = list(runs or [])
+        self.statuses = list(statuses or [])
+        self.calls = 0
+
+    def get(self, path):
+        self.calls += 1
+        return {"workflow_runs": self.runs}
+
+    def combined_status(self, repo, sha):
+        return {"statuses": self.statuses}
+
+
+class FakeVerify:
+    def __init__(self):
+        self.payloads = []
+
+    def post(self, path, payload):
+        self.payloads.append((path, payload))
+
+
+class DeployTest(unittest.TestCase):
+    def test_wait_requires_merge_sha_and_success(self) -> None:
+        api = FakeTarget([
+            {"id": 1, "name": "Deploy to GitHub Pages", "head_sha": "old", "status": "completed", "conclusion": "success"},
+            {"id": 2, "name": "Deploy to GitHub Pages", "head_sha": "new", "status": "completed", "conclusion": "success"},
+        ])
+        run = wait_for_deployment(api, "o/r", "new", poll=0)
+        self.assertEqual(run["id"], 2)
+
+    def test_failed_deployment_is_terminal(self) -> None:
+        api = FakeTarget([
+            {"id": 3, "name": "Deploy to GitHub Pages", "head_sha": "new", "status": "completed", "conclusion": "failure"},
+        ])
+        with self.assertRaisesRegex(HarnessError, "failure"):
+            wait_for_deployment(api, "o/r", "new", poll=0)
+
+    def test_gate_dispatches_live_verify_and_waits_status(self) -> None:
+        target = FakeTarget(
+            [{"id": 2, "name": "Deploy to GitHub Pages", "head_sha": "new", "status": "completed", "conclusion": "success", "html_url": "https://run/2"}],
+            [{"context": "external/verify", "state": "success"}],
+        )
+        verifier = FakeVerify()
+        with mock.patch("publish.deploy.GitHub", return_value=verifier), mock.patch("publish.deploy.upsert_progress"):
+            run_deployment_gate(
+                target_api=target,
+                target_repo="o/harness-sandbox",
+                merge_sha="new",
+                manifest={
+                    "alias": "sandbox",
+                    "deployment": {"url": "https://o.github.io/harness-sandbox/"},
+                },
+                verify_repo="o/harness-verify",
+                verify_token="token",
+                core=object(),
+                issue_repo="o/harness-core",
+                issue=10,
+            )
+        path, payload = verifier.payloads[0]
+        self.assertEqual(path, "/repos/o/harness-verify/dispatches")
+        self.assertEqual(payload["event_type"], "verify-live")
+        self.assertEqual(payload["client_payload"]["head_sha"], "new")
+        self.assertEqual(payload["client_payload"]["mode"], "ref")
+
+    def test_live_failure_rejects_gate(self) -> None:
+        target = FakeTarget(
+            [{"id": 2, "name": "Deploy to GitHub Pages", "head_sha": "new", "status": "completed", "conclusion": "success"}],
+            [{"context": "external/verify", "state": "failure", "description": "Loading remains"}],
+        )
+        with mock.patch("publish.deploy.GitHub", return_value=FakeVerify()), mock.patch("publish.deploy.upsert_progress"), self.assertRaisesRegex(HarnessError, "Loading remains"):
+            run_deployment_gate(
+                target_api=target,
+                target_repo="o/harness-sandbox",
+                merge_sha="new",
+                manifest={"alias": "sandbox", "deployment": {"url": "https://o.github.io/harness-sandbox/"}},
+                verify_repo="o/harness-verify",
+                verify_token="token",
+                core=object(), issue_repo="o/harness-core", issue=10,
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()

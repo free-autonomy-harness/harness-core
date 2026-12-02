@@ -29,12 +29,20 @@
    - checkout target на base SHA с `persist-credentials: false`;
    - host забирает title/body issue, последний state-комментарий, точные ID
      моделей из `model_chain.json` и команды verify из манифеста, затем рендерит prompt;
-   - `run_chain.py` по очереди запускает Hermes в Docker для каждого маршрута;
+   - `run_chain.py` по очереди запускает Hermes в Docker (`--init`, без PID 1
+     warning) для каждого маршрута;
    - workspace сбрасывается перед попыткой; ключ передаётся только в свой контейнер;
+   - harness сам запускает обязательные read-only **explore** до вызова модели и
+     **review** итогового diff; дополнительные вызовы идут через atomic queue
+     `.harness-subagents/` с route deadline (оставшееся время main route);
+   - при nonzero Hermes диагностика читается из `usage-<route>.json` (failure,
+     api_calls, duration, turn_exit_reason), а не из хвоста stderr с обрывком prompt;
+   - shadow structured memory: без `HARNESS_MEMORY_ENABLED=true` prompt
+     byte-identical baseline, иначе read-only lessons из `memory/published.json`;
    - `node_modules/`, `dist/`, `build/`, `coverage/` исключаются при сборке патча;
    - патч прогоняет verify-команды манифеста до того, как маршрут считается успешным;
    - успешный патч собирается в чистом worktree на base SHA;
-   - artifact `harness-output` (`meta.json`, `patch.diff`, `usage*.json`, логи).
+   - artifact `harness-output` (`meta.json`, `patch.diff`, `usage*.json`, `memory.json`, логи).
 3. `work/notify` (workflow_run):
    - скачивает `meta.json`;
    - dispatch `core/publish` с target/issue/run_id.
@@ -45,8 +53,14 @@
    - `git apply --index --binary`;
    - guard (пути, сгенерированные каталоги, клиентские секреты, режимы, binary,
      размеры, labels, gitleaks);
-   - verify (команды манифеста в отдельной копии дерева);
-   - commit + push ветки (`-continue` для итераций), PR, status `harness/verify`;
+   - verify: сначала команды манифеста, затем профили из `verify/profiles.py`
+     (манифест объявляет только `profiles: [node-vite]`, команды генерируются
+     по фактическому содержимому workdir — package.json/lockfile/scripts;
+     fail-closed: неполное окружение падает, а не пропускается);
+   - commit + push ветки (`-continue` для итераций), PR, status `harness/verify`.
+     Body PR единый (`publish/pr.py::pr_body`): cross-repo `Closes <issue URL>`
+     + route/model/attempts/base/head; при reused PR body обновляется на каждой
+     итерации (`refresh_pr_body`);
    - при `require_external_verify` и заданном `HARNESS_VERIFY_REPO` dispatch'ит
      `harness-verify`; тот применяет патч к `base_sha` и ставит `external/verify`
      на head PR — без него merge не произойдёт;
@@ -57,11 +71,38 @@
      прогон не стартует до готовности state; cron остаётся резервным wake-up;
    - dry-run: PR без merge (`force_merge=true` обходит);
    - kernel core: PR + `harness:needs-approval`, без merge;
-   - иначе wait CI -> squash merge -> post-merge verify;
-   - ошибка: revert PR + issue + `harness:failed`; две подряд -> `harness:blocked`
-     и `HARNESS_PAUSED=true`; ветка `-continue` при ошибке не удаляется.
+   - иначе wait CI -> squash merge -> post-merge verify -> post-deploy gate;
+   - post-deploy gate (`publish/deploy.py`, только при `deployment` в манифесте
+     target): ждать Actions deployment на `merge_sha` (имена workflow из
+     `deployment.workflow_names`, не старый Jekyll run), затем dispatch
+     `verify-live` в `HARNESS_VERIFY_REPO` с `live_url` из манифеста —
+     внешний verifier гоняет trusted browser против опубликованного URL и
+     ставит `external/verify` на `merge_sha`; gate ждёт success статуса.
+     Только после этого выставляется `harness:done` и закрывается issue;
+   - ошибка (в т.ч. на post-deploy gate): revert PR + issue + `harness:failed`;
+     две подряд -> `harness:blocked` и `HARNESS_PAUSED=true`;
+     ветка `-continue` при ошибке не удаляется.
 5. `core/resume` снимает pause, сбрасывает failures и возвращает failed/blocked в
    task/continue по сохранённому state, затем явно будит dispatch.
+
+## Профили verify и post-deploy gate
+
+Манифест `targets/<alias>.yml` объявляет только намерение, не команды:
+
+- `profiles: [node-vite]` — переиспользуемый набор проверок; команды генерирует
+  `verify/profiles.py` по фактическому содержимому workdir (package.json,
+  lockfile, scripts): `npm ci`, typecheck, unit/coverage, production build.
+  Fail-closed: нет lockfile или обязательных scripts — падающая проверка с
+  понятным сообщением, а не silent skip. Внешний verifier (`harness-verify`)
+  auto-detect'ит тот же профиль и добавляет trusted Playwright smoke против
+  production `vite preview` (Chromium ставится явно, артефакт
+  `browser-diagnostics-<sha>` со скриншотом/console/network).
+- `deployment: {kind: github-pages, url: ..., workflow_names: [...]}` —
+  включает post-deploy gate после squash merge: ожидание Actions deployment
+  именно на `merge_sha` (имена workflow из манифеста), затем dispatch
+  `verify-live` с `live_url` во внешний verifier; gate ждёт `external/verify`
+  success на `merge_sha`, и только потом выставляется `harness:done` /
+  закрывается issue. При любой ошибке gate — `harness:failed` + revert/incident.
 
 ## Модели и watchdog
 
