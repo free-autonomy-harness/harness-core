@@ -3,6 +3,7 @@ from __future__ import annotations
 import base64
 import json
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from deploy.scaffold import (
@@ -33,7 +34,9 @@ class FakeAPI:
 
     def __init__(self, files: dict[str, str] | None = None, *, external: str = "success") -> None:
         self.files = dict(files or {})
+        self.branch_files: dict[str, dict[str, str]] = {}
         self.external = external
+        self.now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         self.puts: list[tuple[str, dict]] = []
         self.posts: list[tuple[str, dict]] = []
         self.statuses: list[tuple[str, str, str, str]] = []
@@ -47,10 +50,12 @@ class FakeAPI:
     def get(self, path: str) -> object:
         if path.startswith(PREFIX + "contents/"):
             name = path[len(PREFIX + "contents/"):].split("?")[0]
-            if name not in self.files:
+            query = path.split("?ref=", 1)[1] if "?ref=" in path else ""
+            source = self.branch_files.get(query, self.files) if query else self.files
+            if name not in source:
                 raise GitHubError(404, "Not Found", path)
             return {
-                "content": base64.b64encode(self.files[name].encode("utf-8")).decode("ascii"),
+                "content": base64.b64encode(source[name].encode("utf-8")).decode("ascii"),
                 "sha": f"sha-{name}",
             }
         if path.startswith(PREFIX + "git/ref/heads/"):
@@ -68,6 +73,9 @@ class FakeAPI:
 
     def post(self, path: str, data: dict) -> object:
         self.posts.append((path, data))
+        if path.endswith("/git/refs"):
+            ref = str(data.get("ref") or "")
+            self.branches[ref.rsplit("/", 1)[-1]] = str(data.get("sha") or "")
         return {}
 
     # ------------------------------------------------------------------ git
@@ -77,13 +85,23 @@ class FakeAPI:
 
     def combined_status(self, repo: str, ref: str) -> dict:
         items = [
-            {"context": context, "state": state, "description": description}
+            {
+                "context": context,
+                "state": state,
+                "description": description,
+                "updated_at": self.now,
+            }
             for sha, context, state, description in self.statuses
             if sha == ref
         ]
         if self.external != "none":
             items.append(
-                {"context": "external/verify", "state": self.external, "description": "external"}
+                {
+                    "context": "external/verify",
+                    "state": self.external,
+                    "description": "external",
+                    "updated_at": self.now,
+                }
             )
         return {"statuses": items}
 
@@ -239,6 +257,24 @@ class WaitStatusesTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("timeout", reason)
 
+    def test_stale_failure_is_ignored(self) -> None:
+        api = FakeAPI(files(), external="failure")
+        api.now = "2026-12-02T00:00:00Z"
+        api.statuses.append(("sha", HARNESS_CONTEXT, "success", "ok"))
+        # since новее статуса: старый failure не должен ронять свежий dispatch.
+        ok, reason = wait_for_statuses(
+            api,
+            "o/harness-sandbox",
+            "sha",
+            [HARNESS_CONTEXT, "external/verify"],
+            timeout=1,
+            poll=1,
+            since="2026-12-02T00:00:01Z",
+        )
+        self.assertFalse(ok)
+        self.assertNotIn("failed", reason)
+        self.assertIn("timeout", reason)
+
 
 class ScaffoldTargetTest(unittest.TestCase):
     def test_creates_pr_and_merges(self) -> None:
@@ -315,6 +351,24 @@ class ScaffoldTargetTest(unittest.TestCase):
         self.assertEqual(payload["sha"], f"sha-{WORKFLOW_PATH}")
         content = base64.b64decode(payload["content"]).decode("utf-8")
         self.assertIn(MANAGED_MARKER, content)
+
+    def test_existing_branch_file_is_not_committed_twice(self) -> None:
+        api = FakeAPI(files())
+        branch = "harness/scaffold-pages-deploy-base-sha"
+        api.branches[branch] = "branch-tip"
+        api.branch_files[branch] = {
+            WORKFLOW_PATH: render_workflow(
+                name="Deploy to GitHub Pages",
+                branch="main",
+                commands=build_commands(PACKAGE),
+                artifact_dir="dist",
+                node_version="22",
+                base_path="/harness-sandbox/",
+            )
+        }
+        result = scaffold_target(api, "sandbox", manifest())
+        self.assertEqual(result["head_sha"], "branch-tip")
+        self.assertEqual(api.puts, [])
 
 
 if __name__ == "__main__":

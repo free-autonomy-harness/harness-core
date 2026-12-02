@@ -34,6 +34,7 @@ import json
 import os
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -236,6 +237,11 @@ def _base_sha(api: GitHub, repo: str, branch: str) -> str:
     return sha
 
 
+def _branch_sha(api: GitHub, repo: str, branch: str) -> str:
+    data = api.get(f"/repos/{repo}/git/ref/heads/{branch}")
+    return str((data or {}).get("object", {}).get("sha") or "")
+
+
 def _ensure_branch(api: GitHub, repo: str, branch: str, sha: str) -> None:
     """Создать ветку от base SHA. Существующую не удаляем: PR мог быть открыт."""
     try:
@@ -255,8 +261,13 @@ def wait_for_statuses(
     *,
     timeout: int = 1800,
     poll: int = 15,
+    since: str = "",
 ) -> tuple[bool, str]:
-    """Дождаться статусов на коммите. Вернуть (ok, reason)."""
+    """Дождаться статусов на коммите. Вернуть (ok, reason).
+
+    `since` (ISO-UTC) отсекает статусы, оставшиеся от прошлых проверок: без
+    этого старый failure немедленно «убивает» свежий dispatch.
+    """
     deadline = time.monotonic() + timeout
     last: dict[str, str] = {}
     while time.monotonic() < deadline:
@@ -267,6 +278,11 @@ def wait_for_statuses(
             status = by_context.get(context)
             if status is None:
                 last[context] = "missing"
+                ready = False
+                continue
+            updated = str(status.get("updated_at") or status.get("created_at") or "")
+            if since and updated and updated < since:
+                last[context] = "stale"
                 ready = False
                 continue
             state = str(status.get("state"))
@@ -348,16 +364,20 @@ def scaffold_target(
     _ensure_branch(api, repo, work_branch, base_sha)
 
     # На ветке файл может уже лежать (повторный scaffold с тем же base).
-    _, file_sha = _read_remote(api, repo, WORKFLOW_PATH, ref=work_branch)
-    payload: dict[str, Any] = {
-        "message": "harness: scaffold Pages deploy workflow",
-        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-        "branch": work_branch,
-    }
-    if file_sha:
-        payload["sha"] = file_sha
-    written = api.put(f"/repos/{repo}/contents/{WORKFLOW_PATH}", payload)
-    head_sha = str((written or {}).get("commit", {}).get("sha") or "")
+    branch_content, file_sha = _read_remote(api, repo, WORKFLOW_PATH, ref=work_branch)
+    if branch_content is not None and branch_content.strip() == content.strip():
+        # Контент уже на ветке — коммит не нужен, head = tip ветки.
+        head_sha = _branch_sha(api, repo, work_branch)
+    else:
+        payload: dict[str, Any] = {
+            "message": "harness: scaffold Pages deploy workflow",
+            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+            "branch": work_branch,
+        }
+        if file_sha:
+            payload["sha"] = file_sha
+        written = api.put(f"/repos/{repo}/contents/{WORKFLOW_PATH}", payload)
+        head_sha = str((written or {}).get("commit", {}).get("sha") or "")
     if not head_sha:
         raise HarnessError(f"{repo}: scaffold commit has no sha")
     result["branch"] = work_branch
@@ -400,11 +420,17 @@ def scaffold_target(
         # repository_dispatch требует токена с write-доступом к verify-репо:
         # токен target'а туда не дотягивается, поэтому отдельный клиент.
         client = verify_api or GitHub(os.environ.get("VERIFY_TOKEN") or "")
+        # Статусы прошлых проверок не должны «убить» свежий dispatch.
+        since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         client.post(
             f"/repos/{verify_repo}/dispatches",
             {
                 "event_type": "verify-ref",
                 "client_payload": {
+                    # mode обязателен: workflow verify определяет режим по
+                    # client_payload.mode, event_type 'verify-ref' сам по себе
+                    # не переключает его в ref.
+                    "mode": "ref",
                     "target": alias,
                     "target_repo": repo,
                     "head_sha": head_sha,
@@ -418,6 +444,7 @@ def scaffold_target(
             [HARNESS_CONTEXT, EXTERNAL_CONTEXT],
             timeout=timeout,
             poll=poll,
+            since=since,
         )
         if not ok:
             raise HarnessError(
