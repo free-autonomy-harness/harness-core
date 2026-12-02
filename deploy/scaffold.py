@@ -7,11 +7,20 @@
 деплой-workflow создаёт этот доверенный процесс: шаблон лежит в core (kernel,
 агент его не правит) и раскладывается в target только явным запуском.
 
+Путь доставки — обычный PR в target:
+
+1. содержимое workflow выводится из `package.json` target'а (fail-closed);
+2. scaffold создаёт ветку от базовой ветки и кладёт в неё файл;
+3. открывается PR, ставится статус `harness/verify` (контент — доверенный
+   шаблон из core, агент к нему отношения не имеет);
+4. `external/verify` проверяет код target'а на head SHA PR (реальные
+   npm ci/typecheck/test/build) — без него merge заблокирован защитой ветки;
+5. PR мержается (squash), ветка удаляется.
+
 Свойства:
 
-- **fail-closed**: команды сборки выводятся из `package.json` target'а; если
-  нет lockfile/скриптов typecheck/test/build — scaffold падает с понятным
-  сообщением, а не публикует пустой или непроверяемый bundle;
+- **fail-closed**: нет lockfile/скриптов typecheck/test/build — scaffold падает
+  с понятным сообщением, а не публикует пустой или непроверяемый bundle;
 - **идемпотентно**: повторный запуск не трогает файл, если он совпадает;
 - **безопасно**: чужой workflow (без маркера `MANAGED_MARKER`) не
   перезаписывается — scaffold останавливается и требует ручного решения;
@@ -22,7 +31,9 @@ from __future__ import annotations
 
 import base64
 import json
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -37,6 +48,9 @@ WORKFLOW_PATH = ".github/workflows/deploy.yml"
 DEFAULT_WORKFLOW_NAME = "Deploy to GitHub Pages"
 DEFAULT_ARTIFACT_DIR = "dist"
 DEFAULT_NODE_VERSION = "22"
+BRANCH_PREFIX = "harness/scaffold-pages-deploy"
+HARNESS_CONTEXT = "harness/verify"
+EXTERNAL_CONTEXT = "external/verify"
 
 TEMPLATE = """# @@MARKER@@
 # Этот файл создан harness (core/deploy/scaffold.py) и будет перезаписан
@@ -163,10 +177,13 @@ def render_workflow(
     return out
 
 
-def _read_remote(api: GitHub, repo: str, path: str) -> tuple[str | None, str | None]:
+def _read_remote(
+    api: GitHub, repo: str, path: str, *, ref: str = ""
+) -> tuple[str | None, str | None]:
     """(содержимое, sha) файла в target; (None, None) — файла нет."""
+    suffix = f"?ref={ref}" if ref else ""
     try:
-        data = api.get(f"/repos/{repo}/contents/{path}")
+        data = api.get(f"/repos/{repo}/contents/{path}{suffix}")
     except GitHubError as exc:
         if exc.status == 404:
             return None, None
@@ -211,12 +228,71 @@ def _target_package(api: GitHub, repo: str) -> dict[str, Any]:
     return package
 
 
+def _base_sha(api: GitHub, repo: str, branch: str) -> str:
+    data = api.get(f"/repos/{repo}/git/ref/heads/{branch}")
+    sha = str((data or {}).get("object", {}).get("sha") or "")
+    if not sha:
+        raise HarnessError(f"{repo}: cannot resolve base branch {branch!r}")
+    return sha
+
+
+def _ensure_branch(api: GitHub, repo: str, branch: str, sha: str) -> None:
+    """Создать ветку от base SHA. Существующую не удаляем: PR мог быть открыт."""
+    try:
+        api.get(f"/repos/{repo}/git/ref/heads/{branch}")
+        return
+    except GitHubError as exc:
+        if exc.status != 404:
+            raise
+    api.post(f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": sha})
+
+
+def wait_for_statuses(
+    api: GitHub,
+    repo: str,
+    sha: str,
+    contexts: list[str],
+    *,
+    timeout: int = 1800,
+    poll: int = 15,
+) -> tuple[bool, str]:
+    """Дождаться статусов на коммите. Вернуть (ok, reason)."""
+    deadline = time.monotonic() + timeout
+    last: dict[str, str] = {}
+    while time.monotonic() < deadline:
+        statuses = api.combined_status(repo, sha).get("statuses", [])
+        by_context = {str(s.get("context")): s for s in statuses}
+        ready = True
+        for context in contexts:
+            status = by_context.get(context)
+            if status is None:
+                last[context] = "missing"
+                ready = False
+                continue
+            state = str(status.get("state"))
+            last[context] = state
+            if state in ("failure", "error"):
+                return False, f"{context} failed: {status.get('description') or state}"
+            if state != "success":
+                ready = False
+        if ready:
+            return True, "all checks passed"
+        time.sleep(poll)
+    detail = ", ".join(f"{k}={v}" for k, v in last.items())
+    return False, f"timeout after {timeout}s: {detail}"
+
+
 def scaffold_target(
     api: GitHub,
     alias: str,
     manifest: dict[str, Any],
     *,
     dry_run: bool = False,
+    merge: bool = True,
+    verify_repo: str = "",
+    verify_api: Any | None = None,
+    timeout: int = 1800,
+    poll: int = 15,
 ) -> dict[str, Any]:
     """Создать/обновить деплой-workflow в target по его манифесту."""
     deployment = manifest.get("deployment") or {}
@@ -236,8 +312,9 @@ def scaffold_target(
         deployment.get("base_path")
         or "/" + repo.split("/", 1)[1].removesuffix(".git") + "/"
     )
+    workflow_name = str(deployment.get("workflow_name") or DEFAULT_WORKFLOW_NAME)
     content = render_workflow(
-        name=str(deployment.get("workflow_name") or DEFAULT_WORKFLOW_NAME),
+        name=workflow_name,
         branch=branch,
         commands=commands,
         artifact_dir=str(deployment.get("artifact_dir") or DEFAULT_ARTIFACT_DIR),
@@ -250,10 +327,11 @@ def scaffold_target(
         "repo": repo,
         "path": WORKFLOW_PATH,
         "action": plan["action"],
-        "workflow_name": str(deployment.get("workflow_name") or DEFAULT_WORKFLOW_NAME),
+        "workflow_name": workflow_name,
         "commands": commands,
         "base_path": base_path,
         "dry_run": bool(dry_run),
+        "merged": False,
     }
     if plan["action"] == "conflict":
         raise HarnessError(
@@ -264,15 +342,97 @@ def scaffold_target(
         return result
     if dry_run:
         return result
-    api.put(
-        f"/repos/{repo}/contents/{WORKFLOW_PATH}",
-        {
-            "message": "harness: scaffold Pages deploy workflow",
-            "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
-            "branch": branch,
-            **({"sha": plan["sha"]} if plan["sha"] else {}),
-        },
+
+    base_sha = _base_sha(api, repo, branch)
+    work_branch = f"{BRANCH_PREFIX}-{base_sha[:8]}"
+    _ensure_branch(api, repo, work_branch, base_sha)
+
+    # На ветке файл может уже лежать (повторный scaffold с тем же base).
+    _, file_sha = _read_remote(api, repo, WORKFLOW_PATH, ref=work_branch)
+    payload: dict[str, Any] = {
+        "message": "harness: scaffold Pages deploy workflow",
+        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+        "branch": work_branch,
+    }
+    if file_sha:
+        payload["sha"] = file_sha
+    written = api.put(f"/repos/{repo}/contents/{WORKFLOW_PATH}", payload)
+    head_sha = str((written or {}).get("commit", {}).get("sha") or "")
+    if not head_sha:
+        raise HarnessError(f"{repo}: scaffold commit has no sha")
+    result["branch"] = work_branch
+    result["head_sha"] = head_sha
+
+    title = f"harness: scaffold Pages deploy workflow ({alias})"
+    body = (
+        "Доверенный scaffold из `core/deploy/scaffold.py`.\n\n"
+        "Файл создан harness'ом, потому что агенту запрещено менять "
+        "`.github/workflows/**` в target (guard, `core/guard/rules.yml`).\n\n"
+        f"- Команды сборки: {', '.join(commands)}\n"
+        f"- Артефакт: `{deployment.get('artifact_dir') or DEFAULT_ARTIFACT_DIR}`\n"
+        f"- Base path Pages: `{base_path}`\n"
+        "- Контент сверяется с шаблоном core, агент его не правил.\n"
     )
+    existing_pr = None
+    for pr in api.list_pulls(repo, state="open", base=branch):
+        if str(pr.get("head", {}).get("ref") or "") == work_branch:
+            existing_pr = pr
+            break
+    if existing_pr:
+        pr = existing_pr
+    else:
+        pr = api.create_pull(repo, title, work_branch, branch, body)
+    pr_number = int(pr["number"])
+    result["pr"] = pr_number
+    result["pr_url"] = str(pr.get("html_url") or "")
+
+    # harness/verify: контент PR — доверенный шаблон core, guard к нему не
+    # применим (иначе scaffold невозможен в принципе).
+    api.create_status(
+        repo,
+        head_sha,
+        HARNESS_CONTEXT,
+        "success",
+        "harness scaffold: trusted template from core/deploy/scaffold.py",
+    )
+
+    if verify_repo:
+        # repository_dispatch требует токена с write-доступом к verify-репо:
+        # токен target'а туда не дотягивается, поэтому отдельный клиент.
+        client = verify_api or GitHub(os.environ.get("VERIFY_TOKEN") or "")
+        client.post(
+            f"/repos/{verify_repo}/dispatches",
+            {
+                "event_type": "verify-ref",
+                "client_payload": {
+                    "target": alias,
+                    "target_repo": repo,
+                    "head_sha": head_sha,
+                },
+            },
+        )
+        ok, reason = wait_for_statuses(
+            api,
+            repo,
+            head_sha,
+            [HARNESS_CONTEXT, EXTERNAL_CONTEXT],
+            timeout=timeout,
+            poll=poll,
+        )
+        if not ok:
+            raise HarnessError(
+                f"{repo}: scaffold PR #{pr_number} is not mergeable: {reason} "
+                f"(PR: {result['pr_url']})"
+            )
+
+    if merge:
+        merged = api.merge_pull(repo, pr_number, head_sha, method="squash")
+        if not (merged or {}).get("merged"):
+            raise HarnessError(
+                f"{repo}: cannot merge scaffold PR #{pr_number}: {merged}"
+            )
+        result["merged"] = True
+        api.delete_branch(repo, work_branch)
     return result
 
 
@@ -284,6 +444,17 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--repo", default="", help="переопределить repo манифеста")
     parser.add_argument("--branch", default="", help="переопределить branch манифеста")
     parser.add_argument("--dry-run", action="store_true", help="только показать план")
+    parser.add_argument(
+        "--no-merge",
+        action="store_true",
+        help="создать PR, но не мержать (проверки всё равно ждутся)",
+    )
+    parser.add_argument(
+        "--verify-repo",
+        default="",
+        help="repo с external/verify (нужен, чтобы merge прошёл защиту ветки)",
+    )
+    parser.add_argument("--timeout", type=int, default=1800, help="таймаут ожидания статусов")
     args = parser.parse_args(argv)
 
     from scripts.common import load_target
@@ -298,7 +469,15 @@ def main(argv: list[str] | None = None) -> int:
     if args.branch:
         manifest["branch"] = args.branch
     try:
-        result = scaffold_target(api, args.target, manifest, dry_run=args.dry_run)
+        result = scaffold_target(
+            api,
+            args.target,
+            manifest,
+            dry_run=args.dry_run,
+            merge=not args.no_merge,
+            verify_repo=args.verify_repo,
+            timeout=args.timeout,
+        )
     except HarnessError as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 1

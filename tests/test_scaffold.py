@@ -3,14 +3,17 @@ from __future__ import annotations
 import base64
 import json
 import unittest
+from unittest import mock
 
 from deploy.scaffold import (
+    HARNESS_CONTEXT,
     MANAGED_MARKER,
     WORKFLOW_PATH,
     build_commands,
     plan_scaffold,
     render_workflow,
     scaffold_target,
+    wait_for_statuses,
 )
 from scripts.common import GitHubError, HarnessError
 
@@ -22,28 +25,82 @@ PACKAGE = {
     }
 }
 
+PREFIX = "/repos/o/harness-sandbox/"
+
 
 class FakeAPI:
-    """Минимальный contents-API: файлы в словаре, sha считаем сами."""
+    """Минимальный contents/git/pr API: файлы в словаре, sha считаем сами."""
 
-    def __init__(self, files: dict[str, str] | None = None) -> None:
+    def __init__(self, files: dict[str, str] | None = None, *, external: str = "success") -> None:
         self.files = dict(files or {})
+        self.external = external
         self.puts: list[tuple[str, dict]] = []
+        self.posts: list[tuple[str, dict]] = []
+        self.statuses: list[tuple[str, str, str, str]] = []
+        self.pulls: list[dict] = []
+        self.merged: list[tuple[int, str]] = []
+        self.deleted: list[str] = []
+        self.branches = {"main": "base-sha"}
+        self.commit_counter = 0
 
+    # ------------------------------------------------------------------ read
     def get(self, path: str) -> object:
-        prefix = "/repos/o/harness-sandbox/contents/"
-        if not path.startswith(prefix):
-            raise AssertionError(f"unexpected path {path}")
-        name = path[len(prefix):]
-        if name not in self.files:
-            raise GitHubError(404, "Not Found", path)
-        return {
-            "content": base64.b64encode(self.files[name].encode("utf-8")).decode("ascii"),
-            "sha": f"sha-{name}",
-        }
+        if path.startswith(PREFIX + "contents/"):
+            name = path[len(PREFIX + "contents/"):].split("?")[0]
+            if name not in self.files:
+                raise GitHubError(404, "Not Found", path)
+            return {
+                "content": base64.b64encode(self.files[name].encode("utf-8")).decode("ascii"),
+                "sha": f"sha-{name}",
+            }
+        if path.startswith(PREFIX + "git/ref/heads/"):
+            branch = path[len(PREFIX + "git/ref/heads/"):]
+            if branch not in self.branches:
+                raise GitHubError(404, "Not Found", path)
+            return {"object": {"sha": self.branches[branch]}}
+        raise AssertionError(f"unexpected path {path}")
 
-    def put(self, path: str, data: dict) -> None:
+    # ----------------------------------------------------------------- write
+    def put(self, path: str, data: dict) -> object:
         self.puts.append((path, data))
+        self.commit_counter += 1
+        return {"commit": {"sha": f"commit-{self.commit_counter}"}}
+
+    def post(self, path: str, data: dict) -> object:
+        self.posts.append((path, data))
+        return {}
+
+    # ------------------------------------------------------------------ git
+    def create_status(self, repo: str, sha: str, context: str, state: str, description: str = "") -> dict:
+        self.statuses.append((sha, context, state, description))
+        return {}
+
+    def combined_status(self, repo: str, ref: str) -> dict:
+        items = [
+            {"context": context, "state": state, "description": description}
+            for sha, context, state, description in self.statuses
+            if sha == ref
+        ]
+        if self.external != "none":
+            items.append(
+                {"context": "external/verify", "state": self.external, "description": "external"}
+            )
+        return {"statuses": items}
+
+    def list_pulls(self, repo: str, *, state: str = "open", head: str | None = None, base: str | None = None) -> list[dict]:
+        return list(self.pulls)
+
+    def create_pull(self, repo: str, title: str, head: str, base: str, body: str) -> dict:
+        pr = {"number": len(self.pulls) + 1, "head": {"ref": head}, "base": {"ref": base}, "html_url": "https://example/pr/1"}
+        self.pulls.append(pr)
+        return pr
+
+    def merge_pull(self, repo: str, number: int, sha: str, **kwargs) -> dict:
+        self.merged.append((number, sha))
+        return {"merged": True, "sha": sha}
+
+    def delete_branch(self, repo: str, branch: str) -> None:
+        self.deleted.append(branch)
 
 
 def manifest(**deployment) -> dict:
@@ -160,17 +217,51 @@ class PlanTest(unittest.TestCase):
         self.assertEqual(plan_scaffold(api, "o/harness-sandbox", "new\n")["action"], "conflict")
 
 
-class ScaffoldTargetTest(unittest.TestCase):
-    def test_creates_workflow_in_target(self) -> None:
+class WaitStatusesTest(unittest.TestCase):
+    def test_success_when_all_green(self) -> None:
         api = FakeAPI(files())
-        result = scaffold_target(api, "sandbox", manifest())
+        api.statuses.append(("sha", HARNESS_CONTEXT, "success", "ok"))
+        ok, reason = wait_for_statuses(api, "o/harness-sandbox", "sha", [HARNESS_CONTEXT], timeout=5, poll=1)
+        self.assertTrue(ok, reason)
+
+    def test_failure_is_reported(self) -> None:
+        api = FakeAPI(files(), external="failure")
+        api.statuses.append(("sha", HARNESS_CONTEXT, "success", "ok"))
+        ok, reason = wait_for_statuses(
+            api, "o/harness-sandbox", "sha", [HARNESS_CONTEXT, "external/verify"], timeout=5, poll=1
+        )
+        self.assertFalse(ok)
+        self.assertIn("external/verify failed", reason)
+
+    def test_timeout_when_status_missing(self) -> None:
+        api = FakeAPI(files(), external="none")
+        ok, reason = wait_for_statuses(api, "o/harness-sandbox", "sha", [HARNESS_CONTEXT], timeout=1, poll=1)
+        self.assertFalse(ok)
+        self.assertIn("timeout", reason)
+
+
+class ScaffoldTargetTest(unittest.TestCase):
+    def test_creates_pr_and_merges(self) -> None:
+        api = FakeAPI(files())
+        verify = FakeAPI(files())
+        result = scaffold_target(
+            api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+        )
         self.assertEqual(result["action"], "create")
+        self.assertEqual(result["pr"], 1)
+        self.assertTrue(result["merged"])
         path, payload = api.puts[0]
-        self.assertEqual(path, f"/repos/o/harness-sandbox/contents/{WORKFLOW_PATH}")
-        self.assertEqual(payload["branch"], "main")
+        self.assertEqual(path, f"{PREFIX}contents/{WORKFLOW_PATH}")
+        self.assertEqual(payload["branch"], result["branch"])
         content = base64.b64decode(payload["content"]).decode("utf-8")
         self.assertIn(MANAGED_MARKER, content)
         self.assertIn("name: Deploy to GitHub Pages", content)
+        # Статус harness/verify ставится на head коммита PR.
+        self.assertTrue(any(ctx == HARNESS_CONTEXT and state == "success" for _, ctx, state, _ in api.statuses))
+        # external/verify dispatched в verify-репо отдельным токеном.
+        self.assertTrue(any(path.endswith("/dispatches") for path, _ in verify.posts))
+        self.assertEqual(api.merged[0][0], 1)
+        self.assertIn(result["branch"], api.deleted)
 
     def test_dry_run_writes_nothing(self) -> None:
         api = FakeAPI(files())
@@ -178,6 +269,7 @@ class ScaffoldTargetTest(unittest.TestCase):
         self.assertEqual(result["action"], "create")
         self.assertTrue(result["dry_run"])
         self.assertEqual(api.puts, [])
+        self.assertEqual(api.merged, [])
 
     def test_foreign_workflow_is_not_overwritten(self) -> None:
         data = files()
@@ -203,6 +295,26 @@ class ScaffoldTargetTest(unittest.TestCase):
         self.assertEqual(result["base_path"], "/harness-sandbox/")
         content = base64.b64decode(api.puts[0][1]["content"]).decode("utf-8")
         self.assertIn("does not use the Pages base path /harness-sandbox/", content)
+
+    def test_failed_external_verify_blocks_merge(self) -> None:
+        api = FakeAPI(files(), external="failure")
+        verify = FakeAPI(files())
+        with self.assertRaisesRegex(HarnessError, "not mergeable"):
+            scaffold_target(
+                api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+            )
+        self.assertEqual(api.merged, [])
+
+    def test_existing_file_is_updated(self) -> None:
+        data = files()
+        data[WORKFLOW_PATH] = f"# {MANAGED_MARKER}\nстарая версия\n"
+        api = FakeAPI(data)
+        result = scaffold_target(api, "sandbox", manifest())
+        self.assertEqual(result["action"], "update")
+        payload = api.puts[0][1]
+        self.assertEqual(payload["sha"], f"sha-{WORKFLOW_PATH}")
+        content = base64.b64decode(payload["content"]).decode("utf-8")
+        self.assertIn(MANAGED_MARKER, content)
 
 
 if __name__ == "__main__":
