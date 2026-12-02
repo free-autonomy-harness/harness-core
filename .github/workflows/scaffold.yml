@@ -57,6 +57,10 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ steps.target.outputs.name }}
           permission-contents: write
+          # Файлы .github/workflows/** доступны App-токену только с правом
+          # Workflows: contents:write недостаточно (403 Resource not accessible
+          # by integration).
+          permission-workflows: write
 
       - name: Scaffold
         env:
