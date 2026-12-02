@@ -127,6 +127,46 @@ class CommonTest(unittest.TestCase):
         self.assertIn("explore=2", text)
         self.assertIn("нет — работа продолжается", text)
 
+    def test_list_issues_falls_back_to_graphql_for_fresh_issues(self) -> None:
+        from scripts.common import GitHub
+
+        api = GitHub(token="test")
+        graph = {
+            "repository": {
+                "issues": {
+                    "nodes": [
+                        {
+                            "number": 12,
+                            "title": "[sandbox] Fix whitescreen",
+                            "state": "OPEN",
+                            "createdAt": "2026-12-02T16:59:00Z",
+                            "updatedAt": "2026-12-02T16:59:00Z",
+                            "url": "https://github.com/o/r/issues/12",
+                            "authorAssociation": "MEMBER",
+                            "author": {"login": "beassaf01"},
+                            "labels": {
+                                "nodes": [
+                                    {"name": "harness:task"},
+                                    {"name": "target:sandbox"},
+                                ]
+                            },
+                        }
+                    ]
+                }
+            }
+        }
+        # REST list не отдаёт свежую issue (индекс отстаёт), GraphQL видит её.
+        with mock.patch.object(api, "get", return_value=[]), mock.patch.object(
+            api, "graphql", return_value=graph
+        ):
+            issues = api.list_issues("o/r", labels="harness:task")
+        self.assertEqual([item["number"] for item in issues], [12])
+        self.assertEqual(issues[0]["author_association"], "MEMBER")
+        self.assertEqual(
+            [label["name"] for label in issues[0]["labels"]],
+            ["harness:task", "target:sandbox"],
+        )
+
     def test_state_loader_validates_plan_and_iteration(self) -> None:
         state = load_state('{"iteration":"2","plan":[" a ","","b"]}')
         self.assertEqual(state["iteration"], 2)

@@ -425,6 +425,77 @@ class GitHub:
             return data["commit"]["sha"]
 
     # ----------------------------------------------------------------- issues
+    def graphql(self, query: str, variables: dict[str, Any] | None = None) -> dict[str, Any]:
+        """GraphQL для данных, которые REST list может не отдавать сразу."""
+        base = self.api.rstrip("/")
+        if base.endswith("/api/v3"):
+            url = base[: -len("/api/v3")] + "/api/graphql"
+        else:
+            url = base + "/graphql"
+        payload = self.request(
+            "POST", url, {"query": query, "variables": variables or {}}
+        ) or {}
+        if payload.get("errors"):
+            raise HarnessError(f"GraphQL error: {payload['errors']}")
+        return payload.get("data") or {}
+
+    def _graphql_issues(
+        self,
+        repo: str,
+        *,
+        labels: list[str],
+        states: list[str],
+        limit: int,
+    ) -> list[dict[str, Any]]:
+        owner, name = repo.split("/", 1)
+        query = """
+        query($owner:String!, $name:String!, $labels:[String!], $states:[IssueState!], $first:Int!) {
+          repository(owner:$owner, name:$name) {
+            issues(first:$first, states:$states, labels:$labels,
+                   orderBy:{field:CREATED_AT, direction:ASC}) {
+              nodes {
+                number title state createdAt updatedAt url authorAssociation
+                author { login }
+                labels(first:100) { nodes { name } }
+              }
+            }
+          }
+        }
+        """
+        data = self.graphql(
+            query,
+            {
+                "owner": owner,
+                "name": name,
+                "labels": labels or None,
+                "states": states,
+                "first": max(1, min(limit, 100)),
+            },
+        )
+        nodes = (((data.get("repository") or {}).get("issues") or {}).get("nodes")) or []
+        out: list[dict[str, Any]] = []
+        for node in nodes:
+            if not isinstance(node, dict) or node.get("number") is None:
+                continue
+            out.append(
+                {
+                    "number": int(node["number"]),
+                    "title": node.get("title") or "",
+                    "state": str(node.get("state") or "").lower(),
+                    "created_at": node.get("createdAt") or "",
+                    "updated_at": node.get("updatedAt") or "",
+                    "html_url": node.get("url") or "",
+                    "author_association": node.get("authorAssociation") or "",
+                    "user": {"login": (node.get("author") or {}).get("login") or ""},
+                    "labels": [
+                        {"name": item.get("name")}
+                        for item in ((node.get("labels") or {}).get("nodes") or [])
+                        if isinstance(item, dict) and item.get("name")
+                    ],
+                }
+            )
+        return out
+
     def list_issues(
         self,
         repo: str,
@@ -449,7 +520,34 @@ class GitHub:
             if len(raw) < 100:
                 break
             page += 1
-        return out[:limit]
+
+        # REST list issues иногда не отдаёт только что созданные issue (при
+        # миграции репозитория на новый backend индекс отстаёт). GraphQL видит
+        # их сразу; добираем недостающие по номеру, чтобы dispatch не терял
+        # очередь. Ошибка GraphQL не должна ронять REST-путь.
+        try:
+            states = {
+                "open": ["OPEN"],
+                "closed": ["CLOSED"],
+                "all": ["OPEN", "CLOSED"],
+            }.get(state, ["OPEN"])
+            extra = self._graphql_issues(
+                repo,
+                labels=[labels] if labels else [],
+                states=states,
+                limit=limit,
+            )
+        except (HarnessError, GitHubError, KeyError, ValueError):
+            extra = []
+        seen = {int(item["number"]) for item in out if item.get("number") is not None}
+        merged = out + [item for item in extra if int(item["number"]) not in seen]
+        if sort == "created":
+            reverse = direction == "desc"
+            merged.sort(
+                key=lambda item: (str(item.get("created_at") or ""), int(item["number"])),
+                reverse=reverse,
+            )
+        return merged[:limit]
 
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         return self.get(f"/repos/{repo}/issues/{number}")
