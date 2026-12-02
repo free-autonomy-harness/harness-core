@@ -53,6 +53,7 @@ from scripts.common import (  # noqa: E402
     env,
     issue_labels,
     load_target,
+    parse_state_comment,
     redact_secrets,
     upsert_progress,
     upsert_state,
@@ -499,7 +500,13 @@ def publish(args: argparse.Namespace) -> int:
     os.environ["HARNESS_SUBAGENTS"] = json.dumps(subagents if isinstance(subagents, dict) else {})
     base_sha = str(meta["base_sha"])
     route = meta.get("route")
-    log(f"issue #{args.issue} target={args.target} base={base_sha[:12]} route={route}")
+    # partial: маршруты не закончили задачу, но правки сохранены. Такой PR
+    # публикуется, но не мержатся — иначе недоделанная работа попадёт в main.
+    partial = str(meta.get("status") or "") == "partial"
+    log(
+        f"issue #{args.issue} target={args.target} base={base_sha[:12]} "
+        f"route={route}{' partial' if partial else ''}"
+    )
     upsert_progress(
         core, issue_repo, args.issue,
         verify={"state": "running", "detail": "guard + verify в чистом clone"},
@@ -526,6 +533,24 @@ def publish(args: argparse.Namespace) -> int:
                 core, issue_repo, args.issue, state, iteration,
                 run_id=str(args.run_id), verify="ожидаем проверок",
             )
+            if iteration > MAX_ITERATIONS:
+                return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
+        elif partial:
+            # Частичный результат без state-файла: нумерацию итерации берём из
+            # последнего state-комментария issue, иначе цикл продолжений не
+            # ограничен лимитом итераций.
+            previous_iteration = 0
+            try:
+                for comment in reversed(core.issue_comments(issue_repo, args.issue)):
+                    parsed = parse_state_comment(str(comment.get("body") or ""))
+                    if parsed:
+                        previous_iteration = int(parsed.get("iteration") or 0)
+                        break
+            except (HarnessError, TypeError, ValueError) as exc:
+                log(f"cannot read previous state for partial run: {exc}")
+            iteration = previous_iteration + 1
+            branch = f"harness/issue-{args.issue}-continue"
+            log(f"partial result: iteration={iteration}, branch={branch}")
             if iteration > MAX_ITERATIONS:
                 return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
         # Итерация может легально не менять код (только обновить state/проверить
@@ -669,6 +694,8 @@ def publish(args: argparse.Namespace) -> int:
             return 0
 
         message = f"harness: {title} (#{args.issue})"
+        if partial:
+            message = f"harness [partial]: {title} (#{args.issue})"
         if not reuse_pr_only:
             commit_all(target_dir, message)
             head = head_sha(target_dir)
@@ -685,6 +712,7 @@ def publish(args: argparse.Namespace) -> int:
                 attempts=attempts_count(meta),
                 base_sha=base_sha,
                 head=head,
+                partial=partial,
             )
             existing = find_open_pr(target_api, target_repo, head=branch, base=branch_name)
             if existing:
@@ -751,6 +779,45 @@ def publish(args: argparse.Namespace) -> int:
                 },
             )
             log(f"external verify dispatched: {verify_repo} @ {head[:12]}")
+
+        if partial and not reuse_pr_only:
+            # Частичный результат: PR создан, но автоматический merge запрещён
+            # — работа не завершена. Сохраняем состояние, отдаём задачу на
+            # следующую итерацию (ветка continue) и ограничиваем их число.
+            state = {
+                **(state or {}),
+                "iteration": iteration,
+                "finished": False,
+                "summary": (
+                    "Partial result: маршруты не завершили задачу, сделанное сохранено "
+                    f"в PR #{pr.get('number')} (ветка {branch})."
+                ),
+                "next": (
+                    "Продолжить с этой ветки: доделать оставшиеся пункты задачи "
+                    "и добиться полного успеха маршрута."
+                ),
+            }
+            transition_to_continue(core, issue_repo, args.issue)
+            post_state(
+                core, issue_repo, args.issue, state, iteration,
+                pr_url=pr.get("html_url"), head=head, run_id=str(args.run_id),
+                verify="partial — ждём следующую итерацию",
+            )
+            upsert_progress(
+                core, issue_repo, args.issue,
+                queued={"state": "running", "detail": f"итерация {iteration + 1} готова к запуску"},
+                dispatch={"state": "running", "detail": "запрашиваем следующий core/dispatch"},
+                agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
+                merge={"state": "skipped", "detail": "partial result — merge только после полного успеха"},
+                done={"state": "running", "detail": f"итерация {iteration}: частичный результат"},
+            )
+            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            dispatch_next_iteration(core, issue_repo, args.issue, iteration)
+            log(
+                f"partial result published as PR #{pr.get('number')} "
+                f"(iteration {iteration}) — waiting for next run"
+            )
+            return 0
 
         # Финальная итерация тоже оставляет state в issue: иначе последний
         # план/summary теряется и по комментариям нельзя восстановить число

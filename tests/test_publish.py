@@ -9,7 +9,7 @@ from pathlib import Path
 from unittest import mock
 
 from publish.apply import apply_patch, commit_all, has_staged_changes, take_state
-from publish.pr import find_open_pr, wait_for_checks
+from publish.pr import find_open_pr, pr_body, wait_for_checks
 from publish.prepare import load_meta, load_patch, validate_meta
 from publish.run import external_verify_enabled, post_state
 from scripts.health import heartbeat
@@ -240,6 +240,61 @@ class PublishTest(unittest.TestCase):
         parsed = parse_state_comment(state_comment(state))
         self.assertEqual(parsed, state)
         self.assertIsNone(parse_state_comment("обычный комментарий"))
+
+    def test_validate_meta_accepts_partial_with_files(self) -> None:
+        meta = {
+            "target": "sandbox",
+            "issue": 13,
+            "status": "partial",
+            "base_sha": "a" * 40,
+            "files": ["api/chat.ts"],
+        }
+        validate_meta(meta, target="sandbox", issue=13)
+
+    def test_validate_meta_rejects_partial_without_files(self) -> None:
+        meta = {
+            "target": "sandbox",
+            "issue": 13,
+            "status": "partial",
+            "base_sha": "a" * 40,
+        }
+        with self.assertRaises(HarnessError):
+            validate_meta(meta, target="sandbox", issue=13)
+
+    def test_validate_meta_still_rejects_failed(self) -> None:
+        meta = {
+            "target": "sandbox",
+            "issue": 13,
+            "status": "failed",
+            "base_sha": "a" * 40,
+        }
+        with self.assertRaises(HarnessError):
+            validate_meta(meta, target="sandbox", issue=13)
+
+    def test_pr_body_marks_partial_result(self) -> None:
+        body = pr_body(
+            issue_repo="org/harness-core",
+            issue=13,
+            target="sandbox",
+            route="mistral-large-4-nvidia",
+            model="mistralai/mistral-large-4-1t-a52b",
+            attempts=2,
+            base_sha="a" * 40,
+            head="b" * 40,
+            partial=True,
+        )
+        self.assertIn("partial", body)
+        self.assertIn("не мержится автоматически", body)
+        plain = pr_body(
+            issue_repo="org/harness-core",
+            issue=13,
+            target="sandbox",
+            route="r",
+            model="m",
+            attempts=1,
+            base_sha="a" * 40,
+        )
+        self.assertNotIn("partial", plain)
 
     def test_progress_render_shows_current_stage(self) -> None:
         text = render_progress(

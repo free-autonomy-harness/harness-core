@@ -27,6 +27,11 @@ def load_meta(artifact_dir: Path) -> dict[str, Any]:
     return data
 
 
+# partial — маршруты не завершились, но правки сохранены и патч отдан.
+# Такой результат публикуется как PR, но НЕ мержатся автоматически.
+PUBLISHABLE_STATUSES = ("success", "partial")
+
+
 def validate_meta(meta: dict[str, Any], *, target: str, issue: int) -> None:
     if str(meta.get("target")) != target:
         raise HarnessError(f"meta target {meta.get('target')!r} != {target!r}")
@@ -36,12 +41,15 @@ def validate_meta(meta: dict[str, Any], *, target: str, issue: int) -> None:
         raise HarnessError(f"invalid issue in meta: {meta.get('issue')!r}") from exc
     if meta_issue != issue:
         raise HarnessError(f"meta issue {meta_issue} != {issue}")
-    if meta.get("status") != "success":
+    status = str(meta.get("status") or "")
+    if status not in PUBLISHABLE_STATUSES:
         attempts = meta.get("attempts") or []
         detail = "; ".join(
             f"{a.get('route')}: {a.get('error') or a.get('exit')}" for a in attempts[-4:]
         )
         raise HarnessError(f"agent failed: {meta.get('error') or detail or 'unknown error'}")
+    if status == "partial" and not (meta.get("files") or []):
+        raise HarnessError("partial result carries no files")
     if not meta.get("base_sha"):
         raise HarnessError("meta.json has no base_sha")
 
