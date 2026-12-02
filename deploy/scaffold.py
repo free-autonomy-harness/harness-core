@@ -406,6 +406,12 @@ def scaffold_target(
     result["pr"] = pr_number
     result["pr_url"] = str(pr.get("html_url") or "")
 
+    # Метка времени для отсечения статусов от прошлых проверок. Считаем её
+    # ДО постановки своего статуса: иначе только что поставленный
+    # harness/verify выглядит «старым» и ожидание не завершается никогда.
+    since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    result["since"] = since
+
     # harness/verify: контент PR — доверенный шаблон core, guard к нему не
     # применим (иначе scaffold невозможен в принципе).
     api.create_status(
@@ -420,8 +426,6 @@ def scaffold_target(
         # repository_dispatch требует токена с write-доступом к verify-репо:
         # токен target'а туда не дотягивается, поэтому отдельный клиент.
         client = verify_api or GitHub(os.environ.get("VERIFY_TOKEN") or "")
-        # Статусы прошлых проверок не должны «убить» свежий dispatch.
-        since = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
         client.post(
             f"/repos/{verify_repo}/dispatches",
             {

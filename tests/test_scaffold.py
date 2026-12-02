@@ -36,10 +36,11 @@ class FakeAPI:
         self.files = dict(files or {})
         self.branch_files: dict[str, dict[str, str]] = {}
         self.external = external
-        self.now = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+        self.external_updated_at = ""
         self.puts: list[tuple[str, dict]] = []
         self.posts: list[tuple[str, dict]] = []
         self.statuses: list[tuple[str, str, str, str]] = []
+        self.status_times: dict[tuple[str, str], str] = {}
         self.pulls: list[dict] = []
         self.merged: list[tuple[int, str]] = []
         self.deleted: list[str] = []
@@ -81,6 +82,9 @@ class FakeAPI:
     # ------------------------------------------------------------------ git
     def create_status(self, repo: str, sha: str, context: str, state: str, description: str = "") -> dict:
         self.statuses.append((sha, context, state, description))
+        self.status_times[(sha, context)] = datetime.now(timezone.utc).strftime(
+            "%Y-%m-%dT%H:%M:%SZ"
+        )
         return {}
 
     def combined_status(self, repo: str, ref: str) -> dict:
@@ -89,7 +93,7 @@ class FakeAPI:
                 "context": context,
                 "state": state,
                 "description": description,
-                "updated_at": self.now,
+                "updated_at": self.status_times.get((sha, context), ""),
             }
             for sha, context, state, description in self.statuses
             if sha == ref
@@ -100,7 +104,8 @@ class FakeAPI:
                     "context": "external/verify",
                     "state": self.external,
                     "description": "external",
-                    "updated_at": self.now,
+                    "updated_at": self.external_updated_at
+                    or datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ"),
                 }
             )
         return {"statuses": items}
@@ -259,7 +264,7 @@ class WaitStatusesTest(unittest.TestCase):
 
     def test_stale_failure_is_ignored(self) -> None:
         api = FakeAPI(files(), external="failure")
-        api.now = "2026-12-02T00:00:00Z"
+        api.external_updated_at = "2026-12-02T00:00:00Z"
         api.statuses.append(("sha", HARNESS_CONTEXT, "success", "ok"))
         # since новее статуса: старый failure не должен ронять свежий dispatch.
         ok, reason = wait_for_statuses(
@@ -351,6 +356,18 @@ class ScaffoldTargetTest(unittest.TestCase):
         self.assertEqual(payload["sha"], f"sha-{WORKFLOW_PATH}")
         content = base64.b64decode(payload["content"]).decode("utf-8")
         self.assertIn(MANAGED_MARKER, content)
+
+    def test_status_is_posted_after_the_since_mark(self) -> None:
+        # Регрессия: свой статус harness/verify ставился ДО метки since и
+        # выглядел «старым» — ожидание статусов не завершалось никогда.
+        api = FakeAPI(files())
+        verify = FakeAPI(files())
+        result = scaffold_target(
+            api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+        )
+        since = result["since"]
+        status_time = api.status_times[(result["head_sha"], HARNESS_CONTEXT)]
+        self.assertGreaterEqual(status_time, since)
 
     def test_existing_branch_file_is_not_committed_twice(self) -> None:
         api = FakeAPI(files())
