@@ -16,9 +16,15 @@ require_external_verify: true
 profiles:
   - node-vite
 # Regression task должен создать workflow с именем "Deploy to GitHub Pages".
+# Workflow создаёт доверенный scaffold (core/deploy/scaffold.py): агент
+# .github/workflows/** менять не может (guard), scaffold — может.
 deployment:
   kind: github-pages
   url: https://free-autonomy-harness.github.io/harness-sandbox/
+  workflow_name: Deploy to GitHub Pages
+  artifact_dir: dist
+  node_version: "22"
+  base_path: /harness-sandbox/
   workflow_names:
     - pages build and deployment
     - Deploy to GitHub Pages

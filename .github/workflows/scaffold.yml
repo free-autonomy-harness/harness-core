@@ -1,0 +1,83 @@
+name: core / scaffold
+on:
+  workflow_dispatch:
+    inputs:
+      target:
+        description: alias из core/targets (sandbox, core)
+        required: true
+        type: string
+      dry_run:
+        description: только показать план, ничего не писать в target
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-scaffold-${{ inputs.target }}
+  cancel-in-progress: false
+
+jobs:
+  scaffold:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve target
+        id: target
+        env:
+          TARGET_ALIAS: ${{ inputs.target }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          from scripts.common import load_target
+          manifest = load_target(os.environ["TARGET_ALIAS"])
+          print("repo=" + manifest["repo"])
+          print("name=" + manifest["repo"].split("/", 1)[1])
+          PY
+
+      - name: Target token (contents write)
+        id: target-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.target.outputs.name }}
+          permission-contents: write
+
+      - name: Scaffold
+        env:
+          GH_TOKEN: ${{ steps.target-token.outputs.token }}
+          TARGET_ALIAS: ${{ inputs.target }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          if [ "$DRY_RUN" = "true" ]; then
+            python deploy/scaffold.py --target "$TARGET_ALIAS" --dry-run
+          else
+            python deploy/scaffold.py --target "$TARGET_ALIAS"
+          fi
+
+      - name: Job summary
+        if: always()
+        env:
+          TARGET: ${{ inputs.target }}
+          OUTCOME: ${{ steps.scaffold.outcome }}
+        run: |
+          {
+            echo "## core / scaffold"
+            echo "- target: \`$TARGET\`"
+            echo "- outcome: $OUTCOME"
+          } >> "$GITHUB_STEP_SUMMARY"

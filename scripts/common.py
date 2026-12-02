@@ -887,6 +887,38 @@ def load_target(alias: str) -> dict[str, Any]:
                 raise HarnessError(
                     f"target {alias}: deployment.browser_verify must be a mapping or bool"
                 )
+            # Параметры доверенного scaffold'а (core/deploy/scaffold.py).
+            workflow_name = deployment.get("workflow_name")
+            if workflow_name is not None and (
+                not isinstance(workflow_name, str) or not workflow_name.strip()
+            ):
+                raise HarnessError(
+                    f"target {alias}: deployment.workflow_name must be a non-empty string"
+                )
+            artifact_dir = deployment.get("artifact_dir")
+            if artifact_dir is not None and (
+                not isinstance(artifact_dir, str)
+                or not artifact_dir.strip()
+                or artifact_dir.startswith("/")
+                or ".." in artifact_dir
+            ):
+                raise HarnessError(
+                    f"target {alias}: deployment.artifact_dir must be a relative path"
+                )
+            node_version = deployment.get("node_version")
+            if node_version is not None and (
+                not isinstance(node_version, str) or not node_version.strip()
+            ):
+                raise HarnessError(
+                    f"target {alias}: deployment.node_version must be a non-empty string"
+                )
+            base_path = deployment.get("base_path")
+            if base_path is not None and (
+                not isinstance(base_path, str) or not base_path.startswith("/")
+            ):
+                raise HarnessError(
+                    f"target {alias}: deployment.base_path must start with '/'"
+                )
     return data
 
 
