@@ -28,7 +28,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: core-publish-${{ inputs.target }}
+  # P2.2: per-issue — publish разных issue одного target не стоит в очереди
+  # друг к другу; повтор publish той же issue — последователен.
+  group: core-publish-${{ inputs.target }}-${{ inputs.issue }}
   cancel-in-progress: false
 
 jobs:
