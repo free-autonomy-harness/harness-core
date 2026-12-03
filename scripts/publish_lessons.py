@@ -1,0 +1,290 @@
+#!/usr/bin/env python3
+"""P1.1: публикатор structured memory lessons — доверенный offline-процесс.
+
+Агент сюда доступа не имеет: скрипт запускается только workflow'ом `core / lessons`
+(manual dispatch) от доверенного токена. Разделение ролей:
+
+- тексты уроков курирует оператор в `memory/draft.json` (в core — trusted repo);
+  помогающий материал для кураторства даёт subcommand `facts` — детерминированная
+  выжимка из артефакта верифицированного прогона, без авторского текста;
+- пайплайн публикатора: validate (structured_memory из harness-work) → карантин
+  невалидных → дедуп по id → versioned snapshot → PR в harness-work.
+
+Политика источников (v1, операторская): в draft попадают только уроки,
+подтверждённые зелёным `external/verify` на merge SHA (или живым post-deploy
+gate). Провалившиеся прогоны — будущий anti-pattern namespace, в этот snapshot
+они не попадают никогда.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import sys
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import GitHub, HarnessError  # noqa: E402
+
+MAX_LESSONS = 1000
+
+
+def load_validator(work_scripts: Path) -> Any:
+    """Валидатор из harness-work: единственный источник схемы урока."""
+    if not (work_scripts / "structured_memory.py").exists():
+        raise HarnessError(
+            f"structured_memory not found in {work_scripts}: "
+            "checkout harness-work рядом (см. workflow lessons.yml)"
+        )
+    if str(work_scripts) not in sys.path:
+        sys.path.insert(0, str(work_scripts))
+    import structured_memory  # noqa: E402  # pylint: disable=import-error
+
+    return structured_memory
+
+
+def load_draft(path: Path) -> list[dict[str, Any]]:
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if isinstance(raw, dict):
+        raw = raw.get("lessons")
+    if not isinstance(raw, list) or not all(isinstance(item, dict) for item in raw):
+        raise HarnessError(f"draft {path} must be a lessons list (or {{lessons: [...]}})")
+    return raw
+
+
+def load_snapshot(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"version": "empty", "lessons": []}
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(raw, dict) or not isinstance(raw.get("lessons"), list):
+        raise HarnessError(f"snapshot {path} must contain a lessons list")
+    return raw
+
+
+def snapshot_version(lessons: list[dict[str, Any]]) -> str:
+    """Версия = дата публикации + короткий sha содержимого уроков."""
+    digest = hashlib.sha256(
+        json.dumps(lessons, sort_keys=True, ensure_ascii=False).encode("utf-8")
+    ).hexdigest()[:8]
+    return f"{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.{digest}"
+
+
+def write_atomic(path: Path, payload: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    tmp.write_text(
+        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
+    )
+    os.replace(tmp, path)
+
+
+def quarantine(
+    items: list[tuple[dict[str, Any], str]],
+    directory: Path,
+) -> list[str]:
+    """Невалидные уроки — в memory/quarantine/<id>.json, не в снапшот."""
+    directory.mkdir(parents=True, exist_ok=True)
+    written: list[str] = []
+    for raw, error in items:
+        stem = str(raw.get("id") or "unnamed")
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:80]
+        target = directory / f"{safe}.json"
+        counter = 1
+        while target.exists():
+            target = directory / f"{safe}-{counter}.json"
+            counter += 1
+        target.write_text(
+            json.dumps({"lesson": raw, "error": error}, indent=2, ensure_ascii=False)
+            + "\n",
+            encoding="utf-8",
+        )
+        written.append(str(target))
+    return written
+
+
+def publish(
+    *,
+    draft_path: Path,
+    snapshot_path: Path,
+    quarantine_dir: Path,
+    work_scripts: Path,
+    report_path: Path | None = None,
+) -> dict[str, Any]:
+    """Валидация → карантин → дедуп → versioned snapshot. Атомарная запись."""
+    memory = load_validator(work_scripts)
+    draft = load_draft(draft_path)
+    snapshot = load_snapshot(snapshot_path)
+    existing = {str(item.get("id")) for item in snapshot["lessons"]}
+
+    valid: list[dict[str, Any]] = []
+    bad: list[tuple[dict[str, Any], str]] = []
+    duplicate = 0
+    seen: set[str] = set()
+    for raw in draft:
+        lesson_id = str(raw.get("id") or "")
+        try:
+            lesson = memory.validate_lesson(raw)
+        except ValueError as exc:
+            bad.append((raw, str(exc)))
+            continue
+        if lesson["id"] in existing or lesson["id"] in seen:
+            duplicate += 1
+            continue
+        seen.add(lesson["id"])
+        valid.append(lesson)
+
+    quarantined = quarantine(bad, quarantine_dir)
+
+    added: list[dict[str, Any]] = []
+    if valid:
+        lessons = list(snapshot["lessons"]) + valid
+        if len(lessons) > MAX_LESSONS:
+            raise HarnessError(
+                f"snapshot would exceed {MAX_LESSONS} lessons ({len(lessons)})"
+            )
+        added = valid
+        payload = {"version": snapshot_version(lessons), "lessons": lessons}
+        # Секреты и сырые логи не проходят validate_lesson (FORBIDDEN-паттерны),
+        # здесь — страховка перед записью доверенного снапшота.
+        blob = json.dumps(payload, ensure_ascii=False)
+        for needle in ("-----BEGIN", "NVIDIA_API_KEY", "ghp_", "github_pat_"):
+            if needle in blob:
+                raise HarnessError(f"snapshot rejected: forbidden content {needle!r}")
+        write_atomic(snapshot_path, payload)
+    else:
+        payload = {"version": snapshot["version"], "lessons": snapshot["lessons"]}
+
+    report = {
+        "mode": "publish",
+        "draft_items": len(draft),
+        "added": [item["id"] for item in added],
+        "duplicates": duplicate,
+        "quarantined": quarantined,
+        "version_before": snapshot["version"],
+        "version_after": payload["version"],
+        "noop": not added and not quarantined,
+    }
+    if report_path is not None:
+        write_atomic(report_path, report)
+    return report
+
+
+def facts(
+    *,
+    gh: GitHub,
+    work_repo: str,
+    run_id: int,
+    out_path: Path,
+) -> dict[str, Any]:
+    """Детерминированная выжимка артефакта для кураторства урока оператором."""
+    run = gh.get_workflow_run(work_repo, run_id)
+    tmp = out_path.parent / f"harness-output-{run_id}"
+    gh.download_artifact_named(work_repo, run_id, "harness-output", tmp)
+    meta_path = tmp / "meta.json"
+    if not meta_path.exists():
+        raise HarnessError(f"run {run_id}: artifact has no meta.json")
+    meta = json.loads(meta_path.read_text(encoding="utf-8"))
+
+    usage_rows: list[dict[str, Any]] = []
+    for path in sorted(tmp.glob("usage*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            continue
+        if isinstance(data, dict):
+            usage_rows.append(
+                {
+                    "file": path.name,
+                    "model": data.get("model"),
+                    "api_calls": data.get("api_calls"),
+                    "tokens": data.get("total_tokens") or data.get("tokens"),
+                    "failure": data.get("failure"),
+                }
+            )
+    checks: list[dict[str, Any]] = []
+    for attempt in meta.get("attempts") or []:
+        if isinstance(attempt.get("verify"), list):
+            checks.extend(attempt["verify"])
+    facts = {
+        "mode": "facts",
+        "work_repo": work_repo,
+        "run_id": run_id,
+        "run_conclusion": run.get("conclusion"),
+        "meta_status": meta.get("status"),
+        "meta_route": meta.get("route"),
+        "meta_model": meta.get("model"),
+        "files": meta.get("files"),
+        "error": meta.get("error"),
+        "attempts": [
+            {
+                "kind": a.get("kind"),
+                "route": a.get("route"),
+                "model": a.get("model"),
+                "exit": a.get("exit"),
+                "error": a.get("error"),
+            }
+            for a in (meta.get("attempts") or [])
+        ],
+        "verify_checks": checks,
+        "subagents": meta.get("subagents"),
+        "usage": usage_rows,
+        "note": (
+            "Факты для кураторства. Урок попадёт в draft только если "
+            "external/verify=success на merge SHA этого прогона."
+        ),
+    }
+    write_atomic(out_path, facts)
+    return facts
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_pub = sub.add_parser("publish", help="validate draft → quarantine → snapshot")
+    p_pub.add_argument("--draft", required=True, type=Path)
+    p_pub.add_argument("--snapshot", required=True, type=Path)
+    p_pub.add_argument("--quarantine", required=True, type=Path)
+    p_pub.add_argument("--work-scripts", required=True, type=Path)
+    p_pub.add_argument("--report", type=Path, default=None)
+
+    p_fact = sub.add_parser("facts", help="выжимка артефакта верифицированного прогона")
+    p_fact.add_argument("--run-id", required=True, type=int)
+    p_fact.add_argument("--work-repo", required=True)
+    p_fact.add_argument("--out", required=True, type=Path)
+
+    args = parser.parse_args(argv)
+    if args.command == "publish":
+        report = publish(
+            draft_path=args.draft,
+            snapshot_path=args.snapshot,
+            quarantine_dir=args.quarantine,
+            work_scripts=args.work_scripts,
+            report_path=args.report,
+        )
+    else:
+        token = os.environ.get("GH_TOKEN", "").strip()
+        if not token:
+            raise HarnessError("facts requires GH_TOKEN")
+        report = facts(
+            gh=GitHub(token),
+            work_repo=args.work_repo,
+            run_id=args.run_id,
+            out_path=args.out,
+        )
+    print(json.dumps(report, indent=2, ensure_ascii=False))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        raise SystemExit(main())
+    except HarnessError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(1)
