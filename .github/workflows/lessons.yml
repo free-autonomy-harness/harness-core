@@ -44,7 +44,9 @@ jobs:
 
       - name: Resolve work repo name
         id: work
-        run: echo "name=${{ inputs.work_repo }}" | sed 's|.*/||' >> "$GITHUB_OUTPUT"
+        env:
+          WORK_REPO: ${{ inputs.work_repo }}
+        run: echo "name=${WORK_REPO##*/}" >> "$GITHUB_OUTPUT"
 
       # Читатель артефактов harness-output (mode=facts).
       - name: Work read token
