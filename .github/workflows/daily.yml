@@ -51,8 +51,9 @@ jobs:
           private-key: ${{ secrets.APP_PRIVATE_KEY }}
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
-          # Variables write нужен dispatch/health-паттерну; issues write — дневнику.
+          # issues write — дневник; actions write — workflow_dispatch (wake dispatch).
           permission-issues: write
+          permission-actions: write
 
       - name: Work token (dispatch test-user)
         id: work-token
