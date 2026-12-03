@@ -438,5 +438,100 @@ class FlowTest(unittest.TestCase):
         self.assertIn("github.event.comment.user.login != 'free-autonomy-harness-bot[bot]'", condition)
 
 
+class ParentClosureTest(unittest.TestCase):
+    """A4 FSM-интеграция: после закрытия issue publish синхронизирует родителя.
+
+    Мок ставится на scripts.subissues.sync_parent_closure: publish/run
+    импортирует его лениво внутри функции, поэтому патч модуля виден.
+    """
+
+    def _core(self) -> mock.Mock:
+        core = mock.Mock()
+        core.get_issue.return_value = {
+            "number": 9,
+            "title": "[sandbox] test",
+            "labels": [{"name": "harness:active"}, {"name": "target:sandbox"}],
+        }
+        return core
+
+    def _publish_state_only(self, core: mock.Mock) -> int:
+        """Публикация по образцу test_state_only_final_without_pr_closes_issue."""
+        args = SimpleNamespace(
+            artifact_dir="artifact", target="sandbox", issue=9, run_id="123"
+        )
+        env = {
+            "ISSUE_REPO": "o/core",
+            "TARGET_REPO": "free-autonomy-harness/harness-sandbox",
+            "TARGET_TOKEN": "target-token",
+            "CORE_TOKEN": "core-token",
+        }
+        target = mock.Mock()
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
+            mock.patch.object(
+                publish_run,
+                "load_meta",
+                return_value={"base_sha": "a" * 40, "route": "test"},
+            ),
+            mock.patch.object(publish_run, "validate_meta"),
+            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
+            mock.patch.object(publish_run, "clone_target"),
+            mock.patch.object(publish_run, "apply_patch"),
+            mock.patch.object(
+                publish_run,
+                "take_state",
+                return_value={"iteration": 1, "finished": True, "plan": []},
+            ),
+            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
+            mock.patch.object(publish_run, "verify_in_copy", return_value={"ok": True, "checks": []}),
+            mock.patch.object(publish_run, "find_open_pr", return_value=None),
+            mock.patch.object(publish_run, "post_state"),
+            mock.patch.object(publish_run, "upsert_progress"),
+        ):
+            return publish_run.publish(args)
+
+    def test_state_only_close_syncs_parent_closure(self) -> None:
+        core = self._core()
+        with mock.patch("scripts.subissues.sync_parent_closure") as sync_parent:
+            self.assertEqual(self._publish_state_only(core), 0)
+        core.close_issue.assert_called_once_with("o/core", 9)
+        sync_parent.assert_called_once_with(core, "o/core", 9)
+
+    def test_sync_parent_closure_error_does_not_fail_publish(self) -> None:
+        core = self._core()
+        with mock.patch(
+            "scripts.subissues.sync_parent_closure",
+            side_effect=HarnessError("sub_issues API unavailable"),
+        ):
+            self.assertEqual(self._publish_state_only(core), 0)
+        # Закрытие и метки прошли как обычно: ошибка sync на них не влияет.
+        core.close_issue.assert_called_once_with("o/core", 9)
+        core.add_labels.assert_any_call("o/core", 9, ["harness:done"])
+        failed_calls = [
+            call
+            for call in core.add_labels.call_args_list
+            if call.args[2] == ["harness:failed"]
+        ]
+        self.assertEqual(failed_calls, [])
+
+    def test_record_success_syncs_parent_closure(self) -> None:
+        # Вторая точка интеграции: обычное закрытие после merge (record_success).
+        core = mock.Mock()
+        core.issue_comments.return_value = []
+        with mock.patch("scripts.subissues.sync_parent_closure") as sync_parent:
+            publish_run.record_success(
+                core,
+                "o/core",
+                9,
+                pr={"number": 5, "html_url": "https://example.invalid/pr/5"},
+                route="test",
+                files=["app.py"],
+                verify_report={"checks": [{"name": "unit", "ok": True}]},
+            )
+        core.close_issue.assert_called_once_with("o/core", 9)
+        sync_parent.assert_called_once_with(core, "o/core", 9)
+
+
 if __name__ == "__main__":
     unittest.main()

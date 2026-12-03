@@ -671,6 +671,23 @@ class GitHub:
     def close_issue(self, repo: str, number: int) -> dict[str, Any]:
         return self.update_issue(repo, number, state="closed", state_reason="completed")
 
+    # ------------------------------------------------------------------ A4
+    def list_sub_issues(self, repo: str, number: int) -> list[dict[str, Any]]:
+        """Дочерние саб-ишью: GET /repos/{repo}/issues/{number}/sub_issues.
+
+        Поверхность совпадает с scripts.subissues.GitHub, поэтому
+        sync_parent_closure принимает любой из двух клиентов.
+        """
+        result = self.get(f"/repos/{repo}/issues/{number}/sub_issues")
+        if not isinstance(result, list):
+            return []
+        return [item for item in result if isinstance(item, dict)]
+
+    @staticmethod
+    def get_issue_state(issue: dict[str, Any] | None) -> str:
+        """Нормализованное состояние issue ('open'/'closed') из тела ответа API."""
+        return str((issue or {}).get("state") or "").strip().lower()
+
     def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
         return self.post(f"/repos/{repo}/issues/{number}/comments", {"body": body})
 

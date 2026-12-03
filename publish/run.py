@@ -229,6 +229,30 @@ def record_needs_labels(
     return 0
 
 
+def sync_parent_after_close(core: GitHub, issue_repo: str, issue_number: int) -> None:
+    """A4: после закрытия issue синхронизировать закрытие её родителя.
+
+    Вызывается после каждого успешного закрытия issue: если у неё есть
+    саб-ишью и все они закрыты, родитель-ишью закроется сам. Отсутствие
+    детей (action="no_children") — норма. Любая ошибка синхронизации
+    логируется и не роняет publish: issue уже закрыта, а sync повторится
+    при закрытии следующей sibling-задачи.
+    """
+    try:
+        # Ленивый импорт: scripts.subissues самодостаточен, а мок в тестах
+        # ставится на scripts.subissues.sync_parent_closure.
+        from scripts.subissues import sync_parent_closure
+
+        summary = sync_parent_closure(core, issue_repo, issue_number)
+        log(
+            f"parent closure sync for #{issue_number}: "
+            f"{summary.get('action')} "
+            f"({summary.get('closed_children')}/{summary.get('children')} children closed)"
+        )
+    except Exception as exc:  # noqa: BLE001
+        log(f"cannot sync parent closure for #{issue_number}: {exc}")
+
+
 def record_success(
     core: GitHub,
     issue_repo: str,
@@ -286,6 +310,7 @@ def record_success(
             core.remove_label(issue_repo, issue_number, label)
         core.comment(issue_repo, issue_number, body)
         core.close_issue(issue_repo, issue_number)
+        sync_parent_after_close(core, issue_repo, issue_number)
     except HarnessError as exc:
         log(f"cannot finalize issue: {exc}")
     try:
@@ -715,6 +740,7 @@ def publish(args: argparse.Namespace) -> int:
                         "verify пройден, PR не 요구ется — задача закрыта без PR.",
                     )
                     core.close_issue(issue_repo, args.issue)
+                    sync_parent_after_close(core, issue_repo, args.issue)
                     upsert_progress(
                         core,
                         issue_repo,
