@@ -92,6 +92,28 @@ jobs:
           print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}")
           PY
 
+      - name: Promote one backlog issue to queue (кап 1/день)
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from scripts.common import GitHub
+
+          gh = GitHub(os.environ["GH_TOKEN"])
+          repo = os.environ["GITHUB_REPOSITORY"]
+          backlog = gh.list_issues(repo, labels=["harness:backlog"], state="open")
+          backlog = [i for i in backlog if "pull_request" not in i]
+          if not backlog:
+              print("backlog пуст — продвигать нечего")
+          else:
+              oldest = min(backlog, key=lambda i: (i.get("created_at") or "", i["number"]))
+              gh.remove_label(repo, oldest["number"], "harness:backlog")
+              gh.add_labels(repo, oldest["number"], ["harness:task"])
+              print(f"promoted #{oldest['number']}: {oldest['title'][:80]}")
+          PY
+
       - name: Dispatch test-user per live project
         if: github.event.inputs.dispatch_test_user != 'false'
         env:
