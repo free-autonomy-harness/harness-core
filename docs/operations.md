@@ -58,7 +58,7 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 | `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
 | `core / resume` | снять pause, сбросить failures, вернуть открытые failed/blocked в очередь |
 | `core / selftest` | тесты, config check, guard dry-run |
-| `work / check-models` | 5-минутный API preflight пяти маршрутов |
+| `work / check-models` | preflight (5-минутный API preflight) или `full` (полный smoke маршрута через Hermes-образ, проверяет вызов, транскрипт и откат на legacy); можно выбрать один маршрут |
 | `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha |
 
 Повтор publish вручную (UI: Actions → `core / publish` → Run workflow,
@@ -83,7 +83,9 @@ GH_TOKEN=... python scripts/notify.py \
 | Post-merge verify упал | auto-revert PR + issue; проверить target и manifest |
 | Revert не удался | harness ставит pause; вручную откатить main и разобрать |
 | Модель 429/5xx | wrapper идёт по chain; проверить `work / check-models` |
-| Все маршруты упали | issue `harness:failed`; смотреть `route-*.log` в artifact |
+| Маршрут молчит (нет изменений файлов) | watchdog маршрута снимет контейнер после `ROUTE_IDLE_SECONDS` (1200 с) и цепочка пойдёт дальше; в отчёте маршрута `idle_killed` + возраст простоя |
+| Маршрут умер (SIGTERM/timeout/обрыв) | его правки остаются в workspace и сохраняются как `partial-<route>.diff` в артефакте; следующий маршрут продолжает с них |
+| Все маршруты упали | если правки есть и гейт их не отклонил — `meta.status=partial`, publish откроет PR `[partial]` **без merge** и поставит `harness:continue`; пустой патч или отклонение гейта — `harness:failed`; в обоих случаях смотреть `route-*.log`/`route-*.jsonl` в artifact |
 | Guard отклонил патч | issue `harness:failed`; при необходимости добавить `allow-tests`/`allow-deps` |
 | Guard: только `requires label …` | issue `harness:needs-labels`; добавить лейбл и повторить `core / publish` с тем же `run_id` (счётчик ошибок не растёт). Для sandbox лейблы `allow-deps`/`allow-assets` выставляются автоматически из манифеста — вручную не нужны |
 | Сводка прошлого прогона пропала после рестарта | откройте `<details>` внутри единого live progress: dispatch архивирует предыдущие stages там |
@@ -100,9 +102,14 @@ GH_TOKEN=... python scripts/notify.py \
 - `HARNESS_FAILURES` — число ошибок подряд; success сбрасывает в 0.
 - `HARNESS_DRY_RUN` — `true` запрещает merge.
 - `WATCHDOG_MINUTES` — repo variable core, override резервного watchdog. Default
-  450 минут: пять model calls дают 390 минут, preflight 5×300 секунд — ещё 25,
-  плюс запас на setup/verify. При hard stop GitHub-hosted work/job на 360 минутах
-  active должен очистить notify; watchdog нужен только если notify потерян.
+  450 минут: бюджеты маршрутов 3900 с × 5 = 325 мин, preflight 5×300 секунд —
+  ещё 25, плюс запас на setup/verify/publish. При hard stop GitHub-hosted
+  work/job на 360 минутах active должен очистить notify; watchdog нужен только
+  если notify потерян. Сумма бюджетов теперь **меньше** лимита job'а — раньше
+  (7200+5400+3×3600 с = 390 мин) job-timeout мог убить job до загрузки артефакта.
+- `HARNESS_CHAIN_BUDGET_SECONDS` (work, default 20400) — общий бюджет цепочки;
+  при исчерпании цепочка останавливается мягко **до** следующего маршрута, и
+  накопленная работа уходит в partial, а не в /dev/null.
 
 ## Очистка
 
