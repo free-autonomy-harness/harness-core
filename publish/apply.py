@@ -73,6 +73,18 @@ def commit_all(repo_dir: Path, message: str) -> str:
     return git(repo_dir, "rev-parse", "HEAD").stdout.strip()
 
 
+def checkout_ref(repo_dir: Path, ref: str, token: str) -> str:
+    """Подтянуть ref (SHA или ветку) в существующий clone и встать на него.
+
+    Нужен финальной state_only-итерации: клон стоит на base_sha, а накопленный
+    код живёт в PR head — финальный verify обязан гоняться именно на нём,
+    а не вхолостую на пустой базе.
+    """
+    git(repo_dir, "fetch", "origin", ref, token=token, timeout=300)
+    git(repo_dir, "checkout", "--detach", "FETCH_HEAD", token=token, timeout=120)
+    return head_sha(repo_dir)
+
+
 def head_sha(repo_dir: Path) -> str:
     return git(repo_dir, "rev-parse", "HEAD").stdout.strip()
 

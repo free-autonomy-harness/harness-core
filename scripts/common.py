@@ -103,6 +103,11 @@ def state_comment(state: dict[str, Any]) -> str:
         value = str(state.get(key) or "").strip()
         if value:
             lines.append(f"\n{label}: {value}")
+    warnings = state.get("warnings")
+    if isinstance(warnings, list) and warnings:
+        lines += ["", "### Замечания к формату state (авто-починка)", ""] + [
+            f"- {w}" for w in warnings
+        ]
     return (
         "\n".join(lines)
         + "\n\n"
@@ -111,6 +116,110 @@ def state_comment(state: dict[str, Any]) -> str:
         + json.dumps(state, indent=2, ensure_ascii=False)
         + "\n```\n"
     )
+
+
+PLAN_MAX_STEPS = 12
+PLAN_STEP_LIMIT = 500
+STATE_TEXT_LIMIT = 2000
+_MARKDOWN_STEP = re.compile(r"^\s*(?:[-*+]\s+|\[(?: |x|X)\]\s*|\d+[.)]\s+)")
+
+
+def _clean_step(value: str) -> str:
+    """Убрать markdown-маркировку шага и схлопнуть переводы строк."""
+    text = str(value or "")
+    while True:
+        stripped = _MARKDOWN_STEP.sub("", text)
+        if stripped == text:
+            break
+        text = stripped
+    return " ".join(text.split())
+
+
+def normalize_state(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Привести state агента к канонической форме; вернуть (state, warnings).
+
+    Агент пишет harness-state.json как умеет: план одной строкой с
+    markdown-нумерацией, iteration "2.0", finished "да". Без нормализации
+    такой план молча пропадал из state-комментария (state_comment рисует
+    только список) — «план ломано пишется». Нормализация происходит на
+    стороне publish, до показа; все поправки видны в комментарии.
+    """
+    warnings: list[str] = []
+    state = dict(raw or {})
+
+    raw_iteration = state.get("iteration")
+    try:
+        state["iteration"] = int(float(raw_iteration))
+    except (TypeError, ValueError):
+        if raw_iteration is not None:
+            warnings.append(f"iteration {raw_iteration!r} не число — поле удалено")
+        state.pop("iteration", None)
+
+    raw_finished = state.get("finished")
+    if isinstance(raw_finished, bool):
+        pass
+    else:
+        text = str(raw_finished or "").strip().lower()
+        if text in {"true", "yes", "да", "1", "on", "y"}:
+            state["finished"] = True
+        elif text in {"false", "no", "нет", "0", "off", "n", ""}:
+            state["finished"] = False
+        else:
+            warnings.append(f"finished {raw_finished!r} не распознано — считаем незавершённым")
+            state["finished"] = False
+
+    raw_plan = state.get("plan")
+    steps: list[str] = []
+    if raw_plan is None:
+        pass
+    elif isinstance(raw_plan, str):
+        steps = [_clean_step(line) for line in raw_plan.splitlines()]
+        if len(steps) > 1 or steps and steps[0]:
+            warnings.append("plan был строкой — разбит на шаги")
+    elif isinstance(raw_plan, list):
+        for item in raw_plan:
+            if isinstance(item, dict):
+                # Агент мог прислать шаги объектами: берём строковые значения.
+                joined = "; ".join(
+                    str(v) for v in item.values() if isinstance(v, str) and v.strip()
+                )
+                if joined:
+                    warnings.append(f"шаг-объект приведён к строке: {joined[:60]}")
+                steps.append(_clean_step(joined))
+            else:
+                steps.append(_clean_step(item))
+    else:
+        warnings.append(f"plan {type(raw_plan).__name__} не поддержан — поле удалено")
+        steps = []
+    steps = [step for step in steps if step]
+    if len(steps) > PLAN_MAX_STEPS:
+        warnings.append(
+            f"шагов в плане {len(steps)} — оставлены первые {PLAN_MAX_STEPS}"
+        )
+        steps = steps[:PLAN_MAX_STEPS]
+    trimmed = []
+    for step in steps:
+        if len(step) > PLAN_STEP_LIMIT:
+            warnings.append(f"шаг длиннее {PLAN_STEP_LIMIT} символов — обрезан")
+            step = step[:PLAN_STEP_LIMIT].rstrip() + "…"
+        trimmed.append(step)
+    state["plan"] = trimmed
+
+    for key in ("summary", "next"):
+        value = state.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, str):
+            warnings.append(f"{key} приведён к строке из {type(value).__name__}")
+            value = json.dumps(value, ensure_ascii=False)
+        value = value.strip()
+        if len(value) > STATE_TEXT_LIMIT:
+            warnings.append(f"{key} длиннее {STATE_TEXT_LIMIT} символов — обрезан")
+            value = value[:STATE_TEXT_LIMIT].rstrip() + "…"
+        state[key] = value
+
+    state["warnings"] = warnings
+    return state, warnings
 
 
 PROGRESS_MARKER = "<!-- harness-progress v1 -->"

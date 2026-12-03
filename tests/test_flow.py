@@ -296,6 +296,118 @@ class FlowTest(unittest.TestCase):
         core.add_labels.assert_any_call("o/core", 9, ["harness:done"])
         core.close_issue.assert_called_once_with("o/core", 9)
 
+    def test_state_only_final_with_open_pr_verifies_pr_head(self) -> None:
+        """Финальная итерация без правок обязана тестировать накопленный PR."""
+        core = mock.Mock()
+        target = mock.Mock()
+        core.get_issue.return_value = {
+            "number": 9,
+            "title": "[sandbox] test",
+            "labels": [{"name": "harness:continue"}, {"name": "target:sandbox"}],
+        }
+        pr = {"number": 10, "head": {"sha": "b" * 40}}
+        args = SimpleNamespace(
+            artifact_dir="artifact", target="sandbox", issue=9, run_id="123"
+        )
+        env = {
+            "ISSUE_REPO": "o/core",
+            "TARGET_REPO": "free-autonomy-harness/harness-sandbox",
+            "TARGET_TOKEN": "target-token",
+            "CORE_TOKEN": "core-token",
+        }
+        verify_results = iter([
+            {"ok": True, "checks": []},  # холостой прогон на base
+            {"ok": True, "checks": [{"name": "unit-tests", "ok": True}]},  # на PR head
+        ])
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
+            mock.patch.object(
+                publish_run,
+                "load_meta",
+                return_value={"base_sha": "a" * 40, "route": "test"},
+            ),
+            mock.patch.object(publish_run, "validate_meta"),
+            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
+            mock.patch.object(publish_run, "clone_target"),
+            mock.patch.object(publish_run, "apply_patch"),
+            mock.patch.object(
+                publish_run,
+                "take_state",
+                return_value={"iteration": 2, "finished": True, "plan": []},
+            ),
+            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
+            mock.patch.object(publish_run, "verify_in_copy", side_effect=lambda d, m: next(verify_results)) as verify_mock,
+            mock.patch.object(publish_run, "find_open_pr", return_value=pr),
+            mock.patch.object(publish_run, "checkout_ref", return_value="b" * 40) as co,
+            mock.patch.object(publish_run, "wait_for_checks"),
+            mock.patch.object(publish_run, "merge_pr"),
+            mock.patch.object(publish_run, "post_merge_verify"),
+            mock.patch.object(publish_run, "run_deployment_gate"),
+            mock.patch.object(publish_run, "close_pr"),
+            mock.patch.object(publish_run, "post_state"),
+            mock.patch.object(publish_run, "upsert_progress"),
+        ):
+            publish_run.publish(args)
+        # PR head был подтянут и финальный verify гонялся на нём.
+        co.assert_called_once()
+        self.assertEqual(co.call_args[0][1], "b" * 40)
+        self.assertEqual(verify_mock.call_count, 2)
+
+    def test_state_only_final_fails_when_pr_head_verify_fails(self) -> None:
+        core = mock.Mock()
+        target = mock.Mock()
+        core.get_issue.return_value = {
+            "number": 9,
+            "title": "[sandbox] test",
+            "labels": [{"name": "harness:continue"}, {"name": "target:sandbox"}],
+        }
+        pr = {"number": 10, "head": {"sha": "b" * 40}}
+        args = SimpleNamespace(
+            artifact_dir="artifact", target="sandbox", issue=9, run_id="123"
+        )
+        env = {
+            "ISSUE_REPO": "o/core",
+            "TARGET_REPO": "free-autonomy-harness/harness-sandbox",
+            "TARGET_TOKEN": "target-token",
+            "CORE_TOKEN": "core-token",
+        }
+        verify_results = iter([
+            {"ok": True, "checks": []},
+            {"ok": False, "checks": [{"name": "unit-tests", "ok": False,
+                                      "exit_code": 1, "stderr": "2 tests failed"}]},
+        ])
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
+            mock.patch.object(
+                publish_run,
+                "load_meta",
+                return_value={"base_sha": "a" * 40, "route": "test"},
+            ),
+            mock.patch.object(publish_run, "validate_meta"),
+            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
+            mock.patch.object(publish_run, "clone_target"),
+            mock.patch.object(publish_run, "apply_patch"),
+            mock.patch.object(
+                publish_run,
+                "take_state",
+                return_value={"iteration": 2, "finished": True, "plan": []},
+            ),
+            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
+            mock.patch.object(publish_run, "verify_in_copy", side_effect=lambda d, m: next(verify_results)) as verify_mock,
+            mock.patch.object(publish_run, "find_open_pr", return_value=pr),
+            mock.patch.object(publish_run, "checkout_ref", return_value="b" * 40) as co,
+            mock.patch.object(publish_run, "post_state"),
+            mock.patch.object(publish_run, "upsert_progress"),
+            mock.patch.object(publish_run, "record_failure") as record_failure,
+        ):
+            publish_run.publish(args)
+        # Merge не случился: финальные тесты красные -> failure.
+        self.assertEqual(co.call_count, 1)
+        self.assertEqual(verify_mock.call_count, 2)
+        record_failure.assert_called_once()
+
     def test_notify_dispatch_failure_is_visible_and_terminal(self) -> None:
         api = mock.Mock()
         api.default_branch.return_value = "main"

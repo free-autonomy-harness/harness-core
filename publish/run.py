@@ -25,6 +25,7 @@ from guard.check import load_rules  # noqa: E402
 from publish.apply import (  # noqa: E402
     apply_patch,
     changed_files,
+    checkout_ref,
     clone_target,
     commit_all,
     has_staged_changes,
@@ -53,6 +54,7 @@ from scripts.common import (  # noqa: E402
     env,
     issue_labels,
     load_target,
+    normalize_state,
     parse_state_comment,
     redact_secrets,
     upsert_progress,
@@ -524,6 +526,11 @@ def publish(args: argparse.Namespace) -> int:
         apply_patch(target_dir, patch)
         state = take_state(target_dir)
         if state:
+            # Агент пишет state как умеет (план строкой, iteration "2.0"):
+            # приводим к канону ДО показа, иначе план молча пропадает из issue.
+            state, state_warnings = normalize_state(state)
+            for warning in state_warnings:
+                log(f"state normalized: {warning}")
             iteration = int(state.get("iteration") or 1)
             branch = f"harness/issue-{args.issue}-continue"
             log(f"iterative task: iteration={iteration} finished={state.get('finished')}")
@@ -636,10 +643,49 @@ def publish(args: argparse.Namespace) -> int:
                 # а main не получил ни одного файла.
                 existing = find_open_pr(target_api, target_repo, head=branch, base=branch_name)
                 if existing:
-                    pr = existing
                     head = str(existing.get("head", {}).get("sha") or "")
+                    # Финальные тесты на НАКОПЛЕННОМ коде: клон стоит на base,
+                    # и без этого verify гонялся бы вхолостую на пустой базе,
+                    # а не на PR head («нужны запуски тестов после завершения
+                    # работы ишью»).
+                    upsert_progress(
+                        core, issue_repo, args.issue,
+                        verify={"state": "running",
+                                "detail": f"финальные тесты на PR head {head[:12]}"},
+                    )
+                    checkout_ref(target_dir, head, target_token)
+                    final_verify = verify_in_copy(target_dir, manifest)
+                    write_json(workdir / "verify-final.json", final_verify)
+                    final_short = ", ".join(
+                        f"{c['name']}={'ok' if c['ok'] else 'fail'}"
+                        for c in final_verify.get("checks", [])
+                    )
+                    upsert_progress(
+                        core, issue_repo, args.issue,
+                        verify={
+                            "state": "done" if final_verify["ok"] else "failed",
+                            "detail": f"final on PR head: {final_short[:250]}",
+                        },
+                    )
+                    if not final_verify["ok"]:
+                        failed_final = [
+                            c for c in final_verify.get("checks", []) if not c["ok"]
+                        ]
+                        details = "\n".join(
+                            f"- {c['name']}: exit={c.get('exit_code')}"
+                            f" timeout={c.get('timed_out')}\n"
+                            f"  stderr: {truncate(c.get('stderr') or '', 2000)}"
+                            for c in failed_final
+                        )
+                        raise HarnessError(
+                            "final verify on PR head failed:\n" + details
+                        )
+                    pr = existing
                     reuse_pr_only = True
-                    log(f"final state-only iteration: finishing PR #{pr['number']}")
+                    log(
+                        f"final state-only iteration: finishing PR #{pr['number']} "
+                        "(final verify ok)"
+                    )
                 elif state.get("pr"):
                     core.add_labels(issue_repo, args.issue, ["harness:failed"])
                     for label in ("harness:active", "harness:continue", "harness:dry-run"):
