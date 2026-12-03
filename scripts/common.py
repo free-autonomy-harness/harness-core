@@ -24,7 +24,11 @@ USER_AGENT = "free-autonomy-harness"
 
 STATE_MARKER = "<!-- harness-state v1 -->"
 DEFAULT_BOT_LOGIN = "free-autonomy-harness-bot[bot]"
-MAX_ITERATIONS = 7
+# A2/A4: итерации как концепция уходят — закрытие задачи решает тестирующий
+# юзер (вердикт done) и саб-ишью. Остаточный счётчик держим только как
+# ЗАПАСНОЙ предохранитель от зацикливания продолжений: превысил -> harness:blocked
+# на разбор человеку, а не автозаброс задачи. Override через переменную.
+MAX_ITERATIONS = int(os.environ.get("HARNESS_MAX_CONTINUES_PER_ISSUE", "30"))
 
 
 def extract_marked_json(body: str, marker: str) -> dict[str, Any] | None:
@@ -81,7 +85,7 @@ def state_comment(state: dict[str, Any]) -> str:
     """Читаемое состояние итерации + маркер с JSON для агента."""
     lines = ["## Harness: состояние итерации", ""]
     if state.get("iteration") is not None:
-        lines.append(f"- Итерация: **{state['iteration']}** / {MAX_ITERATIONS}")
+        lines.append(f"- Продолжение: **{state['iteration']}**")
     if state.get("finished") is not None:
         finished = "да ✅" if truthy(str(state.get("finished"))) else "нет — работа продолжается"
         lines.append(f"- Завершено: **{finished}**")
@@ -367,7 +371,7 @@ def render_issue_summary(state: dict[str, Any]) -> str:
     lines = [
         SUMMARY_START,
         "## Harness: текущее состояние",
-        f"- Итерация: **{state.get('iteration', 1)}** / {MAX_ITERATIONS}",
+        f"- Продолжение: **{state.get('iteration', 1)}**",
         f"- Завершено: **{finished}**",
     ]
     sub = state.get("subagents")

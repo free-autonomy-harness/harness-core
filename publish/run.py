@@ -415,11 +415,12 @@ def dispatch_next_iteration(core: GitHub, repo: str, issue: int, iteration: int)
 
 def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, run_url: str | None) -> int:
     body = (
-        f"## Harness: лимит итераций\n\n"
-        f"Задача не завершена за {MAX_ITERATIONS} прогонов (текущий: {iteration}). "
-        "Добавлен `harness:blocked`. Это конечное состояние: `core / resume` "
-        "не будет бесконечно перезапускать ту же задачу. Разберите план и "
-        "состояние в комментариях и переформулируйте задачу."
+        f"## Harness: запасной лимит продолжений\n\n"
+        f"Задача не завершена за {MAX_ITERATIONS} продолжений (текущее: {iteration}). "
+        "Добавлен `harness:blocked`. Итерации как концепция убраны: закрытие задачи "
+        "решает тестирующий юзер (вердикт done) и саб-ишью, а этот счётчик — только "
+        "предохранитель от зацикливания. Требуется разбор человека: посмотрите "
+        "вердикты тестирующего юзера и state, затем `core / resume` или переформулируйте задачу."
     )
     if run_url:
         body += f"\n\nRun: {run_url}"
@@ -427,7 +428,7 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
         core,
         repo,
         issue,
-        done={"state": "failed", "detail": f"исчерпан лимит {MAX_ITERATIONS} итераций"},
+        done={"state": "failed", "detail": f"исчерпан запасной лимит {MAX_ITERATIONS} продолжений"},
     )
     try:
         core.add_labels(repo, issue, ["harness:blocked", "harness:failed"])

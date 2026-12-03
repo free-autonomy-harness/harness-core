@@ -1,0 +1,313 @@
+#!/usr/bin/env python3
+"""A5 groundwork: библиотека создания репо под задачу (только stdlib).
+
+`plan_repo_bootstrap` — чистая функция без сети: строит план создания
+(create_repo → settings → labels → variables → first_issue), чтобы workflow
+показал план человеку до выполнения. `GitHub` — минимальный urllib-клиент
+REST для самих шагов.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import urllib.error
+import urllib.parse
+import urllib.request
+from typing import Any
+
+API = "https://api.github.com"
+USER_AGENT = "free-autonomy-harness"
+
+REPO_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{1,38}$")
+
+
+class RepoError(RuntimeError):
+    """Ошибка создания репо: GitHub API или валидация имени.
+
+    Для ошибок API сообщение содержит «GitHub API {status}».
+    """
+
+    def __init__(
+        self, message: str, *, status: int = 0, body: str = "", url: str = ""
+    ) -> None:
+        super().__init__(message)
+        self.status = status
+        self.body = body
+        self.url = url
+
+    @classmethod
+    def api(cls, status: int, body: str, url: str) -> "RepoError":
+        """Ошибка ответа GitHub API со статусом и телом (обрезанным)."""
+        return cls(
+            f"GitHub API {status} for {url}: {body[:600]}",
+            status=status,
+            body=body,
+            url=url,
+        )
+
+
+class GitHub:
+    """Минимальный клиент GitHub REST API на urllib для создания репо."""
+
+    def __init__(self, token: str | None = None, api: str = API) -> None:
+        self.token = (
+            token
+            or os.environ.get("GH_TOKEN")
+            or os.environ.get("GITHUB_TOKEN")
+            or ""
+        ).strip()
+        self.api = api.rstrip("/")
+
+    # ------------------------------------------------------------------ HTTP
+    def request(self, method: str, path: str, data: Any = None) -> Any:
+        """Один запрос к API; JSON-ответ или RepoError со статусом."""
+        url = path if path.startswith("http") else self.api + path
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": USER_AGENT,
+        }
+        if self.token:
+            headers["Authorization"] = f"Bearer {self.token}"
+        body = None
+        if data is not None:
+            body = json.dumps(data).encode("utf-8")
+            headers["Content-Type"] = "application/json"
+        req = urllib.request.Request(url, data=body, headers=headers, method=method)
+        try:
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                payload = resp.read()
+        except urllib.error.HTTPError as exc:
+            raise RepoError.api(
+                exc.code, exc.read().decode("utf-8", "replace"), url
+            ) from exc
+        except urllib.error.URLError as exc:
+            raise RepoError(f"GitHub API network error for {url}: {exc.reason}", url=url) from exc
+        if not payload:
+            return None
+        try:
+            return json.loads(payload)
+        except json.JSONDecodeError as exc:
+            raise RepoError(f"invalid JSON from {url}: {payload[:200]!r}", url=url) from exc
+
+    def get(self, path: str) -> Any:
+        return self.request("GET", path)
+
+    def post(self, path: str, data: Any = None) -> Any:
+        return self.request("POST", path, data)
+
+    def patch(self, path: str, data: Any = None) -> Any:
+        return self.request("PATCH", path, data)
+
+    # ------------------------------------------------------------------ repos
+    def create_repo(
+        self,
+        name: str,
+        *,
+        description: str = "",
+        private: bool = False,
+        org: str = "",
+    ) -> dict[str, Any]:
+        """Создать репозиторий: в организации (org) или в аккаунте юзера."""
+        path = (
+            f"/orgs/{urllib.parse.quote(org, safe='')}/repos"
+            if org
+            else "/user/repos"
+        )
+        payload = self.request(
+            "POST", path, {"name": name, "description": description, "private": private}
+        )
+        return payload or {}
+
+    def get_repo(self, full_name: str) -> dict[str, Any]:
+        """Получить репозиторий по full_name (owner/name)."""
+        return self.get(f"/repos/{full_name}") or {}
+
+    def put_repo_variable(self, full_name: str, name: str, value: str) -> str:
+        """Создать Actions variable; 409 (уже есть) → PATCH значения.
+
+        Возвращает 'created' или 'updated'.
+        """
+        create_path = f"/repos/{full_name}/actions/variables"
+        try:
+            self.post(create_path, {"name": name, "value": value})
+            return "created"
+        except RepoError as exc:
+            if exc.status != 409:
+                raise
+            quoted = urllib.parse.quote(name, safe="")
+            self.patch(f"/repos/{full_name}/actions/variables/{quoted}", {"value": value})
+            return "updated"
+
+    # ----------------------------------------------------------------- labels
+    def list_labels(self, full_name: str) -> list[dict[str, Any]]:
+        """Все лейблы репозитория (по страницам, per_page=100)."""
+        out: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            batch = (
+                self.get(f"/repos/{full_name}/labels?per_page=100&page={page}")
+                or []
+            )
+            out.extend(batch)
+            if len(batch) < 100:
+                return out
+            page += 1
+
+    def ensure_label(
+        self, full_name: str, name: str, color: str, description: str = ""
+    ) -> str:
+        """Создать лейбл; 422/409 (уже есть) → игнор. 'created'/'exists'."""
+        try:
+            self.post(
+                f"/repos/{full_name}/labels",
+                {"name": name, "color": color, "description": description[:100]},
+            )
+            return "created"
+        except RepoError as exc:
+            if exc.status in (409, 422):
+                return "exists"
+            raise
+
+    # ----------------------------------------------------------------- issues
+    def create_issue(
+        self,
+        full_name: str,
+        title: str,
+        body: str,
+        labels: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Создать issue (с лейблами, если они переданы)."""
+        payload: dict[str, Any] = {"title": title, "body": body}
+        if labels:
+            payload["labels"] = list(labels)
+        return self.post(f"/repos/{full_name}/issues", payload) or {}
+
+
+# ----------------------------------------------------------------- plan (pure)
+REPO_DESCRIPTION = "free-autonomy-harness: задача {alias} (template {template})"
+
+LABELS: list[dict[str, str]] = [
+    {"name": "harness:task", "color": "1D76DB", "description": "Открытая задача для агента"},
+    {"name": "harness:backlog", "color": "D4C5F9", "description": "В очереди, не брать"},
+    {"name": "harness:active", "color": "FBCA04", "description": "Взята в работу"},
+    {"name": "harness:failed", "color": "D93F0B", "description": "Была ошибка"},
+    {"name": "harness:blocked", "color": "B60205", "description": "Вторая ошибка, не брать"},
+    {"name": "harness:done", "color": "0E8A16", "description": "Закрыта"},
+    {"name": "harness:needs-approval", "color": "5319E7", "description": "PR ждёт ручного approve"},
+    {"name": "harness:needs-labels", "color": "FBCA04", "description": "Guard ждёт allow-deps / allow-tests"},
+    {"name": "allow-tests", "color": "C2E0C6", "description": "Разрешить менять tests"},
+    {"name": "allow-deps", "color": "C2E0C6", "description": "Разрешить менять dependency-файлы"},
+]
+
+
+def _variables(alias: str, template: str) -> list[dict[str, str]]:
+    """Заглушки Actions variables для нового репо (HARNESS_*)."""
+    return [
+        {"name": "HARNESS_TARGET", "value": alias, "note": "target alias для dispatch"},
+        {"name": "HARNESS_TEMPLATE", "value": template, "note": "scaffold-шаблон"},
+        {"name": "HARNESS_MAX_ITERATIONS", "value": "7", "note": "лимит итераций агента"},
+        {"name": "HARNESS_FAILURES", "value": "0", "note": "счётчик ошибок подряд"},
+    ]
+
+
+def _first_issue(full_name: str, name: str, alias: str, template: str) -> dict[str, str]:
+    """Первое issue репо: задача агента с проверяемым Done when."""
+    owner = full_name.split("/", 1)[0] if "/" in full_name else "OWNER"
+    site_url = f"https://{owner}.github.io/{name}/"
+    title = f"Bootstrap {full_name}: репозиторий к работе"
+    body = (
+        "## Что сделать\n"
+        f"Репозиторий создан автоматически (target: {alias}, template: {template}).\n"
+        "Довести scaffold до рабочего состояния.\n"
+        "\n"
+        "## Done when\n"
+        "- [ ] В Actions workflow `deploy` зелёный на дефолтной ветке\n"
+        f"- [ ] Страница {site_url} отвечает HTTP 200: "
+        f"`curl -s -o /dev/null -w \"%{{http_code}}\" {site_url}` печатает `200`\n"
+        "\n"
+        "Если OWNER в URL выше — это ваш аккаунт: подставьте логин владельца репо.\n"
+    )
+    return {"title": title, "body": body, "labels": ["harness:task"]}
+
+
+def plan_repo_bootstrap(
+    name: str, *, org: str, alias: str, template: str = "vite"
+) -> dict[str, Any]:
+    """План создания репо под задачу — чистая функция, без сети.
+
+    Шаги строго по порядку: create_repo, settings, labels, variables,
+    first_issue (последний). Имя проверяется validate_repo_name заранее.
+    """
+    name = validate_repo_name(name)
+    if not re.fullmatch(r"[a-z0-9_-]+", str(alias or "")):
+        raise RepoError(f"invalid target alias {alias!r}")
+    full_name = f"{org}/{name}" if org else name
+    description = REPO_DESCRIPTION.format(alias=alias, template=template)
+    labels = [dict(item) for item in LABELS]
+    variables = _variables(alias, template)
+    issue = _first_issue(full_name, name, alias, template)
+    return {
+        "name": name,
+        "full_name": full_name,
+        "org": org,
+        "alias": alias,
+        "template": template,
+        "steps": [
+            {
+                "id": "create_repo",
+                "summary": "Создать репозиторий",
+                "repo": full_name,
+                "description": description,
+                "private": False,
+            },
+            {
+                "id": "settings",
+                "summary": "Настройки репозитория (PATCH /repos)",
+                "settings": {
+                    "description": description,
+                    "has_issues": True,
+                    "has_wiki": False,
+                    "has_projects": False,
+                    "delete_branch_on_merge": True,
+                    "allow_squash_merge": True,
+                    "allow_merge_commit": False,
+                    "allow_rebase_merge": False,
+                },
+            },
+            {
+                "id": "labels",
+                "summary": "Создать лейблы harness:* и allow-*",
+                "labels": labels,
+            },
+            {
+                "id": "variables",
+                "summary": "Создать Actions variables (заглушки HARNESS_*)",
+                "variables": variables,
+            },
+            {
+                "id": "first_issue",
+                "summary": "Открыть первое issue задачи",
+                **issue,
+            },
+        ],
+        "labels": labels,
+        "variables": variables,
+        "first_issue": issue,
+    }
+
+
+def validate_repo_name(name: str) -> str:
+    """Проверить имя репо: lowercase, ^[a-z0-9][a-z0-9._-]{1,38}$.
+
+    Возвращает имя без внешних пробелов; иначе RepoError. Uppercase,
+    пробелы внутри, точка/дефис в начале и длина больше 39 запрещены.
+    """
+    cleaned = str(name or "").strip()
+    if not REPO_NAME_RE.fullmatch(cleaned):
+        raise RepoError(
+            f"invalid repo name {name!r}: ожидается lowercase "
+            "^[a-z0-9][a-z0-9._-]{1,38}$"
+        )
+    return cleaned
