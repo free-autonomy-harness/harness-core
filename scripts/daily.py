@@ -253,6 +253,39 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
+    """Живые проекты из core/targets/*.yml: alias, repo, live_url, founding_issue.
+
+    Источник истины — манифесты; тестирующий юзер получает ровно эти данные.
+    Проект без deployment.url в daily не попадает (нечего показывать глазами).
+    """
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover - PyYAML в requirements.txt
+        raise GitHubError(f"PyYAML required for targets scan: {exc}") from exc
+    projects: list[dict[str, Any]] = []
+    for path in sorted(Path(targets_dir).glob("*.yml")):
+        try:
+            manifest = yaml.safe_load(path.read_text(encoding="utf-8"))
+        except (OSError, yaml.YAMLError) as exc:
+            raise GitHubError(f"cannot parse {path}: {exc}") from exc
+        if not isinstance(manifest, dict):
+            continue
+        deployment = manifest.get("deployment") or {}
+        url = str(deployment.get("url") or "").strip()
+        if not url:
+            continue
+        projects.append(
+            {
+                "alias": str(manifest.get("alias") or path.stem),
+                "repo": str(manifest.get("repo") or ""),
+                "live_url": url,
+                "founding_issue": manifest.get("founding_issue"),
+            }
+        )
+    return projects
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: собрать дайджест, напечатать, записать файл, прокомментировать issue."""
     parser = argparse.ArgumentParser(
@@ -266,7 +299,16 @@ def main(argv: list[str] | None = None) -> int:
                         help="номер issue, в который опубликовать дайджест комментарием")
     parser.add_argument("--out", type=Path, default=None,
                         help="файл для записи markdown дайджеста")
+    parser.add_argument("--list-projects", action="store_true",
+                        help="перечислить живые проекты из core/targets (для daily workflow)")
+    parser.add_argument("--targets-dir", type=Path, default=None,
+                        help="каталог манифестов (по умолчанию core/targets рядом с модулем)")
     args = parser.parse_args(argv)
+
+    if args.list_projects:
+        targets_dir = args.targets_dir or (Path(__file__).resolve().parents[1] / "targets")
+        print(json.dumps(enumerate_projects(targets_dir), ensure_ascii=False, indent=2))
+        return 0
 
     gh = GitHub()
     digest = collect_digest(gh, args.issue_repo, args.target_repo)

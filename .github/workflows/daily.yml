@@ -1,0 +1,149 @@
+name: core / daily
+# A3: дневной цикл автономии. Раз в сутки:
+#   1) дайджест (очередь/активные/провалы/прогоны) -> дневник (#15 или inputs.diary_issue);
+#   2) тестирующий юзер по каждому живому проекту из core/targets (cap внутри test-user);
+#   3) будим dispatch — очередь продолжает работать 24/7.
+# Расписание можно менять; workflow также запускается вручную.
+on:
+  schedule:
+    - cron: "0 6 * * *"
+  workflow_dispatch:
+    inputs:
+      diary_issue:
+        description: "issue-дневник в harness-core (по умолчанию 15)"
+        required: false
+        type: string
+        default: "15"
+      dispatch_test_user:
+        description: "Запускать тестирующего юзера по живым проектам"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-daily
+  cancel-in-progress: false
+
+jobs:
+  daily:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Core token (дневник, dispatch)
+        id: core-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          # Variables write нужен dispatch/health-паттерну; issues write — дневнику.
+          permission-issues: write
+
+      - name: Work token (dispatch test-user)
+        id: work-token
+        if: github.event.inputs.dispatch_test_user != 'false'
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: harness-work
+          permission-actions: write
+
+      - name: Daily digest -> дневник
+        id: digest
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
+        run: |
+          python - <<'PY'
+          import json, os, sys
+          sys.path.insert(0, ".")
+          from pathlib import Path
+          from scripts.daily import (
+              GitHub, collect_digest, enumerate_projects, render_digest,
+          )
+          from datetime import datetime, timezone
+
+          gh = GitHub(os.environ["GH_TOKEN"])
+          projects = enumerate_projects("targets")
+          target_repo = projects[0]["repo"] if projects else os.environ["GITHUB_REPOSITORY"]
+          digest = collect_digest(gh, os.environ["GITHUB_REPOSITORY"], target_repo)
+          date_iso = datetime.now(timezone.utc).date().isoformat()
+          markdown = render_digest(digest, date_iso=date_iso)
+          Path("digest.md").write_text(markdown, encoding="utf-8")
+          gh.comment(os.environ["GITHUB_REPOSITORY"], int(os.environ["DIARY_ISSUE"]), markdown)
+          print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}")
+          PY
+
+      - name: Dispatch test-user per live project
+        if: github.event.inputs.dispatch_test_user != 'false'
+        env:
+          GH_TOKEN: ${{ steps.work-token.outputs.token }}
+          ISSUE_REPO: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from scripts.daily import enumerate_projects
+          from scripts.common import GitHub
+
+          gh = GitHub(os.environ["GH_TOKEN"])
+          projects = enumerate_projects("targets")
+          print(f"live projects: {len(projects)}")
+          for project in projects:
+              issue = project.get("founding_issue")
+              if not issue:
+                  print(f"skip {project['alias']}: no founding_issue")
+                  continue
+              gh.dispatch_workflow(
+                  "free-autonomy-harness/harness-work",
+                  "test-user.yml",
+                  "main",
+                  {
+                      "live_url": project["live_url"],
+                      "issue_repo": os.environ["ISSUE_REPO"],
+                      "issue": str(issue),
+                      "spec_repo": project["repo"],
+                      "dry_run": "false",
+                  },
+              )
+              print(f"dispatched test-user: {project['alias']} (issue #{issue})")
+          PY
+
+      - name: Wake dispatch (очередь 24/7)
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from scripts.common import GitHub
+          gh = GitHub(os.environ["GH_TOKEN"])
+          gh.dispatch_workflow(os.environ["GITHUB_REPOSITORY"], "dispatch.yml", "main", {})
+          print("dispatch woken")
+          PY
+
+      - name: Upload digest
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-digest
+          path: digest.md
+          if-no-files-found: ignore
+          retention-days: 90
