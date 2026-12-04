@@ -2,9 +2,15 @@
 """A5 groundwork: библиотека создания репо под задачу (только stdlib).
 
 `plan_repo_bootstrap` — чистая функция без сети: строит план создания
-(create_repo → settings → labels → variables → first_issue), чтобы workflow
-показал план человеку до выполнения. `GitHub` — минимальный urllib-клиент
-REST для самих шагов.
+(create_repo → settings → initial_commit → labels → variables →
+first_issue), чтобы workflow показал план человеку до выполнения.
+`GitHub` — минимальный urllib-клиент REST для самих шагов;
+`create_initial_commit` кладёт README.md через Contents API.
+
+Зачем `initial_commit`: репо, созданное через API без auto-init, пустое —
+ни одной ветки нет. branch protection и Pages тогда получают 404 «Branch
+not found», а агент не может checkoutнуть base SHA. README.md, созданный
+Contents API, заодно создаёт default-ветку.
 
 Важно: target-репозиторий содержит только код/PR/SPEC, а очередь задач
 живёт в core (`<org>/harness-core`). Поэтому `first_issue` создаётся
@@ -12,6 +18,7 @@ REST для самих шагов.
 """
 from __future__ import annotations
 
+import base64
 import json
 import os
 import re
@@ -189,6 +196,45 @@ class GitHub:
         return self.post(f"/repos/{full_name}/issues", payload) or {}
 
 
+# --------------------------------------------------------- initial commit
+def create_initial_commit(gh: GitHub, full_name: str, step: dict[str, Any]) -> str:
+    """Создать initial commit (файл из шага плана) через Contents API.
+
+    Репо, созданное через API без auto-init, пустое: ни одной ветки нет,
+    поэтому protection и Pages получают 404 «Branch not found», а агент не
+    может checkoutнуть base SHA. PUT contents создаёт файл и вместе с ним
+    самую первую ветку — default.
+
+    `step` — данные из плана: path, content, message; ветка — default
+    branch репозитория (ключ `branch` шага переопределяет, иначе GET
+    /repos/{full_name}). Ответы 409/422 с «already exists» →
+    идемпотентный пропуск ('exists'); успех → 'created'; прочие ошибки —
+    RepoError (fail-closed).
+    """
+    path = str(step.get("path") or "README.md").strip().lstrip("/")
+    content = str(step.get("content") or "")
+    message = str(step.get("message") or "bootstrap: initial commit").strip()
+    branch = str(step.get("branch") or "").strip()
+    if not branch:
+        repo = gh.get_repo(full_name) or {}
+        branch = str(repo.get("default_branch") or "").strip() or "main"
+    payload = {
+        "message": message,
+        "content": base64.b64encode(content.encode("utf-8")).decode("ascii"),
+        "branch": branch,
+    }
+    quoted = urllib.parse.quote(path, safe="/")
+    try:
+        gh.request("PUT", f"/repos/{full_name}/contents/{quoted}", payload)
+        return "created"
+    except RepoError as exc:
+        # «already_exists» — форма, которую отдаёт сам GitHub; нормализуем
+        # подчёркивание, чтобы ловить оба написания.
+        if exc.status in (409, 422) and "already exist" in exc.body.lower().replace("_", " "):
+            return "exists"
+        raise
+
+
 # ----------------------------------------------------------------- plan (pure)
 REPO_DESCRIPTION = "free-autonomy-harness: задача {alias} (template {template})"
 
@@ -255,6 +301,19 @@ def _first_issue(
     }
 
 
+def _initial_commit(name: str, alias: str) -> dict[str, str]:
+    """Данные initial commit: README.md с указателем на очередь задач в core."""
+    return {
+        "path": "README.md",
+        "content": (
+            f"# {name}\n\n"
+            "Target-репозиторий harness; задачи и надзор — в `harness-core` "
+            f"(target:{alias}).\n"
+        ),
+        "message": f"bootstrap: initial commit for target {name}",
+    }
+
+
 def plan_repo_bootstrap(
     name: str,
     *,
@@ -265,8 +324,11 @@ def plan_repo_bootstrap(
 ) -> dict[str, Any]:
     """План создания репо под задачу — чистая функция, без сети.
 
-    Шаги строго по порядку: create_repo, settings, labels, variables,
-    first_issue (последний). Имя проверяется validate_repo_name заранее.
+    Шаги строго по порядку: create_repo, settings, initial_commit, labels,
+    variables, first_issue (последний). Имя проверяется validate_repo_name
+    заранее. `initial_commit` обязателен: без него только что созданное
+    репо пустое (без default-ветки) — protection и Pages получают 404
+    «Branch not found».
 
     `issue_repo` — где живёт очередь задач harness; по умолчанию
     `<org>/harness-core`. Первое issue создаётся там, а не в новом
@@ -283,6 +345,7 @@ def plan_repo_bootstrap(
     labels = [dict(item) for item in LABELS]
     variables = _variables(alias, template)
     issue = _first_issue(full_name, name, alias, template, issue_repo)
+    initial_commit = _initial_commit(name, alias)
     return {
         "name": name,
         "full_name": full_name,
@@ -313,6 +376,11 @@ def plan_repo_bootstrap(
                 },
             },
             {
+                "id": "initial_commit",
+                "summary": "Initial commit (README.md) — создать default-ветку пустого репо",
+                **initial_commit,
+            },
+            {
                 "id": "labels",
                 "summary": "Создать лейблы harness:* и allow-*",
                 "labels": labels,
@@ -331,6 +399,7 @@ def plan_repo_bootstrap(
         "labels": labels,
         "variables": variables,
         "first_issue": issue,
+        "initial_commit": dict(initial_commit),
     }
 
 

@@ -1,6 +1,7 @@
 """Тесты A5 groundwork: план создания репо и клиент GitHub — без сети."""
 from __future__ import annotations
 
+import base64
 import io
 import json
 import unittest
@@ -10,6 +11,7 @@ from unittest import mock
 from scripts.repo_new import (
     GitHub,
     RepoError,
+    create_initial_commit,
     plan_repo_bootstrap,
     validate_repo_name,
 )
@@ -77,7 +79,15 @@ class PlanRepoBootstrapTest(unittest.TestCase):
     def test_steps_in_order(self) -> None:
         ids = [step["id"] for step in self.plan()["steps"]]
         self.assertEqual(
-            ids, ["create_repo", "settings", "labels", "variables", "first_issue"]
+            ids,
+            [
+                "create_repo",
+                "settings",
+                "initial_commit",
+                "labels",
+                "variables",
+                "first_issue",
+            ],
         )
         self.assertEqual(ids[0], "create_repo")
         self.assertEqual(ids[-1], "first_issue")
@@ -174,6 +184,170 @@ class PlanRepoBootstrapTest(unittest.TestCase):
     def test_invalid_alias_rejected(self) -> None:
         with self.assertRaises(RepoError):
             plan_repo_bootstrap("app", org="acme", alias="Bad Alias")
+
+
+class InitialCommitPlanTest(unittest.TestCase):
+    """Шаг initial_commit: README.md создаёт default-ветку пустого репо."""
+
+    def plan(self, **kwargs):
+        kwargs.setdefault("org", "acme")
+        kwargs.setdefault("alias", "vite-app")
+        return plan_repo_bootstrap("app-vite", **kwargs)
+
+    def step(self, **kwargs):
+        plan = self.plan(**kwargs)
+        return next(s for s in plan["steps"] if s["id"] == "initial_commit")
+
+    def test_step_sits_between_settings_and_labels(self) -> None:
+        ids = [s["id"] for s in self.plan()["steps"]]
+        self.assertLess(ids.index("settings"), ids.index("initial_commit"))
+        self.assertLess(ids.index("initial_commit"), ids.index("labels"))
+
+    def test_step_data_path_content_message(self) -> None:
+        step = self.step()
+        self.assertEqual(step["path"], "README.md")
+        self.assertEqual(
+            step["content"],
+            "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
+            "в `harness-core` (target:vite-app).\n",
+        )
+        # Двойной \n после заголовка, финальный \n, без лишних пробелов.
+        self.assertTrue(step["content"].endswith("\n"))
+        self.assertFalse(step["content"].endswith("\n\n"))
+        self.assertEqual(
+            step["message"], "bootstrap: initial commit for target app-vite"
+        )
+
+    def test_step_reflects_name_and_alias(self) -> None:
+        step = self.step(alias="task-42")
+        self.assertEqual(step["content"], (
+            "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
+            "в `harness-core` (target:task-42).\n"
+        ))
+        self.assertEqual(
+            step["message"], "bootstrap: initial commit for target app-vite"
+        )
+
+    def test_plan_mirrors_step_at_top_level(self) -> None:
+        plan = self.plan()
+        step = next(s for s in plan["steps"] if s["id"] == "initial_commit")
+        self.assertEqual(plan["initial_commit"]["path"], step["path"])
+        self.assertEqual(plan["initial_commit"]["content"], step["content"])
+        self.assertEqual(plan["initial_commit"]["message"], step["message"])
+
+    def test_plan_stays_pure_with_initial_commit(self) -> None:
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=AssertionError("no network")
+        ):
+            plan = self.plan()
+        self.assertTrue(plan["initial_commit"]["content"])
+
+
+class CreateInitialCommitTest(unittest.TestCase):
+    """create_initial_commit: PUT contents, base64, идемпотентность."""
+
+    STEP = {
+        "path": "README.md",
+        "content": (
+            "# app-vite\n\nTarget-репозиторий harness; задачи и надзор — "
+            "в `harness-core` (target:vite-app).\n"
+        ),
+        "message": "bootstrap: initial commit for target app-vite",
+    }
+
+    def gh(self) -> GitHub:
+        gh = GitHub(token="t0k")
+        gh.request = mock.Mock(return_value={"content": {"path": "README.md"}})
+        gh.get_repo = mock.Mock(return_value={"default_branch": "main"})
+        return gh
+
+    def test_puts_base64_content_with_message_on_default_branch(self) -> None:
+        gh = self.gh()
+        self.assertEqual(
+            create_initial_commit(gh, "acme/app-vite", dict(self.STEP)), "created"
+        )
+        gh.request.assert_called_once()
+        method, path, payload = gh.request.call_args.args
+        self.assertEqual(method, "PUT")
+        self.assertEqual(path, "/repos/acme/app-vite/contents/README.md")
+        self.assertEqual(payload["message"], self.STEP["message"])
+        self.assertEqual(payload["branch"], "main")
+        self.assertEqual(
+            base64.b64decode(payload["content"]).decode("utf-8"),
+            self.STEP["content"],
+        )
+        gh.get_repo.assert_called_once_with("acme/app-vite")
+
+    def test_step_branch_overrides_repo_default(self) -> None:
+        gh = self.gh()
+        step = {**self.STEP, "branch": "trunk"}
+        create_initial_commit(gh, "acme/app-vite", step)
+        self.assertEqual(gh.request.call_args.args[2]["branch"], "trunk")
+
+    def test_missing_repo_lookup_falls_back_to_main(self) -> None:
+        gh = self.gh()
+        gh.get_repo = mock.Mock(return_value={})
+        create_initial_commit(gh, "acme/app-vite", dict(self.STEP))
+        self.assertEqual(gh.request.call_args.args[2]["branch"], "main")
+
+    def test_409_already_exists_is_idempotent_skip(self) -> None:
+        gh = self.gh()
+        gh.request = mock.Mock(
+            side_effect=RepoError.api(409, '{"message": "already exists"}', "u")
+        )
+        self.assertEqual(
+            create_initial_commit(gh, "acme/app-vite", dict(self.STEP)), "exists"
+        )
+
+    def test_422_already_exists_is_idempotent_skip(self) -> None:
+        gh = self.gh()
+        gh.request = mock.Mock(
+            side_effect=RepoError.api(422, '{"message": "already_exists"}', "u")
+        )
+        self.assertEqual(
+            create_initial_commit(gh, "acme/app-vite", dict(self.STEP)), "exists"
+        )
+
+    def test_422_without_already_exists_reraises(self) -> None:
+        gh = self.gh()
+        gh.request = mock.Mock(
+            side_effect=RepoError.api(422, '{"message": "Invalid request."}', "u")
+        )
+        with self.assertRaises(RepoError):
+            create_initial_commit(gh, "acme/app-vite", dict(self.STEP))
+
+    def test_404_reraises_fail_closed(self) -> None:
+        gh = self.gh()
+        gh.request = mock.Mock(side_effect=RepoError.api(404, "no repo", "u"))
+        with self.assertRaises(RepoError):
+            create_initial_commit(gh, "acme/app-vite", dict(self.STEP))
+
+    def test_http_regression_empty_repo_gets_default_branch(self) -> None:
+        # Живой баг A5: mode=create оставлял репо пустым (без ветки main),
+        # protection и Pages получали 404 «Branch not found». PUT contents
+        # обязан уйти на default-ветку и тем самым её создать.
+        gh = GitHub(token="t0k")
+        repo_resp = _mock_response(b'{"default_branch": "main"}')
+        put_resp = _mock_response(b'{"content": {"path": "README.md"}}')
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=[repo_resp, put_resp]
+        ) as urlopen:
+            self.assertEqual(
+                create_initial_commit(gh, "acme/app-vite", dict(self.STEP)),
+                "created",
+            )
+        put_req = urlopen.call_args_list[1].args[0]
+        self.assertEqual(put_req.get_method(), "PUT")
+        self.assertTrue(
+            put_req.full_url.endswith("/repos/acme/app-vite/contents/README.md")
+        )
+        body = json.loads(put_req.data)
+        self.assertEqual(body["message"], self.STEP["message"])
+        self.assertEqual(body["branch"], "main")
+        self.assertEqual(
+            base64.b64decode(body["content"]).decode("utf-8"),
+            self.STEP["content"],
+        )
 
 
 class SyncMethodsTest(unittest.TestCase):
