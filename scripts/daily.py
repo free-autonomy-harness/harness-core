@@ -242,6 +242,7 @@ def collect_digest(
     issue_repo: str,
     target_repo: str,
     diary_issue: int | None = None,
+    run_sources: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Собрать факты для дневного дайджеста (без интерпретации).
 
@@ -254,15 +255,21 @@ def collect_digest(
             "active": ["задача A", "продолжение B"],  # task/continue, без дублей
             "failed": ["упавшая C"],
             "runs": [{"id": ..., "name": ..., "status": ...,
-                      "conclusion": ..., "created_at": ...}, ...],  # до 10
+                      "conclusion": ..., "created_at": ...,
+                      "project": "sandbox"}, ...],  # до 10
             "test_user": [{"project": ..., "verdict": ..., ...}, ...],
         }
 
     Активные запрашиваются двумя вызовами (по одной метке) и схлопываются
     по номеру issue: иначе issue с метками task+continue дублировалось бы
-    в списке. Прогоны берутся как есть — первыми RUNS_LIMIT из ответа API.
-    `diary_issue` — issue-дневник, откуда берутся сводки тестирующего юзера
-    (A3). Отсутствие дневника не ломает дайджест.
+    в списке. `run_sources` — список ``{"alias": ..., "repo": ...}`` живых
+    проектов: прогоны сливаются со всех репозиториев, сортируются по времени
+    (свежие сверху) и обрезаются до RUNS_LIMIT. Живой баг мульти-target:
+    раньше брали только первый проект из `targets/*.yml` — с появлением
+    второй песочницы (`lab`) прогоны sandbox пропадали из дайджеста.
+    Без `run_sources` используется один `target_repo` (совместимость,
+    project = короткое имя репо). `diary_issue` — issue-дневник со сводками
+    тестирующего юзера (A3); отсутствие дневника не ломает дайджест.
     """
     backlog_issues = gh.list_issues(issue_repo, labels=[BACKLOG_LABEL], state="open")
     active_issues: dict[int, str] = {}
@@ -272,18 +279,36 @@ def collect_digest(
             if number and number not in active_issues:
                 active_issues[number] = _title(issue)
     failed_issues = gh.list_issues(issue_repo, labels=[FAILED_LABEL], state="open")
-    payload = gh.list_workflow_runs(target_repo)
-    runs_raw = (payload or {}).get("workflow_runs") or []
-    runs = [
-        {
-            "id": run.get("id"),
-            "name": run.get("name"),
-            "status": run.get("status"),
-            "conclusion": run.get("conclusion"),
-            "created_at": run.get("created_at"),
-        }
-        for run in runs_raw[:RUNS_LIMIT]
+    sources = run_sources if run_sources else [
+        {"alias": str(target_repo).rsplit("/", 1)[-1], "repo": target_repo},
     ]
+    merged_runs: list[dict[str, Any]] = []
+    seen_run_ids: set[Any] = set()
+    for source in sources:
+        alias = str(source.get("alias") or "").strip()
+        repo = str(source.get("repo") or "").strip()
+        if not repo:
+            continue
+        payload = gh.list_workflow_runs(repo)
+        for run in (payload or {}).get("workflow_runs") or []:
+            run_id = run.get("id")
+            if run_id in seen_run_ids:
+                continue
+            seen_run_ids.add(run_id)
+            merged_runs.append(
+                {
+                    "id": run_id,
+                    "name": run.get("name"),
+                    "status": run.get("status"),
+                    "conclusion": run.get("conclusion"),
+                    "created_at": run.get("created_at"),
+                    "project": alias or repo,
+                }
+            )
+    merged_runs.sort(
+        key=lambda run: str(run.get("created_at") or ""), reverse=True
+    )
+    runs = merged_runs[:RUNS_LIMIT]
     test_user = collect_test_user_verdicts(gh, issue_repo, diary_issue)
     return {
         "issue_repo": issue_repo,
@@ -338,14 +363,14 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     lines += ["", "## Последние прогоны"]
     if runs:
         lines += [
-            "| id | workflow | status | conclusion | created_at |",
-            "|---|---|---|---|---|",
+            "| проект | id | workflow | status | conclusion | created_at |",
+            "|---|---|---|---|---|---|",
         ]
         for run in runs:
             lines.append(
-                f"| {_cell(run.get('id'))} | {_cell(run.get('name'))} "
-                f"| {_cell(run.get('status'))} | {_cell(run.get('conclusion'))} "
-                f"| {_cell(run.get('created_at'))} |"
+                f"| {_cell(run.get('project'))} | {_cell(run.get('id'))} "
+                f"| {_cell(run.get('name'))} | {_cell(run.get('status'))} "
+                f"| {_cell(run.get('conclusion'))} | {_cell(run.get('created_at'))} |"
             )
     else:
         lines.append("—")

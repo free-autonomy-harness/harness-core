@@ -38,9 +38,11 @@ class MockGitHub:
         issues: list[dict],
         runs: list[dict] | None = None,
         comments: list[dict] | None = None,
+        runs_by_repo: dict[str, list[dict]] | None = None,
     ) -> None:
         self.issues = issues
         self.runs = runs or []
+        self.runs_by_repo = runs_by_repo or {}
         self.comments = comments or []
         self.posted: list[tuple[str, int, str]] = []
 
@@ -54,7 +56,8 @@ class MockGitHub:
         ]
 
     def list_workflow_runs(self, repo, per_page=30):
-        return {"total_count": len(self.runs), "workflow_runs": self.runs[:per_page]}
+        runs = self.runs_by_repo.get(repo, self.runs)
+        return {"total_count": len(runs), "workflow_runs": runs[:per_page]}
 
     def issue_comments(self, repo, number, per_page=100):
         return list(self.comments)
@@ -136,10 +139,13 @@ class CollectDigestTest(unittest.TestCase):
         self.assertEqual(len(self.digest["runs"]), 2)
         self.assertEqual(
             set(self.digest["runs"][0]),
-            {"id", "name", "status", "conclusion", "created_at"},
+            {"id", "name", "status", "conclusion", "created_at", "project"},
         )
-        self.assertEqual(self.digest["runs"][0]["name"], "daily")
-        self.assertIsNone(self.digest["runs"][1]["conclusion"])
+        # Свежие сверху: 1002 (09:05) раньше 1001 (09:00).
+        self.assertEqual(self.digest["runs"][0]["name"], "work")
+        self.assertIsNone(self.digest["runs"][0]["conclusion"])
+        # Обратная совместимость: без run_sources проект — короткое имя репо.
+        self.assertEqual(self.digest["runs"][0]["project"], "sandbox")
 
     def test_backlog_titles_capped_but_count_total(self) -> None:
         issues = [
@@ -158,6 +164,51 @@ class CollectDigestTest(unittest.TestCase):
         digest = collect_digest(MockGitHub([], runs), "o/core", "o/sandbox")
         self.assertEqual(len(digest["runs"]), RUNS_LIMIT)
 
+    def test_runs_merge_all_projects_newest_first(self) -> None:
+        """Живой баг мульти-target: прогоны со всех проектов, а не projects[0]."""
+        gh = MockGitHub(
+            [],
+            runs_by_repo={
+                "o/harness-lab": [
+                    {"id": 2001, "name": "Deploy", "status": "completed",
+                     "conclusion": "success", "created_at": "2026-12-04T18:00:00Z"},
+                ],
+                "o/harness-sandbox": [
+                    {"id": 1002, "name": "Deploy", "status": "completed",
+                     "conclusion": "success", "created_at": "2026-12-03T21:06:46Z"},
+                    {"id": 1001, "name": "pages", "status": "completed",
+                     "conclusion": "failure", "created_at": "2026-12-02T20:58:25Z"},
+                ],
+            },
+        )
+        digest = collect_digest(
+            gh, "o/core", "o/harness-lab",
+            run_sources=[
+                {"alias": "lab", "repo": "o/harness-lab"},
+                {"alias": "sandbox", "repo": "o/harness-sandbox"},
+            ],
+        )
+        self.assertEqual([run["id"] for run in digest["runs"]], [2001, 1002, 1001])
+        self.assertEqual(
+            [run["project"] for run in digest["runs"]], ["lab", "sandbox", "sandbox"]
+        )
+        # Дедуп по id: один и тот же id в двух источниках не задваивается.
+        gh_dup = MockGitHub(
+            [],
+            runs_by_repo={
+                "o/harness-lab": [dict(FIXTURE_RUNS[0])],
+                "o/harness-sandbox": [dict(FIXTURE_RUNS[0])],
+            },
+        )
+        digest_dup = collect_digest(
+            gh_dup, "o/core", "o/harness-lab",
+            run_sources=[
+                {"alias": "lab", "repo": "o/harness-lab"},
+                {"alias": "sandbox", "repo": "o/harness-sandbox"},
+            ],
+        )
+        self.assertEqual(len(digest_dup["runs"]), 1)
+
 
 class RenderDigestTest(unittest.TestCase):
     def test_renders_header_sections_and_date(self) -> None:
@@ -172,10 +223,13 @@ class RenderDigestTest(unittest.TestCase):
         # Issue с двумя метками не дублируется и в отрисовке.
         self.assertEqual(text.count("Задача с двумя метками"), 1)
         self.assertIn(
-            "| 1001 | daily | completed | success | 2026-12-03T09:00:00Z |", text
+            "| sandbox | 1001 | daily | completed | success | 2026-12-03T09:00:00Z |",
+            text,
         )
         # conclusion=None у идущего прогона не роняет таблицу.
-        self.assertIn("| 1002 | work | in_progress | — | 2026-12-03T09:05:00Z |", text)
+        self.assertIn(
+            "| sandbox | 1002 | work | in_progress | — | 2026-12-03T09:05:00Z |", text
+        )
 
     def test_empty_digest_sections_show_dash(self) -> None:
         text = render_digest(

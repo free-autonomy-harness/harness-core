@@ -83,16 +83,24 @@ jobs:
 
           gh = GitHub(os.environ["GH_TOKEN"])
           projects = enumerate_projects("targets")
-          target_repo = projects[0]["repo"] if projects else os.environ["GITHUB_REPOSITORY"]
+          core_repo = os.environ["GITHUB_REPOSITORY"]
+          # Прогоны — со всех живых проектов: раньше брали только первый
+          # target из targets/*.yml, и с появлением lab прогоны sandbox
+          # пропадали из дайджеста.
+          run_sources = [
+              {"alias": p["alias"], "repo": p["repo"]} for p in projects if p.get("repo")
+          ] or [{"alias": "core", "repo": core_repo}]
+          fallback_repo = run_sources[0]["repo"]
           digest = collect_digest(
-              gh, os.environ["GITHUB_REPOSITORY"], target_repo,
+              gh, core_repo, fallback_repo,
               diary_issue=int(os.environ["DIARY_ISSUE"]),
+              run_sources=run_sources,
           )
           date_iso = datetime.now(timezone.utc).date().isoformat()
           markdown = render_digest(digest, date_iso=date_iso)
           Path("digest.md").write_text(markdown, encoding="utf-8")
-          gh.comment(os.environ["GITHUB_REPOSITORY"], int(os.environ["DIARY_ISSUE"]), markdown)
-          print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}")
+          gh.comment(core_repo, int(os.environ["DIARY_ISSUE"]), markdown)
+          print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}, run_sources={len(run_sources)}")
           PY
 
       - name: Promote one backlog issue to queue (кап 1/день)
