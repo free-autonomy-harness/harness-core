@@ -81,6 +81,29 @@ def latest_marked_comment(
     return None
 
 
+def state_extra(body: str) -> str:
+    """Текст ПОСЛЕ JSON-блока state (например, cost-отчёт notify).
+
+    Комментарий state — общий канал: агент пишет план, notify дописывает
+    cost-отчёт (P2.3), publish обновляет итог. Если перезаписывать тело
+    целиком, чужой «хвост» (cost) стирается — поэтому он сохраняется.
+
+    Живой баг: cost-отчёт был в комментарии сразу после notify, а следующий
+    writer (publish) его затирал, и в issue стоимость прогона не была видна.
+    """
+    marker_at = body.find(STATE_MARKER)
+    if marker_at < 0:
+        return ""
+    rest = body[marker_at + len(STATE_MARKER) :]
+    open_at = rest.find("```")
+    if open_at < 0:
+        return ""
+    close_at = rest.find("```", open_at + 3)
+    if close_at < 0:
+        return ""
+    return rest[close_at + 3 :].strip()
+
+
 def state_comment(state: dict[str, Any]) -> str:
     """Читаемое состояние итерации + маркер с JSON для агента."""
     lines = ["## Harness: состояние итерации", ""]
@@ -427,6 +450,11 @@ def upsert_state(
     existing = latest_marked_comment(comments, STATE_MARKER, bot)
     body = state_comment(state)
     if existing is not None:
+        # Сохраняем «хвост» комментария (cost-отчёт notify и т.п.): общий
+        # канал не должен терять то, что дописал другой участник конвейера.
+        extra = state_extra(str(existing.get("body") or ""))
+        if extra:
+            body = body.rstrip() + "\n\n" + extra
         try:
             api.update_comment(repo, int(existing["id"]), body)
             action = "updated"

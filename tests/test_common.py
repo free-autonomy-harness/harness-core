@@ -11,6 +11,7 @@ from scripts.common import (
     STATE_MARKER,
     extract_marked_json,
     state_comment,
+    state_extra,
     upsert_progress,
     upsert_state,
 )
@@ -70,6 +71,30 @@ class CommonTest(unittest.TestCase):
         # Summary меняет только body: labels не перезаписываются, а issues:edited
         # не является триггером dispatch, поэтому петли update_issue нет.
         self.assertEqual(set(api.update_issue.call_args.kwargs), {"body"})
+
+    def test_upsert_state_keeps_extra_tail_written_by_another_stage(self) -> None:
+        """Живой баг (P2.3): cost-отчёт notify стирался следующим writer'ом.
+
+        Комментарий state — общий канал конвейера: агент пишет план, notify
+        дописывает стоимость прогона, publish обновляет итог. Хвост после
+        JSON-блока должен переживать обновление.
+        """
+        bot = "free-autonomy-harness-bot[bot]"
+        api = mock.Mock()
+        body = marked(STATE_MARKER, {"iteration": 1}) + "\n## Стоимость прогона\n\n| route | calls |\n"
+        api.issue_comments.return_value = [
+            {"id": 7, "user": {"login": bot}, "body": body}
+        ]
+        upsert_state(api, "o/r", 10, {"iteration": 2, "finished": True}, bot_login=bot)
+        updated = api.update_comment.call_args.args[2]
+        self.assertIn("## Стоимость прогона", updated)
+        self.assertIn("| route | calls |", updated)
+        # JSON-блок остался единственным и разбирается как раньше.
+        self.assertEqual(extract_marked_json(updated, STATE_MARKER)["iteration"], 2)
+
+    def test_state_extra_returns_empty_without_marker(self) -> None:
+        self.assertEqual(state_extra("просто текст"), "")
+        self.assertEqual(state_extra(marked(STATE_MARKER, {"a": 1})), "")
 
     def test_dispatch_seed_preserves_unfinished_plan(self) -> None:
         seeded = seed_state({"iteration": 3, "finished": False, "plan": ["шаг 4"]})
