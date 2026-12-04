@@ -174,6 +174,7 @@ def render_task_body(task: dict[str, Any], *, parent_repo: str, parent_number: i
     what = first("what", "details", "description")
     done_when = first("done_when", "acceptance")
     priority = first("priority") or PRIORITY_DEFAULT
+    source_note = first("source") or "тестирующий юзер (скриншот-ревью живого проекта)"
     if not what:
         raise SubissueError("sub-issue task needs 'what' (что сделать)")
     if not done_when:
@@ -188,10 +189,17 @@ def render_task_body(task: dict[str, Any], *, parent_repo: str, parent_number: i
         "",
         "## Done when",
         "",
+        # Ровно один содержательный критерий: coverage-отчёт P2.5 сопоставляет
+        # пункты этой секции с выполненными проверками, поэтому служебные
+        # строки («Приоритет», «Источник») живут в отдельной секции.
         f"- [ ] {done_when}",
         "",
+        "## Мета",
+        "",
+        f"- Приоритет: {priority}",
+        f"- Источник: {source_note}",
+        "",
         f"Родитель: {parent_repo}#{parent_number}",
-        f"Приоритет: {priority}",
     ]
     constraints = str(task.get("constraints") or "").strip()
     if constraints:

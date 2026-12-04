@@ -137,9 +137,11 @@ GH_TOKEN=... python scripts/notify.py \
 - Artifact `harness-output` хранится 7 дней.
 - `HARNESS_PAUSED`/`HARNESS_FAILURES` можно сбросить `core / resume`.
 
-## TODO phase 3
+## Осталось (phase 3)
 
-- браузерные проверки «Done when» (сейчас харнес доверяет статическим командам);
-- scout;
-- cost dashboard;
-- multi-target onboarding.
+- браузерные проверки «Done when»: профиль `node-vite` закрывает browser-smoke
+  (console/pageerror/4xx/5xx, a11y/mobile по e2e-файлам target), но сверки
+  чек-листа issue с выполненными проверками нет — это P2.5 (coverage-отчёт
+  «пункт → чем покрыто», непокрытые помечаются явно);
+- scout (разведка по репозиторию до планирования);
+- multi-target onboarding (создание реального репо под задачу — A5).

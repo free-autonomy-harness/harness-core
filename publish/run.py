@@ -63,6 +63,7 @@ from scripts.common import (  # noqa: E402
     truthy,
     write_json,
 )
+from scripts.done_when_coverage import coverage_comment_body  # noqa: E402
 from scripts.failures import (  # noqa: E402
     BLOCK_AFTER,
     GLOBAL_PAUSE_AFTER,
@@ -835,6 +836,23 @@ def publish(args: argparse.Namespace) -> int:
             f"{c['name']}={'ok' if c['ok'] else 'fail'}"
             for c in verify_report.get("checks", [])
         )
+        # verify/run возвращает фактические command + ok; для node-vite это
+        # npm run typecheck/test:coverage/build и т.п. Добавляем coverage в уже
+        # существующий PR-комментарий: новых сетевых вызовов не требуется.
+        done_when_block = ""
+        try:
+            performed_checks = [
+                str(check.get("command") or check.get("name") or "")
+                for check in verify_report.get("checks", [])
+                if check.get("ok")
+            ]
+            done_when_block = "\n\n" + coverage_comment_body(
+                str(issue.get("body") or ""), performed_checks
+            )
+        except Exception as exc:  # noqa: BLE001
+            # Отчёт вспомогательный: ни его разбор, ни рендер не должны
+            # остановить уже успешно выполненный publish.
+            log(f"cannot build Done when coverage: {exc}")
         try:
             target_api.post(
                 f"/repos/{target_repo}/issues/{int(pr['number'])}/comments",
@@ -846,7 +864,7 @@ def publish(args: argparse.Namespace) -> int:
                         f"- Files: {', '.join(guard_report.get('files', [])) or '—'}\n"
                         f"- State: iteration {iteration}, finished={state.get('finished') if state else 'n/a'}\n"
                         f"- Subagents: {int((subagents or {}).get('calls') or 0)}\n"
-                        f"- Publish: {publish_url}"
+                        f"- Publish: {publish_url}{done_when_block}"
                     )
                 },
             )
