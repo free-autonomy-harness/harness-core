@@ -124,3 +124,4 @@ cd ../manage-settings && python3 -m unittest discover -s tests -v
 - [`manage-settings/README.md`](manage-settings/README.md) — настройки GitHub, права App, создание репо
 - [`verify/README.md`](verify/README.md)
 - [`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`](HARNESS_RECOVERY_AND_MEMORY_PLAN.md) — план после инцидента Loading AI Chat и критерии его выполнения
+- [`HARNESS2_RECURSION_PLAN.md`](HARNESS2_RECURSION_PLAN.md) — нововведения Harness² (рекурсия улучшения харнеса): после текущего плана, до аудита A6
