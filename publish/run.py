@@ -63,7 +63,12 @@ from scripts.common import (  # noqa: E402
     truthy,
     write_json,
 )
-from scripts.done_when_coverage import coverage_comment_body  # noqa: E402
+from scripts.done_when_coverage import (  # noqa: E402
+    build_coverage,
+    coverage_comment_body,
+    parse_done_when,
+    render_coverage,
+)
 from scripts.failures import (  # noqa: E402
     BLOCK_AFTER,
     GLOBAL_PAUSE_AFTER,
@@ -497,6 +502,103 @@ def verify_in_copy(target_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]
         shutil.rmtree(workdir, ignore_errors=True)
 
 
+AGENT_REPORT_MAX_CHARS = 4000
+
+
+def agent_report_block(
+    meta: dict[str, Any], state: dict[str, Any] | None, artifact_dir: Path
+) -> str:
+    """Блок «Что проверил агент» для финального комментария закрытия без PR.
+
+    Evidence берётся только из уже загруженного artifact (сетевых вызовов
+    нет): ``transcript`` последнего route-attempt в meta.json, финальный
+    ответ ``route-*-answer.md`` из artifact, ``summary`` из harness-state.json.
+    Если ничего нет — честная заметка об отсутствии отчёта. Текст обрезается
+    до AGENT_REPORT_MAX_CHARS и проходит redact_secrets.
+    """
+    parts: list[str] = []
+    sources: list[str] = []
+    attempts = [a for a in (meta.get("attempts") or []) if isinstance(a, dict)]
+    for attempt in reversed(attempts):
+        if attempt.get("kind") not in (None, "route"):
+            continue
+        text = str(attempt.get("transcript") or "").strip()
+        if text:
+            sources.append(
+                f"transcript route `{attempt.get('route') or '?'}` "
+                f"(exit {attempt.get('exit')}) из meta.json"
+            )
+            parts.append(text)
+            break
+    answer = ""
+    answer_name = ""
+    candidates: list[Path] = []
+    try:
+        candidates = sorted(Path(artifact_dir).glob("route-*-answer.md"))
+        if candidates:
+            answer = candidates[-1].read_text(encoding="utf-8").strip()
+            answer_name = candidates[-1].name
+    except OSError:
+        answer = ""
+    if answer:
+        sources.append(f"финальный ответ `{answer_name}` из artifact")
+        parts.append(answer)
+    summary = str((state or {}).get("summary") or "").strip()
+    if summary:
+        sources.append("summary из harness-state.json")
+        parts.append(summary)
+    if not parts:
+        return (
+            "## Что проверил агент\n\n"
+            "Отчёт агента отсутствует: в meta.json нет transcript route-attempt, "
+            "в artifact нет route-*-answer.md, в state нет summary. Закрытие без "
+            "PR опирается только на пройденный verify.\n"
+        )
+    text = redact_secrets("\n\n---\n\n".join(parts))
+    note = ""
+    if len(text) > AGENT_REPORT_MAX_CHARS:
+        note = f", обрезано до {AGENT_REPORT_MAX_CHARS} символов"
+        text = text[:AGENT_REPORT_MAX_CHARS] + "\n… (обрезано)"
+    return (
+        "## Что проверил агент\n\n"
+        f"Источник: {'; '.join(sources)}{note}.\n\n"
+        "<details><summary>Финальный отчёт агента</summary>\n\n"
+        f"{text}\n\n</details>\n"
+    )
+
+
+def done_when_coverage_block(issue_body: str, verify_report: dict[str, Any]) -> str:
+    """Информационный coverage-блок «Done when» для закрытия issue без PR.
+
+    Пункты берутся из тела issue, покрытие — только по фактически пройденным
+    проверкам ``verify_report["checks"]`` (модуль scripts.done_when_coverage,
+    эвристики не дублируются). Это эвристика для ручной оценки, а не
+    доказательство качества и не повод блокировать закрытие. Без пунктов
+    возвращает пустую строку (обратная совместимость старых задач). Ошибка
+    fail-soft: publish не падает, блок честно пишет, что coverage не построен.
+    """
+    try:
+        performed_checks = [
+            str(check.get("command") or check.get("name") or "")
+            for check in verify_report.get("checks", [])
+            if check.get("ok")
+        ]
+        coverage = build_coverage(parse_done_when(issue_body), performed_checks)
+        if not coverage.get("items"):
+            return ""
+        return "## Покрытие Done when\n\n" + render_coverage(coverage)
+    except Exception as exc:  # noqa: BLE001
+        # Как в PR-комментарии: отчёт не должен ронять publish, но при ошибке
+        # нельзя объявлять критерии покрытыми — это честно пишем в блоке.
+        log(f"cannot build Done when coverage for no-PR close: {exc}")
+        return (
+            "## Покрытие Done when\n\n"
+            "Не удалось построить coverage по телу issue "
+            f"(ошибка: `{truncate(str(exc), 500)}`). Критерии **не** считаются "
+            "автоматически покрытыми — требуется ручная оценка.\n"
+        )
+
+
 def publish(args: argparse.Namespace) -> int:
     issue_repo = env("ISSUE_REPO", required=True)
     target_repo = env("TARGET_REPO", required=True)
@@ -745,6 +847,16 @@ def publish(args: argparse.Namespace) -> int:
                     return 0
                 else:
                     # Код никогда не создавался: закрывать без merge безопасно.
+                    # В финальный комментарий добавляем видимое evidence для
+                    # ручной оценки: отчёт агента из уже загруженного artifact
+                    # и информационный coverage по Done when (эвристика, а не
+                    # доказательство качества — закрывать по ней не запрещаем).
+                    evidence = agent_report_block(meta, state, artifact_dir)
+                    coverage_block = done_when_coverage_block(
+                        str(issue.get("body") or ""), verify_report
+                    )
+                    if coverage_block:
+                        evidence += "\n" + coverage_block
                     for label in (
                         "harness:active", "harness:continue", "harness:task",
                         "harness:dry-run", "harness:failed", "harness:needs-approval",
@@ -756,7 +868,8 @@ def publish(args: argparse.Namespace) -> int:
                         issue_repo,
                         args.issue,
                         "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
-                        "verify пройден, PR не 요구ется — задача закрыта без PR.",
+                        "verify пройден, PR не 요구ется — задача закрыта без PR.\n\n"
+                        f"{evidence}",
                     )
                     core.close_issue(issue_repo, args.issue)
                     sync_parent_after_close(core, issue_repo, args.issue)
