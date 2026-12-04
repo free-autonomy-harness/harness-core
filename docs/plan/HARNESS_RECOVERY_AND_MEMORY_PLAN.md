@@ -854,16 +854,28 @@ held-out задачах; вывод зафиксирован в этом пла�
 > → исправлено резолвом имени репо, закрыто регрессионным тестом
 > `work/tests/test_cost_report_workflow.py`.
 
-### [ ] P2.4 Живая проверка: `external/verify` ставится на revert PR
+### [x] P2.4 Живая проверка: `external/verify` ставится на revert PR
 
-`core/publish/revert.py` уже диспатчит `verify-ref` на revert-коммит и ждёт
-checks с `require_external` — но вживую не подтверждено.
-
-- Проверить на ближайшем реальном откате (или принудительно: revert PR +
-  ручной `verify-ref`).
-
-**Критерий приёмки:** на revert PR до merge стоит `external/verify=success`
-(и `harness/verify`).
+> **Сделано 2026-12-04** (живой прогон, разрешённый планом способ
+> «принудительно: revert PR + ручной verify-ref»). Прогнан **настоящий**
+> код harness `core/publish/revert.py` против живого GitHub:
+>
+> 1. canary-фикстура — коммит `3ad13a8f` (`docs/canary-*.md`) в `main`
+>    sandbox (тестовая фикстура, не «правка руками»);
+> 2. `revert_merge()`: revert-коммит `b6edc924` → ветка `harness/revert-*`
+>    → PR **#14** («Revert harness merge 3ad13a8fe348») →
+>    repository_dispatch `verify-ref` в `harness-verify`;
+> 3. **до merge** на revert-коммите стояли статусы:
+>    - `harness/verify`: **success** («revert to last known good»);
+>    - `external/verify`: **success** («external verify passed») —
+>      внешний прогон `harness-verify` run `47321590439` (success);
+> 4. после зелёных статусов revert PR смержен (`fa49ca0f`), canary-файл
+>    удалён из `main` → состояние репозитория вернулось к исходному
+>    (net-zero).
+>
+> Значит путь отката рабочий: при падении post-deploy gate харнес сам
+> откатывает merge отдельным PR и **не мержит его, пока внешняя проверка
+> не зелёная**.
 
 ### [~] P2.5 Автоматическая проверка пунктов «Done when»
 
