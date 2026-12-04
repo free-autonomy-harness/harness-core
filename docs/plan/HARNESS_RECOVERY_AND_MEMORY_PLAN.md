@@ -40,11 +40,12 @@
   (`work@4d3d011`), `ab_report.py` различает `playbook`
   (shadow+playbook остаётся shadow-прогоном).
 - A5: реальный `manage / repo-new --mode create` создал
-  `free-autonomy-harness/harness-lab` (public, run `47336792187`: labels,
-  variables, зелёный чек). Ошибочное bootstrap-issue создалось в target —
-  перенесено в `harness-core#16` (`harness:backlog`, `target:lab`),
-  `harness-lab#1` закрыт; `core/targets/lab.yml` и `settings.yml` подготовлены,
-  исправление repo-new в работе.
+  `free-autonomy-harness/harness-lab` (public, run `47336792187`); два
+  бага bootstrap найдены и закрыты (issue в target → core#16; пустой репо
+  без ветки → `initial_commit` + ручной bootstrap-коммит `9945400c`);
+  protection/Pages применены, первый прогон агента вскрыл ещё два бага
+  (требования профилей в промпте + формат `--verify-json`), оба закрыты
+  (`core@97bfcf6`, `work@15fc62f`, `work@7b44888`).
 
 **Итог по изначальному плану — сделано:**
 
@@ -767,11 +768,26 @@ held-out задачах; вывод зафиксирован в этом пла�
 >   403 «Resource not accessible by integration», update умеет), build_type
 >   `workflow` синхронизирован `manage / settings` (run `47393500023`);
 > - задача #16 переведена `harness:backlog` → `harness:task` — **агент
->   поехал** (run `47394058130`, «agent lab issue-16», base `9945400c`).
+>   поехал** (run `47394058130`, «agent lab issue-16», base `99540` —
+>   README-коммит). Прогон **success**, но publish упал: `node-vite:unit-
+>   coverage` — vitest без coverage-провайдера. Два живых бага, оба
+>   закрыты регрессионными тестами:
+>   1. **агент не знал требований профилей** — в промпт попадали только
+>      явные проверки манифеста; `core/dispatch` теперь присылает
+>      `{"checks", "profiles"}` (`core@97bfcf6`), `fetch_issue` рисует
+>      подсказки node-vite (coverage-provider, playwright, lockfile;
+>      `work@15fc62f`);
+>   2. **run_chain требовал голый список** `--verify-json` — новый payload
+>      валидно отбрасывался `ChainError` до старта модели
+>      (`work@7b44888`, run `47405511207`).
+>   Ретрай с фикшенным кодом: run `47409196588` (in_progress).
 >
 > **Осталось:** зелёный PR по #16 → merge → доверенный `core / scaffold`
 > Pages-workflow (теперь у target есть `package.json` после первой задачи) →
-> деплой → `initial_commit` в repo-new для будущих create.
+> деплой → `initial_commit` в repo-new для будущих create (смержен:
+> `core@66c240e`, `manage-settings@922c70d`; критерии first_issue
+> приведены к достижимым без deploy-workflow — `core@750611b`,
+> `manage-settings@cc61e2d`).
 
 - `core / repo-new` (доверенный): создать репо (App, Administration: write —
   владелец согласился) → manage-settings (protection, Pages, лейблы) →
