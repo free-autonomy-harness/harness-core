@@ -84,6 +84,24 @@ def log(message: str) -> None:
     print(f"[dispatch] {message}", flush=True)
 
 
+def verify_payload(manifest: dict[str, Any]) -> str:
+    """JSON для work/agent: явные проверки манифеста + заявленные профили.
+
+    Профили нужны агенту ЗАРАНЕЕ: core-профиль node-vite гоняет unit-тесты с
+    --coverage (нужен vitest coverage provider), а внешний verifier требует
+    @playwright/test и trusted browser smoke. Живой баг lab issue-16
+    (run 47394058130): агент сделал корректное приложение по манифестным
+    проверкам, но publish упал на node-vite:unit-coverage — в промпте этих
+    требований не было.
+    """
+    return json.dumps(
+        {
+            "checks": manifest.get("verify", []),
+            "profiles": manifest.get("profiles", []),
+        }
+    )
+
+
 def comment_label(event: dict[str, Any]) -> str | None:
     """Разобрать доверенную issue-command; bot/PR/обычные комментарии игнорировать."""
     issue = event.get("issue") or {}
@@ -533,7 +551,7 @@ def main() -> int:
                     "target_branch": base_branch,
                     # work/agent отклоняет патч, если проверки target не прошли,
                     # и пробует следующий маршрут до вызова publish.
-                    "verify_json": json.dumps(manifest.get("verify", [])),
+                    "verify_json": verify_payload(manifest),
                 },
             )
         except (GitHubError, HarnessError) as exc:
