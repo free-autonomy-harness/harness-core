@@ -44,6 +44,9 @@ ACTIVE_LABELS = ("harness:task", "harness:continue")
 FAILED_LABEL = "harness:failed"
 BACKLOG_TITLES_LIMIT = 10
 RUNS_LIMIT = 10
+# Маркер сводок тестирующего юзера в дневнике (A3).
+TEST_USER_MARKER = "<!-- test-user:verdict -->"
+TEST_USER_LIMIT = 10
 
 
 class GitHubError(RuntimeError):
@@ -132,6 +135,15 @@ class GitHub:
             "POST", f"/repos/{repo}/issues/{number}/comments", data={"body": body}
         )
 
+    def issue_comments(self, repo: str, number: int, per_page: int = 100) -> list[dict[str, Any]]:
+        """Комментарии issue: GET /repos/{repo}/issues/{number}/comments."""
+        raw = self._request(
+            "GET",
+            f"/repos/{repo}/issues/{number}/comments",
+            params={"per_page": str(int(per_page))},
+        ) or []
+        return [item for item in raw if isinstance(item, dict)]
+
     # ----------------------------------------------------------------- actions
     def list_workflow_runs(self, repo: str, per_page: int = 30) -> dict[str, Any]:
         """Последние прогоны Actions: GET /repos/{repo}/actions/runs."""
@@ -142,12 +154,95 @@ class GitHub:
         ) or {}
 
 
+# Ключи полей в сводке тест-юзера (русские подписи -> технические ключи).
+TEST_USER_FIELDS = {
+    "Проект": "project",
+    "Вердикт": "verdict",
+    "Дата": "date",
+    "Расхождений": "mismatches",
+    "Новых задач": "tasks",
+    "Живой URL": "live_url",
+    "Ишью": "issue_url",
+}
+
+
+def parse_test_user_fields(body: str) -> dict[str, str]:
+    """Разобрать сводку тест-юзера в словарь полей.
+
+    Формат (пишет `work/scripts/test_user.py`):
+
+        <!-- test-user:verdict -->
+        - Проект: sandbox
+        - Вердикт: done ✅
+        - Расхождений: 0
+
+    Неизвестные подписи игнорируются, числа-«слова» остаются строками —
+    парсер не должен падать из-за формата.
+    """
+    fields: dict[str, str] = {}
+    for line in body.splitlines():
+        text = line.strip()
+        if not text.startswith("-"):
+            continue
+        text = text.lstrip("-").strip()
+        if ":" not in text:
+            continue
+        label, value = text.split(":", 1)
+        key = TEST_USER_FIELDS.get(label.strip())
+        if key:
+            fields[key] = value.strip()
+    return fields
+
+
+def collect_test_user_verdicts(
+    gh: GitHub,
+    issue_repo: str,
+    diary_issue: int | None,
+    *,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    """Последние вердикты тестирующего юзера из дневника.
+
+    Тест-юзер пишет в дневник короткую сводку с маркером
+    `<!-- test-user:verdict -->` — отсюда дневной дайджест знает, что
+    произошло с живыми проектами (A3: интеграция test-user в diary).
+    """
+    if not diary_issue:
+        return []
+    try:
+        comments = gh.issue_comments(issue_repo, int(diary_issue))
+    except GitHubError:
+        return []
+    out: list[dict[str, Any]] = []
+    for comment in reversed(comments):
+        body = str(comment.get("body") or "")
+        if TEST_USER_MARKER not in body:
+            continue
+        fields = parse_test_user_fields(body)
+        out.append({
+            "at": str(comment.get("created_at") or ""),
+            "url": str(comment.get("html_url") or ""),
+            "summary": ", ".join(
+                f"{key}={value}" for key, value in fields.items() if value
+            ),
+            **fields,
+        })
+        if len(out) >= limit:
+            break
+    return out
+
+
 def _title(issue: dict[str, Any]) -> str:
     """Безопасно достать заголовок issue (API может вернуть null)."""
     return str(issue.get("title") or "")
 
 
-def collect_digest(gh: GitHub, issue_repo: str, target_repo: str) -> dict[str, Any]:
+def collect_digest(
+    gh: GitHub,
+    issue_repo: str,
+    target_repo: str,
+    diary_issue: int | None = None,
+) -> dict[str, Any]:
     """Собрать факты для дневного дайджеста (без интерпретации).
 
     Возвращает словарь вида::
@@ -160,11 +255,14 @@ def collect_digest(gh: GitHub, issue_repo: str, target_repo: str) -> dict[str, A
             "failed": ["упавшая C"],
             "runs": [{"id": ..., "name": ..., "status": ...,
                       "conclusion": ..., "created_at": ...}, ...],  # до 10
+            "test_user": [{"project": ..., "verdict": ..., ...}, ...],
         }
 
     Активные запрашиваются двумя вызовами (по одной метке) и схлопываются
     по номеру issue: иначе issue с метками task+continue дублировалось бы
     в списке. Прогоны берутся как есть — первыми RUNS_LIMIT из ответа API.
+    `diary_issue` — issue-дневник, откуда берутся сводки тестирующего юзера
+    (A3). Отсутствие дневника не ломает дайджест.
     """
     backlog_issues = gh.list_issues(issue_repo, labels=[BACKLOG_LABEL], state="open")
     active_issues: dict[int, str] = {}
@@ -186,6 +284,7 @@ def collect_digest(gh: GitHub, issue_repo: str, target_repo: str) -> dict[str, A
         }
         for run in runs_raw[:RUNS_LIMIT]
     ]
+    test_user = collect_test_user_verdicts(gh, issue_repo, diary_issue)
     return {
         "issue_repo": issue_repo,
         "target_repo": target_repo,
@@ -198,6 +297,7 @@ def collect_digest(gh: GitHub, issue_repo: str, target_repo: str) -> dict[str, A
         "active": list(active_issues.values()),
         "failed": [_title(issue) for issue in failed_issues],
         "runs": runs,
+        "test_user": test_user,
     }
 
 
@@ -250,6 +350,22 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     else:
         lines.append("—")
 
+    verdicts = digest.get("test_user") or []
+    lines += ["", "## Тестирующий юзер"]
+    if verdicts:
+        lines += [
+            "| проект | вердикт | расхождений | задач | дата |",
+            "|---|---|---|---|---|",
+        ]
+        for item in verdicts:
+            lines.append(
+                f"| {_cell(item.get('project'))} | {_cell(item.get('verdict'))} "
+                f"| {_cell(item.get('mismatches'))} | {_cell(item.get('tasks'))} "
+                f"| {_cell(item.get('date'))} |"
+            )
+    else:
+        lines.append("—")
+
     return "\n".join(lines) + "\n"
 
 
@@ -297,6 +413,8 @@ def main(argv: list[str] | None = None) -> int:
                         help="target-репозиторий, по которому берутся workflow runs (owner/name)")
     parser.add_argument("--comment-issue", type=int, default=None,
                         help="номер issue, в который опубликовать дайджест комментарием")
+    parser.add_argument("--diary-issue", type=int, default=None,
+                        help="issue-дневник: откуда берутся сводки тестирующего юзера")
     parser.add_argument("--out", type=Path, default=None,
                         help="файл для записи markdown дайджеста")
     parser.add_argument("--list-projects", action="store_true",
@@ -311,7 +429,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     gh = GitHub()
-    digest = collect_digest(gh, args.issue_repo, args.target_repo)
+    digest = collect_digest(
+        gh, args.issue_repo, args.target_repo, diary_issue=args.diary_issue
+    )
     date_iso = datetime.now(timezone.utc).date().isoformat()
     markdown = render_digest(digest, date_iso=date_iso)
 

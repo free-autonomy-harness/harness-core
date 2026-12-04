@@ -33,10 +33,16 @@ class MockGitHub:
     list_workflow_runs отдаёт fixture-прогоны, comment только запоминает.
     """
 
-    def __init__(self, issues: list[dict], runs: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        issues: list[dict],
+        runs: list[dict] | None = None,
+        comments: list[dict] | None = None,
+    ) -> None:
         self.issues = issues
         self.runs = runs or []
-        self.comments: list[tuple[str, int, str]] = []
+        self.comments = comments or []
+        self.posted: list[tuple[str, int, str]] = []
 
     def list_issues(self, repo, labels=None, state="open"):
         wanted = set(labels or ())
@@ -50,9 +56,29 @@ class MockGitHub:
     def list_workflow_runs(self, repo, per_page=30):
         return {"total_count": len(self.runs), "workflow_runs": self.runs[:per_page]}
 
+    def issue_comments(self, repo, number, per_page=100):
+        return list(self.comments)
+
     def comment(self, repo, number, body):
-        self.comments.append((repo, number, body))
+        self.posted.append((repo, number, body))
         return {"id": 1, "html_url": f"https://github.com/{repo}/issues/{number}"}
+
+
+DIARY_COMMENT = {
+    "created_at": "2026-12-04T07:00:00Z",
+    "html_url": "https://github.com/o/core/issues/15#issuecomment-1",
+    "body": (
+        "<!-- test-user:verdict -->\n"
+        "\n"
+        "- Проект: sandbox\n"
+        "- Вердикт: done ✅\n"
+        "- Дата: 2026-12-04\n"
+        "- Расхождений: 0\n"
+        "- Новых задач: 0\n"
+        "- Живой URL: https://example.test/\n"
+        "- Ишью: https://github.com/o/core/issues/13\n"
+    ),
+}
 
 
 FIXTURE_ISSUES = [
@@ -157,7 +183,8 @@ class RenderDigestTest(unittest.TestCase):
             date_iso="2026-12-03",
         )
         self.assertTrue(text.startswith("# Дневной дайджест 2026-12-03"))
-        self.assertEqual(text.count("—"), 4)
+        # 5 секций: очередь, активные, провалы, прогоны, тестирующий юзер
+        self.assertEqual(text.count("—"), 5)
 
     def test_backlog_count_rendered(self) -> None:
         digest = collect_digest(
@@ -168,6 +195,54 @@ class RenderDigestTest(unittest.TestCase):
         text = render_digest(digest, date_iso="2026-12-03")
         self.assertIn("Всего в очереди: 1", text)
         self.assertIn("- Одна в очереди", text)
+
+
+class TestUserVerdictsTest(unittest.TestCase):
+    """A3: интеграция test-user в дневник — сводки видны в дайджесте."""
+
+    def test_parses_fields_from_marker_comment(self) -> None:
+        fields = daily.parse_test_user_fields(DIARY_COMMENT["body"])
+        self.assertEqual(fields["project"], "sandbox")
+        self.assertEqual(fields["verdict"], "done ✅")
+        self.assertEqual(fields["date"], "2026-12-04")
+        self.assertEqual(fields["mismatches"], "0")
+        self.assertEqual(fields["tasks"], "0")
+
+    def test_unknown_labels_are_ignored(self) -> None:
+        fields = daily.parse_test_user_fields(
+            "<!-- test-user:verdict -->\n- Чужое поле: x\n- Проект: demo\n"
+        )
+        self.assertEqual(fields, {"project": "demo"})
+
+    def test_collect_reads_verdicts_from_diary(self) -> None:
+        gh = MockGitHub([], comments=[DIARY_COMMENT])
+        verdicts = daily.collect_test_user_verdicts(gh, "o/core", 15)
+        self.assertEqual(len(verdicts), 1)
+        self.assertEqual(verdicts[0]["project"], "sandbox")
+        self.assertEqual(verdicts[0]["verdict"], "done ✅")
+
+    def test_collect_without_diary_issue_returns_empty(self) -> None:
+        gh = MockGitHub([], comments=[DIARY_COMMENT])
+        self.assertEqual(daily.collect_test_user_verdicts(gh, "o/core", None), [])
+        self.assertEqual(daily.collect_test_user_verdicts(gh, "o/core", 0), [])
+
+    def test_collect_ignores_comments_without_marker(self) -> None:
+        gh = MockGitHub([], comments=[{"body": "обычный комментарий", "created_at": "x"}])
+        self.assertEqual(daily.collect_test_user_verdicts(gh, "o/core", 15), [])
+
+    def test_digest_contains_test_user_section(self) -> None:
+        gh = MockGitHub(list(FIXTURE_ISSUES), list(FIXTURE_RUNS), comments=[DIARY_COMMENT])
+        digest = collect_digest(gh, "o/core", "o/sandbox", diary_issue=15)
+        text = render_digest(digest, date_iso="2026-12-04")
+        self.assertIn("## Тестирующий юзер", text)
+        self.assertIn("| sandbox | done ✅ | 0 | 0 | 2026-12-04 |", text)
+
+    def test_digest_without_verdicts_shows_dash(self) -> None:
+        gh = MockGitHub(list(FIXTURE_ISSUES), list(FIXTURE_RUNS))
+        digest = collect_digest(gh, "o/core", "o/sandbox", diary_issue=15)
+        text = render_digest(digest, date_iso="2026-12-04")
+        self.assertIn("## Тестирующий юзер", text)
+        self.assertIn("\n—\n", text)
 
 
 class CliTest(unittest.TestCase):
@@ -189,8 +264,8 @@ class CliTest(unittest.TestCase):
             self.assertTrue(text.startswith("# Дневной дайджест "))
             self.assertIn("## Очередь", text)
             self.assertEqual(buf.getvalue(), text)  # напечатано ровно то же
-            self.assertEqual(len(gh.comments), 1)
-            repo, number, body = gh.comments[0]
+            self.assertEqual(len(gh.posted), 1)
+            repo, number, body = gh.posted[0]
             self.assertEqual((repo, number), ("o/core", 42))
             self.assertEqual(body, text)
 
@@ -202,7 +277,7 @@ class CliTest(unittest.TestCase):
             code = daily.main(["--issue-repo", "o/core", "--target-repo", "o/sandbox"])
         self.assertEqual(code, 0)
         self.assertIn("# Дневной дайджест ", buf.getvalue())
-        self.assertEqual(gh.comments, [])
+        self.assertEqual(gh.posted, [])
 
 
 if __name__ == "__main__":

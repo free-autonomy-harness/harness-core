@@ -84,7 +84,10 @@ jobs:
           gh = GitHub(os.environ["GH_TOKEN"])
           projects = enumerate_projects("targets")
           target_repo = projects[0]["repo"] if projects else os.environ["GITHUB_REPOSITORY"]
-          digest = collect_digest(gh, os.environ["GITHUB_REPOSITORY"], target_repo)
+          digest = collect_digest(
+              gh, os.environ["GITHUB_REPOSITORY"], target_repo,
+              diary_issue=int(os.environ["DIARY_ISSUE"]),
+          )
           date_iso = datetime.now(timezone.utc).date().isoformat()
           markdown = render_digest(digest, date_iso=date_iso)
           Path("digest.md").write_text(markdown, encoding="utf-8")
@@ -119,6 +122,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.work-token.outputs.token }}
           ISSUE_REPO: ${{ github.repository }}
+          DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
         run: |
           python - <<'PY'
           import os, sys
@@ -150,6 +154,9 @@ jobs:
                       # manage / spec-merge делает сам (Admin App), ждать
                       # человека нельзя — цикл должен идти без остановки
                       "merge_spec": "true",
+                      # сводка вердикта — в дневник (A3: интеграция test-user
+                      # в diary): дневной дайджест собирает её по маркеру
+                      "diary_issue": os.environ["DIARY_ISSUE"],
                       "dry_run": "false",
                   },
               )
