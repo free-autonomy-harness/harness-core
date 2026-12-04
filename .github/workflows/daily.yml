@@ -146,6 +146,10 @@ jobs:
                       # alias проекта: задачи тест-юзера получают target:<alias>,
                       # иначе dispatch не знает, в каком репо работать
                       "target_alias": project["alias"],
+                      # SPEC.md — data-файл: его merge доверенный workflow
+                      # manage / spec-merge делает сам (Admin App), ждать
+                      # человека нельзя — цикл должен идти без остановки
+                      "merge_spec": "true",
                       "dry_run": "false",
                   },
               )
