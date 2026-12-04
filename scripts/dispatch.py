@@ -34,6 +34,38 @@ from scripts.common import (  # noqa: E402
 
 
 ALLOWED_TASK_AUTHORS = frozenset({"OWNER", "MEMBER", "COLLABORATOR", "CONTRIBUTOR"})
+# Доверенные боты харнеса. Тестирующий юзер и Manage App создают задачи
+# своими же токенами: у таких issue author_association=NONE (бот не участник
+# org), хотя автор доверенный. Без этого автономный цикл упирается в свой же
+# guard: тест-юзер кладёт находку в backlog -> daily продвигает её в task ->
+# dispatch отклоняет как «недоверенного автора» и вешает harness:failed.
+# Список расширяется env HARNESS_TRUSTED_BOTS (через запятую).
+TRUSTED_BOT_AUTHORS = frozenset(
+    {
+        "free-autonomy-harness-bot[bot]",
+        "free-autonomy-harness-settings[bot]",
+    }
+)
+
+
+def trusted_bot(login: str) -> bool:
+    """Логин доверенного бота харнеса."""
+    name = str(login or "").strip().lower()
+    if not name:
+        return False
+    extra = {
+        item.strip().lower()
+        for item in (os.environ.get("HARNESS_TRUSTED_BOTS") or "").split(",")
+        if item.strip()
+    }
+    return name in TRUSTED_BOT_AUTHORS or name in extra
+
+
+def author_allowed(association: str, login: str = "") -> bool:
+    """Может ли автор запускать агента: участник org/владелец или доверенный бот."""
+    if str(association or "").upper() in ALLOWED_TASK_AUTHORS:
+        return True
+    return trusted_bot(login)
 # Пять маршрутов дают 415 мин только на preflight+model calls. Notify должен
 # завершить active и при принудительной остановке work/job (hard limit 360 мин);
 # watchdog 450 мин — резерв на потерянный notify с запасом на setup/verify.
@@ -242,7 +274,7 @@ def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
         number = int(issue["number"])
         # Повтор publish с force_merge — тоже запись в main: тот же gate.
         association = str(issue.get("author_association") or "").upper()
-        if association not in ALLOWED_TASK_AUTHORS:
+        if not author_allowed(association, (issue.get("user") or {}).get("login", "")):
             api.remove_label(core_repo, number, "harness:publish")
             api.comment(core_repo, number, "Publish отклонён: автор не доверен.")
             continue
@@ -368,13 +400,14 @@ def main() -> int:
         # Только доверенные авторы могут запускать агента. crowd-issues
         # с лейблом harness:task от посторонних не допускаем.
         association = str(issue.get("author_association") or "").upper()
-        if association not in ALLOWED_TASK_AUTHORS:
+        if not author_allowed(association, (issue.get("user") or {}).get("login", "")):
             fail_issue(api, core_repo, number, f"author_association={association}")
             api.comment(
                 core_repo,
                 number,
                 f"Задача отклонена: author_association=`{association}`. "
-                "Запускать агента могут только владелец, участники организации и коллабораторы.",
+                "Запускать агента могут только владелец, участники организации, "
+                "коллабораторы и доверенные боты харнеса.",
             )
             log(f"issue #{number}: author {association} is not allowed, skipped")
             continue
