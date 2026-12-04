@@ -19,6 +19,9 @@
 `core / dispatch` и `manage / settings` берут в работу только issue в
 `harness-core` с лейблом `harness:task`, созданные `OWNER`, `MEMBER`,
 `COLLABORATOR` или `CONTRIBUTOR` (то есть у кого уже были принятые коммиты).
+Отдельно допускаются только явно перечисленные боты harness
+(`TRUSTED_BOT_AUTHORS` + `HARNESS_TRUSTED_BOTS`): тест-юзер и Manage App
+создают задачи со своими installation-токенами и имеют `author_association=NONE`.
 Чужие issue с этим лейблом отклоняются: queue-label снимается,
 ставится `harness:failed` и пишется комментарий. Шаблон issue не вешает
 `harness:task` автоматически — его ставит поддерживающий после проверки.
@@ -80,7 +83,9 @@
 - Внешний `external / verify` применяет патч к `base_sha` из артефакта (не к head,
   где патч уже закоммичен), гонит `verify/checks.yml` и ставит статус на head PR.
 - Post-merge verify идёт на main; ошибка -> revert PR.
-- Две ошибки подряд -> `harness:blocked` + pause.
+- Per-issue failures: 2 ошибки в одной issue -> `harness:blocked` только у неё;
+  глобальная pause — на 3-й ошибке той же issue. Ошибка одной задачи не
+  блокирует соседнюю.
 - Kernel PR требуют ручного merge; CODEOWNERS дублирует это на уровне GitHub.
 
 ## Итерации
@@ -89,7 +94,9 @@
   плана для следующего прогона. Publish публикует его и при `finished=true`.
 - `finished: true` при незавершённом `next` — противоречие, которое больше не
   должно попадать в патч незамеченным: промпт явно запрещает так писать.
-- Максимум 7 итераций, затем `harness:blocked`.
+- Жёсткого лимита «7 итераций» больше нет: продолжение — `harness:continue`,
+  декомпозиция — саб-ишью. Запасной технический предохранитель
+  `HARNESS_MAX_CONTINUES_PER_ISSUE` не является продуктовым лимитом задачи.
 
 ## TODO
 

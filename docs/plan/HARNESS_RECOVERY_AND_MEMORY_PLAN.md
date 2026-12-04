@@ -11,106 +11,67 @@
 
 ## 0. Как пользоваться планом
 
-### 0.0 Точка входа (снимок 2026-12-04T11:10Z — автономный цикл замкнут)
+### 0.0 Точка входа (снимок 2026-12-04, вечер — автономный цикл работает, идёт вторая песочница и A/B)
 
-**Сегодня главное: дневной цикл отработал САМ, без человека, и по дороге
-вскрыл три бага — все починены.**
+**Автономный дневной цикл подтверждён вживую и остаётся замкнутым.** Сегодня
+день состоял из живых прогонов, а не из деклараций:
 
-- `core / daily` по расписанию (run `47285064540`, 06:55 UTC — GitHub
-  опоздал ~55 мин, для его планировщика это норма) → дайджест в дневник #15,
-  продвижение backlog → task (кап 1/день), dispatch test-user по живому
-  проекту, wake dispatch.
-- Тест-юзер (run `47288491254`, success) → вердикт по SPEC.md target-репо.
-- Три бага, найденные живым прогоном и закрытые:
-  1. гвард автора отклонял задачи наших же ботов (`author_association=NONE`)
-     → `core@6c308db` (доверенные боты харнеса);
-  2. SPEC PR падал с 422 (обновление файла без `sha`) и плодил дубли →
-     `work@cdbe111` (стабильная ветка, `sha`, «уже совпадает → пропуск»);
-  3. задачи тест-юзера не называли проект («[test-user]» → «Неизвестный
-     target») → `work@7957910`, `core@e5257e8` (`--target-alias`,
-     лейбл `target:<alias>`).
-- После починки #14 переочередили — **агент поехал** (run `47289402248`,
-  «agent sandbox issue-14»).
-- Права Admin App зафиксированы в **одном файле**
-  (`manage-settings/bootstrap/app-manifest.yml`) + самотест
-  `manage / app-permissions` (отчёт в дневник, дедуп по хэшу) — владельца
-  больше не нужно дёргать за каждым новым permission.
-- A5: живой смоук создания репо — **зелёный** (`47283769069`: создано →
-  лейблы → переменная → issue → удалено).
+- `core / daily` по cron (run `47285064540`) → дайджест #15, продвижение
+  backlog → task, dispatch тест-юзера, wake dispatch; тест-юзер дал
+  `done ✅` по SPEC sandbox, SPEC PR смержен автоматически.
+- Три найденных циклом бага закрыты и протестированы: доверенные боты
+  (`core@6c308db`), SPEC PR 422/дубли (`work@cdbe111`), alias проекта в
+  задачах (`work@7957910`, `core@e5257e8`).
+- Авто-merge SPEC PR (`manage-settings@8820f59`, `work@98cb0cf`), FSM
+  саб-ишью (`core@db5a675`), cost-отчёт + сохранение cost-хвоста
+  (`core@30a0774`, `work@899feb4`), тест-юзер в дневнике
+  (`core@b0552db`, `work@0d8c698`), живая канарейка revert
+  (`core@e170ca0`, PR sandbox #14, run `47321590439`).
+- P2.5: coverage-отчёт Done when готов кодом и тестами
+  (`core/scripts/done_when_coverage.py`, 24 теста); живая публикация
+  с таблицей ещё не видена.
+- Разбор артефакта `core#14` (run `47289402248`) подтвердил: агент реально
+  проверял build/production HTML/MIME/base path; нерелевантный state был
+  записан ручным `core/state` (ops-проверка P2.3) и восстановлен из артефакта
+  с сохранением cost-хвоста. Дубликаты полных вердиктов тест-юзера на #13
+  устранены (`work@ebdb444`).
+- A/B-обвязка P1.3 дополнена: `work / agent` принимает
+  `memory_mode=baseline|shadow|playbook|retrieved`
+  (`work@4d3d011`), `ab_report.py` различает `playbook`
+  (shadow+playbook остаётся shadow-прогоном).
+- A5: реальный `manage / repo-new --mode create` создал
+  `free-autonomy-harness/harness-lab` (public, run `47336792187`: labels,
+  variables, зелёный чек). Ошибочное bootstrap-issue создалось в target —
+  перенесено в `harness-core#16` (`harness:backlog`, `target:lab`),
+  `harness-lab#1` закрыт; `core/targets/lab.yml` и `settings.yml` подготовлены,
+  исправление repo-new в работе.
 
-**Позже в тот же день (2026-12-04), всё — живыми прогонами:**
+**Итог по изначальному плану — сделано:**
 
-- **Авто-merge SPEC PR** (`manage-settings@8820f59`, `work@98cb0cf`):
-  ручной шаг в цикле «done» убран. Run `47300154784` → PR #13 (только
-  `SPEC.md`) → `manage / spec-merge` (run `47300308099`) → `merged: true`.
-- **FSM саб-ишью** (`core@db5a675`): родитель живёт, пока есть открытые
-  саб-ишью (`ensure_parent_alive()`).
-- **Cost/usage** (`core@30a0774`, `work@899feb4`): отчёт по прогону в issue
-  + ops-инструмент `work / cost-report`. Живая цепочка: run `47313395830`
-  приклеил отчёт (21 call / 488430 in / 8706 out / cost «неизвестно»), а
-  следующий writer `core / state` его **не стёр**.
-- **Тест-юзер в дневнике** (`core@b0552db`, `work@0d8c698`): сводка
-  вердикта → issue-дневник #15 → секция «Тестирующий юзер» в дайджесте
-  (run `47309918519`); дедуп по «проект + дата» проверен вживую.
-- **Путь отката** (`core@e170ca0`): `revert_merge()` против живого GitHub —
-  PR sandbox #14, до merge `harness/verify=success` +
-  `external/verify=success` (run `47321590439`), revert смержен, net-zero.
-- **P2.5** (code, kimi + доработка): coverage-отчёт «Done when» — таблица
-  покрытия и явный список «непокрыто» в комментарии публикации; первая
-  живая публикация с таблицей ещё впереди.
+- P0.1–P0.8 целиком: scaffold Pages, Pages `build_type=workflow`, красный и
+  зелёный `external/verify`, живой post-deploy gate, снятие dry-run,
+  документация/реестр, надёжность model chain (partial, idle-watchdog,
+  бюджет, транскрипт, читаемые ошибки).
+- P1.1 и P1.2: доверенный публикатор lessons + enforcement retrieval
+  (TTL/outcomes/status/supersedes).
+- P2.1–P2.4: per-issue failures, per-issue concurrency, cost-отчёт и
+  ops-пересчёт, живая проверка `external/verify` на revert PR.
+- A1, основная часть A2 (тест-юзер + SPEC-надзор), A3 (дневной цикл и
+  дайджест/задачи/cost), основа A4 (саб-ишью + FSM), A5-смок и живое создание
+  репо.
 
-**Осталось по плану:** 7 дней наблюдения (A6) — это же закрывает 3-дневный
-критерий A3; A5 `mode=create` под реальную задачу (нужны имя/alias от
-владельца); P1.3 живой A/B (3+ held-out) → решение по
-`HARNESS_MEMORY_ENABLED=true`; P2.5 — живая публикация с таблицей;
-авто-merge саб-ишью в потоке publish; P3.1/P3.2 (отложены по плану).
+**Итог по изначальному плану — осталось (в порядке работ):**
 
-**Сделано и подтверждено кодом + вживью (P0, закрыт целиком):**
-
-- P0.1 scaffold доставки Pages-workflow в target (PR #9 sandbox смержен).
-- P0.2 `pages build_type=workflow` выставлен вручную; в `manage-settings` есть
-  блок `apply_pages` + `tests/test_pages.py`; **остаточный блокер** — у App
-  `free-autonomy-harness-settings` нет repository permission `Pages`
-  (пользователь говорил, что выдал — **проверить фактом**, см. P0.2).
-- P0.3 гейт `external/verify` **падает** на сломанном `fa5168a`
-  (run `46946410164`, «source-only /src/main.tsx found in production HTML»).
-- P0.8 надёжность model chain: `partial` (работа не теряется), watchdog простоя,
-  мягкая остановка цепочки по бюджету, читаемый `signal_hint`, транскрипт
-  маршрута + откат на `-z`, чистый stdout (stage2/apt уходят в stderr).
-  Коммиты: `work` → `39a7f32`, `92f01fc`, `54915c3`, `e8d6d76`, `3a447a3`,
-  `2335eaf`; `core` → `7512f46`. Тесты: work 83, core 101 — зелёные.
-
-**Живая проверка нового режима Hermes (smoke через образ, nemotron):**
-
-- pinned-образ `nousresearch/hermes-agent@sha256:ef0650…` **не умеет**
-  `hermes chat --oneshot --format stream-json`: вызов падает на разборе
-  аргументов (`exit 2`) **до старта агента** → JSONL-событий нет.
-- Поэтому рабочий путь — legacy `-z`, и он теперь корректно разбирается:
-  stdout = финальный ответ, шум stage2/apt убран в stderr.
-- Smoke nemotron (run `46989414073`) = **success**, `exit 0`, api_calls 1,
-  `final answer: OK` — то есть и откат, и захват ответа работают.
-- Поддержка stream-json проверяется **один раз на образ** (маркер
-  `.hermes-transcript-<digest>.json`), а не на каждый маршрут.
-
-**Открытый прогон (не трогать):** `work/agent` run `46975013939` (issue #13) —
-идёт на **старом** коде `work@91f04ac` (до всех фиксов). Старт 21:30Z,
-лимит job'а 360 мин → жёсткий kill ≈ 03:30Z, после которого артефакта не
-будет (`Upload harness output` при `if: always()` не выполняется).
-Оставить как есть: он может дать PR. Утром: если run упал или был killed —
-перезапустить issue #13 на новом коде (`2335eaf`), тогда partial-путь
-отработает по-настоящему.
-
-**Что делать утром (по порядку):**
-
-1. Проверить `46975013939`: `status/conclusion`, есть ли PR в `harness-sandbox`,
-   скачать артефакт и разобрать `meta.json` + `route-*.log`.
-2. Если PR есть → P0.4 (внешний `external/verify` на head PR), затем P0.5
-   (живой post-deploy gate), P0.6 (снять `HARNESS_DRY_RUN`), P0.7 (доки).
-3. Если PR нет → перезапуск #13 на новом коде; убедиться, что `partial`
-   дошёл до PR (`[partial]`, без merge) и в issue пришёл `harness:continue`.
-4. Проверить фактом право `Pages` у manage-App → dispatch `manage / settings`.
-5. Дальше P1 (publisher memory lessons, TTL/outcomes/status/supersedes, A/B,
-   shadow → enabled) и P2 (per-issue failures, concurrency, cost/usage).
+1. A5: довести `harness-lab` до первого зелёного PR и Pages scaffold
+   (исправление repo-new, манифесты, задача #16).
+2. A6: 7 дней наблюдения автономии (старт 2026-12-04) — тем же наблюдением
+   закрывается 3-дневный критерий A3.
+3. P1.3: живой A/B на ≥3 held-out задачах (baseline / playbook / retrieved)
+   → решение по `HARNESS_MEMORY_ENABLED` (P1.4).
+4. P2.5: первая живая публикация с coverage-таблицей; видимое evidence в
+   no-PR финале (работа в процессе).
+5. A4-хвост: авто-merge саб-ишью в общем потоке publish.
+6. P3.1/P3.2 — отложены по плану до доказанной пользы BM25.
 
 ### 0.1 Правила работы с планом
 
@@ -479,14 +440,18 @@ quarantine отрабатывает на заведомо мусорном ур�
 
 ### [~] P1.3 A/B-обвязка: baseline vs static playbook vs retrieved
 
-> **Инструмент готов 2026-12-03.** `core/scripts/ab_report.py`: каталог
-> выгрузок артефактов → таблица и агрегаты по режимам (merge/revert rate,
-> avg attempts/wall-time, cost, уроков в промпте/отбраковано), markdown+JSON,
-> 4 теста. Вердикт осознанно не автоматический — оператор решает по
-> совокупности метрик и фиксирует здесь. **Не выполнено:** живой прогон
-> на ≥3 held-out задачах (нужно 3×N агентских прогонов — время и cost);
-> режим `static playbook` в эксперименте. Данные для сравнения копятся:
-> shadow включён на каждом прогоне.
+> **Инструмент готов 2026-12-03, дополнен 2026-12-04.** `core/scripts/ab_report.py`:
+> каталог выгрузок артефактов → таблица и агрегаты по режимам (merge/revert
+> rate, avg attempts/wall-time, cost, уроков в промпте/отбраковано),
+> markdown+JSON; режим `playbook` распознаётся отдельно, `playbook+shadow`
+> не считается экспериментом (prompt не менялся), `playbook_sha256`
+> показывает, что правила не менялись между прогонами. Вторая половина —
+> `work / agent` input `memory_mode=baseline|shadow|playbook|retrieved`
+> (`work@4d3d011`): обычная очередь остаётся shadow, playbook явно выключает
+> shadow, иначе эксперимент был бы фиктивным. Вердикт осознанно не
+> автоматический — оператор решает по совокупности метрик. **Не выполнено:**
+> живой прогон на ≥3 held-out задачах (3 режима × задачи — время и cost);
+> данные shadow копятся с каждого прогона.
 
 - Сбор: на каждый прогон складывать `memory.json` + `meta.json` (iteration,
   длительность, api_calls, стоимость) + факт публикации (`verified PR` /
@@ -764,6 +729,23 @@ held-out задачах; вывод зафиксирован в этом пла�
 > **Осталось:** реальный `mode=create` под задачу (нужны имя/alias от
 > владельца) → манифест target через PR в core (human approve) → scaffold
 > deploy-workflow → первое ишью `harness:task` → зелёный PR.
+>
+> **Живой `mode=create` 2026-12-04 — репо создано** (`harness-lab`,
+> alias `lab`, public, run `47336792187`: settings/labels/variables зелёные).
+> **Найдены два живых бага A5:**
+> 1. bootstrap-issue создалось в target-репо (`harness-lab#1`), хотя очередь
+>    читает только `harness-core` → задача была бы сиротой. Перенесено в
+>    `harness-core#16` (`target:lab`, `harness:backlog`), `harness-lab#1`
+>    закрыт с ссылкой; `repo_new.py` исправляется регрессионным тестом.
+> 2. репозиторий создан **пустым**: ветки `main` нет → `manage / settings`
+>    (run `47380568535`) получил protection 404 «Branch not found», Pages
+>    403, а `work / agent` не сможет checkout. Нужен шаг `initial_commit`
+>    в плане создания (один README через Contents API, идемпотентно,
+>    только mode=create).
+> Подготовлены `core/targets/lab.yml` (merged `core@1f868ad`) и блок
+> `settings.yml` (merged `manage-settings@376d571`). **Осталось:** довести
+> исправления repo-new, первый зелёный PR по #16, затем доверенный
+> `core / scaffold` Pages-workflow.
 
 - `core / repo-new` (доверенный): создать репо (App, Administration: write —
   владелец согласился) → manage-settings (protection, Pages, лейблы) →
@@ -773,7 +755,13 @@ held-out задачах; вывод зафиксирован в этом пла�
 **Критерий:** живое создание: репо появился, protection/Pages применены,
 манифест смержен, первый прогон дошёл до зелёного PR.
 
-### [ ] A6. Аудит автономии
+### [~] A6. Аудит автономии
+
+> **Наблюдение идёт** с живого cron 2026-12-04 (run `47285064540`): дневник
+> #15 уже содержит ежедневные дайджесты, секцию «Тестирующий юзер», cost
+> по прогонам; per-issue failures/blocked видны в дайджесте. Отчёт будет
+> зафиксирован здесь по завершении 7 дней; критерий (0 незапланированных
+> kernel-пушей, 0 выходов за капы) ещё не достигнут.
 
 - Ежедневная запись в diary: что создано/замержено/зафейлено, cost; 7 дней
   наблюдения → отчёт сюда. Kill switch и капы — в первую очередь.
@@ -929,6 +917,16 @@ held-out задачах; вывод зафиксирован в этом пла�
 > Тесты: 24 в `core/tests/test_done_when_coverage.py` (core всего 251).
 > **Не выполнено:** первая живая публикация с таблицей покрытия — придёт
 > со следующим прогоном агента (PR-комментарий публикации).
+>
+> **Закрытие без PR получило evidence** (код+тесты 2026-12-04, 5 тестов,
+> core 262 OK): живой разбор артефакта `core#14` показал, что агент реально
+> выполнял проверки вне manifest verify, но финальный комментарий это не
+> показывал. Теперь ветка state_only/no-PR добавляет два блока:
+> `## Что проверил агент` (transcript последнего route-attempt,
+> `route-*-answer.md`, summary из harness-state; redact + обрезка 4000,
+> честная заметка, если отчёта нет) и информационный `## Покрытие Done when`
+> по фактически пройденным checks. Эвристика coverage — **не gate**:
+> блокирующее needs-approval отвергнуто как ложный негатив.
 
 ---
 
@@ -978,20 +976,27 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 
 ## 8. Приложение: карта «пункт → где реализовано / что доделать»
 
+> Обновлено 2026-12-04 по факту. «[~]» = код есть, живой проверки нет;
+> «в работе» = правки идут в рабочем дереве и будут закрыты PR.
+
 | Пункт | Код | Статус | Что осталось |
 |---|---|---|---|
-| профиль verify `node-vite` (fail-closed) | `core/verify/profiles.py` | `[x]` код | живой прогон на PR #13 |
-| trusted browser smoke / live verify | `verify/scripts/node_vite_smoke.cjs` | `[x]` код | красный на `fa5168a` (P0.3), зелёный на фиксе (P0.4) |
-| post-deploy gate | `core/publish/deploy.py` | `[x]` код | первый живой прогон (P0.5) |
-| guard: workflows в target | `core/guard/check.py:173` | блокер | scaffold или label (P0.1) |
-| Pages source = GitHub Actions | — | отсутствует | `manage-settings` (P0.2) |
-| shadow memory retrieval | `work/scripts/structured_memory.py` | `[~]` | TTL/outcomes/supersedes (P1.2) |
-| публикатор lessons | — | отсутствует | P1.1 |
-| A/B обвязка | `memory.json` только | отсутствует | P1.3 |
-| per-issue failures | `core/publish/run.py:65` | глобальная | P2.1 |
-| per-issue concurrency | workflows `*-agent-${{ inputs.target }}` | по target | P2.2 |
-| cost/usage отчёт | `core/scripts/usage.py` | ручной | P2.3 |
-| `external/verify` на revert PR | `core/publish/revert.py:59` | `[~]` код | живая проверка (P2.4) |
-| Done when coverage | — | отсутствует | P2.5 |
-| coding subagent (worktree/patch) | — | отсутствует | P3.1 |
-| embeddings/ACE/DSPy | — | не начинать | P3.2 |
+| профиль verify `node-vite` (fail-closed) | `core/verify/profiles.py`, `verify/scripts/node_vite.py` | `[x]` | — |
+| trusted browser smoke / live verify | `verify/scripts/node_vite_smoke.cjs` | `[x]` | — (sandbox PR #10, verify-live) |
+| post-deploy gate | `core/publish/deploy.py` | `[x]` | — (первый живой прогон прошёл) |
+| guard: workflows в target | `core/guard/check.py` + scaffold | `[x]` | — (scaffold вместо ослабления guard) |
+| Pages source = GitHub Actions | `manage-settings/scripts/apply.py` | `[x]` | `harness-lab` добавлен в `settings.yml` (merge pending) |
+| shadow memory retrieval | `work/scripts/structured_memory.py` | `[x]` | A/B-решение по ENABLED (P1.3→P1.4) |
+| публикатор lessons | `core/scripts/lessons.py` + workflow | `[x]` | — |
+| A/B обвязка | `core/scripts/ab_report.py`, `work / agent memory_mode`, `work/memory/playbook.md` | `[~]` | живой прогон ≥3 held-out задач |
+| per-issue failures | `core/scripts/failures.py` | `[x]` | — |
+| per-issue concurrency | `work-agent-<target>-<issue>`, `core-publish-<target>-<issue>` | `[x]` | — |
+| cost/usage отчёт | `work/scripts/cost_report.py`, `work/scripts/attach_cost.py` | `[x]` | реальная цена NVIDIA остаётся «неизвестно» — needs-provider-данные |
+| `external/verify` на revert PR | `core/publish/revert.py` | `[x]` | — (canary PR sandbox #14, run `47321590439`) |
+| Done when coverage | `core/scripts/done_when_coverage.py` | `[~]` | первая живая публикация таблицы |
+| no-PR финал с evidence | `core/publish/run.py` | в работе | отчёт агента + coverage в финальном комментарии |
+| саб-ишью и FSM родителя | `core/scripts/subissues.py` | `[~]` | критерий ≥3 независимых детей; авто-merge саб-ишью |
+| создание репо под задачу (A5) | `core/scripts/repo_new.py`, `manage-settings/scripts/repo_bootstrap.py` | `[~]` | первый issue в core (исправление в работе), зелёный PR `harness-lab`, scaffold |
+| дневной цикл / наблюдение (A3/A6) | `core/scripts/daily.py` | `[~]` | 7 дней наблюдения, отчёт A6 |
+| coding subagent (worktree/patch) | — | P3.1 | отложено |
+| embeddings/ACE/DSPy | — | P3.2 | не начинать до пользы BM25 |

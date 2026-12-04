@@ -1,16 +1,23 @@
 # Architecture
 
-Один issue = одна многошаговая задача: до 7 прогонов агента, состояние между
-ними хранится в комментарии `<!-- harness-state v1 -->`, а накопленный код —
-в ветке `harness/issue-N-continue`. Каждая итерация с изменениями даёт свой PR.
+Один issue = одна многошаговая задача. Состояние между прогонами хранится в
+комментарии `<!-- harness-state v1 -->`, а накопленный код — в ветке
+`harness/issue-N-continue`. Жёсткого лимита «N/7» больше нет: продолжение —
+`harness:continue`, параллельная декомпозиция — саб-ишью. Каждая итерация с
+изменениями даёт PR; verification-only задача может завершиться без PR, но её
+финальный комментарий должен содержать отчёт агента и покрытие Done when.
 
 ## Роли
 
 - `work` — Hermes worker. Read-only checkout target, патч как artifact. GitHub-токен
   в контейнер не передаётся; контейнер получает только ключ выбранного маршрута.
 - `core` — диспетчер, guard/verify, PR, merge, revert. Единственный репозиторий
-  с write/merge.
-- target (`sandbox`, позже проектные repos) — код, который меняет агент.
+  с write/merge. **Все issues, очередь, саб-ишью и дневник живут здесь.**
+- `manage-settings` — отдельный Admin App для protection/Pages/создания репо;
+  кода агента не получает и не пишет.
+- `harness-verify` — независимый внешний проверяющий `external/verify`.
+- target (`sandbox`, `lab`, позже проектные repos) — код, PR и `SPEC.md`;
+  локальных harness-issues там быть не должно.
 
 ## Цепочка
 
@@ -37,8 +44,10 @@
      `.harness-subagents/` с route deadline (оставшееся время main route);
    - при nonzero Hermes диагностика читается из `usage-<route>.json` (failure,
      api_calls, duration, turn_exit_reason), а не из хвоста stderr с обрывком prompt;
-   - shadow structured memory: без `HARNESS_MEMORY_ENABLED=true` prompt
-     byte-identical baseline, иначе read-only lessons из `memory/published.json`;
+   - память: рабочая очередь — shadow (snapshot читается только в `memory.json`,
+     prompt byte-identical baseline). Для явного A/B `work/agent` принимает
+     `memory_mode=baseline|playbook|retrieved`: playbook добавляет статические
+     правила из `memory/playbook.md`, retrieved — lessons из snapshot;
    - `node_modules/`, `dist/`, `build/`, `coverage/` исключаются при сборке патча;
    - патч прогоняет verify-команды манифеста до того, как маршрут считается успешным;
    - успешный патч собирается в чистом worktree на base SHA;
@@ -80,7 +89,8 @@
      ставит `external/verify` на `merge_sha`; gate ждёт success статуса.
      Только после этого выставляется `harness:done` и закрывается issue;
    - ошибка (в т.ч. на post-deploy gate): revert PR + issue + `harness:failed`;
-     две подряд -> `harness:blocked` и `HARNESS_PAUSED=true`;
+     счётчик per-issue: 2 ошибки в одной issue → `harness:blocked` только у неё,
+     3-я ошибка той же issue → глобальная `HARNESS_PAUSED=true`;
      ветка `-continue` при ошибке не удаляется.
 5. `core/resume` снимает pause, сбрасывает failures и возвращает failed/blocked в
    task/continue по сохранённому state, затем явно будит dispatch.
@@ -111,11 +121,11 @@
 
 | Маршрут | Model call timeout |
 |---|---:|
-| Kimi K3.1 Pro | 7200 с |
-| Mistral Large 4 | 5400 с |
-| GLM 5.3 Flash | 3600 с |
-| MiniMax M3.1 Flash | 3600 с |
-| Nemotron Super VL 120B A12B | 3600 с |
+| Kimi K3.1 Pro | 3900 с |
+| Mistral Large 4 | 3900 с |
+| GLM 5.3 Flash | 3900 с |
+| MiniMax M3.1 Flash | 3900 с |
+| Nemotron Super VL 120B A12B | 3900 с |
 
 Перед каждым основным вызовом выполняется отдельный `2+2` preflight с жёстким
 лимитом 300 секунд; failed/empty/timeout пропускает модель без запуска Hermes.
@@ -124,13 +134,14 @@
 читают тот же `model_chain.json` и идут в том же порядке fallback, но используют
 таймаут конкретного subagent-запроса, а не многочасовой main timeout.
 
-Сумма model calls — 390 минут; пять preflight по 300 секунд добавляют 25 минут,
-итого **415 минут до setup/verify**. GitHub-hosted job принудительно ограничен
+Сумма model calls — **325 минут** (5 × 65); пять preflight по 300 секунд
+добавляют до 25 минут, итого **350 минут до setup/verify**. Общий мягкий бюджет
+`HARNESS_CHAIN_BUDGET_SECONDS=20400` (340 мин) останавливает цепочку до
+следующего маршрута, сохраняя partial. GitHub-hosted job принудительно ограничен
 360 минутами, поэтому `work/notify` обязан очистить `harness:active` и при таком
 принудительном завершении. Core watchdog по умолчанию равен **450 минутам** и
-служит резервом на потерянный notify, а не способом продлить GitHub job. Запас
-35 минут сверх теоретических 415 покрывает setup/verify; при изменении chain или
-общего timeout work согласуйте repo variable `WATCHDOG_MINUTES` в core.
+служит резервом на потерянный notify, а не способом продлить GitHub job. При
+изменении chain или общего timeout work согласуйте `WATCHDOG_MINUTES` в core.
 
 ## Живой статус задачи
 

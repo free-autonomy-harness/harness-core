@@ -65,9 +65,19 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 | `core / dispatch` | запустить очередь вне cron |
 | `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
 | `core / resume` | снять pause, сбросить failures, вернуть открытые failed/blocked в очередь |
+| `core / daily` | дневной цикл вне cron (дайджест, тест-юзер, продвижение backlog, wake dispatch); `diary_issue`, `dispatch_test_user` |
+| `core / state` | аварийно обновить state/план issue (обычный конвейер пишет state сам) |
 | `core / selftest` | тесты, config check, guard dry-run |
+| `core / scaffold` | доверенная доставка Pages workflow в target (на пустом репо без `package.json` fail-closed) |
+| `work / agent` | ручной прогон агента; `memory_mode=baseline|shadow|playbook|retrieved` для A/B (P1.3) |
 | `work / check-models` | preflight (5-минутный API preflight) или `full` (полный smoke маршрута через Hermes-образ, проверяет вызов, транскрипт и откат на legacy); можно выбрать один маршрут |
-| `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha |
+| `work / test-user` | ручное ревью живого проекта тест-юзером (`live_url`, `issue`, `spec_repo`, `target_alias`, `diary_issue`) |
+| `work / cost-report` | пересчитать и приклеить usage существующего прогона в state-комментарий |
+| `manage / settings` | применить protection/Pages/рабочие ветки из `settings.yml` (обычно cron) |
+| `manage / app-permissions` | самопроверка прав Admin App и отчёт в дневник |
+| `manage / repo-new` | создать/удалить target-репо (`mode=test|create|delete`); боевое issue создаётся в `harness-core` |
+| `manage / spec-merge` | доверенный merge SPEC PR (только data-файл `SPEC.md`) |
+| `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha; `verify-ref` — уже запушенный head |
 
 Повтор publish вручную (UI: Actions → `core / publish` → Run workflow,
 `force_merge=true` обходит `HARNESS_DRY_RUN`):
@@ -137,14 +147,35 @@ GH_TOKEN=... python scripts/notify.py \
 - Artifact `harness-output` хранится 7 дней.
 - `HARNESS_PAUSED`/`HARNESS_FAILURES` можно сбросить `core / resume`.
 
+## Финал задачи без PR
+
+Verification-only задача (агент ничего не менял, но `finished=true`) может
+закрыться без PR — только теперь финальный комментарий содержит evidence, а
+не одно «verify пройден»:
+
+- `## Что проверил агент` — отчёт из уже загруженного artifact: transcript
+  последнего route-attempt (`meta.json`), `route-*-answer.md`, `summary`
+  из `harness-state.json`; секреты redact'ятся, текст обрезается до 4000
+  символов, при полном отсутствии отчёта это пишется явно;
+- `## Покрытие Done when` — таблица «пункт → вид проверки → чем покрыто →
+  статус» по фактически пройденным checks; это эвристика для ручной оценки,
+  не доказательство качества и не gate: нераспознанный критерий остаётся
+  «не покрыто».
+
+Живой пример `core#14` (run `47289402248`): агент выполнил build/HTTP/MIME
+проверки, но старый финал этого не показывал, а последующий ручной
+`core / state` затёр summary. Теперь отчёт агента виден в самом issue, а
+cost-хвост сохраняется при обновлении state.
+
 ## Осталось (phase 3)
 
-- браузерные проверки «Done when»: профиль `node-vite` закрывает browser-smoke
-  (console/pageerror/4xx/5xx, a11y/mobile по e2e-файлам target), но сверки
-  чек-листа issue с выполненными проверками нет — это P2.5 (coverage-отчёт
-  «пункт → чем покрыто», непокрытые помечаются явно);
-- scout (разведка по репозиторию до планирования);
-- multi-target onboarding (создание реального репо под задачу — A5).
+- живая публикация coverage-таблицы Done when (код P2.5 и no-PR evidence готовы,
+  первый живой прогон pending);
+- живой A/B памяти P1.3 на held-out задачах → решение по
+  `HARNESS_MEMORY_ENABLED` (P1.4);
+- 7-дневное наблюдение автономии (A6) и второй живой проект `harness-lab`
+  (A5: первый зелёный PR + Pages scaffold);
+- scout (разведка по репозиторию до планирования).
 
 ## Проверка пути отката (canary)
 

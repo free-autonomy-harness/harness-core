@@ -68,15 +68,15 @@ gh secret set APP_PRIVATE_KEY < key.pem --repo OWNER/harness-verify
 
 Secrets:
 
-- Ключи пяти маршрутов из `work/scripts/model_chain.json` (включая Kimi, Mistral,
-  GLM, MiniMax и Nemotron); имена secrets и провайдеры задаются в work.
+- `NVIDIA_API_KEY` — один ключ для всех пяти маршрутов NVIDIA из
+  `work/scripts/model_chain.json` (Kimi, Mistral, GLM, MiniMax, Nemotron).
 
 Variables (опционально):
 
 - `HERMES_IMAGE` — digest образа; по умолчанию
   `nousresearch/hermes-agent@sha256:ef0650d523ee1b5ab32c779acabc446d9936869a9932591553688a62bcf0c42f`.
 - `HERMES_SMOKE_TIMEOUT_SECONDS` — таймаут быстрого preflight в `check-models`
-  (по умолчанию 120 сек). Не влияет на рабочие таймауты маршрутов.
+  (по умолчанию 300 сек). Не влияет на рабочие таймауты маршрутов.
 - `HERMES_DISABLED_ROUTES` — создаётся автоматически гейтом `check-models`
   (упавшие маршруты, которые `work / agent` пропустит в этом прогоне).
 - `HARNESS_CORE_REPO` — `OWNER/harness-core` (для `work/notify`).
@@ -119,6 +119,7 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `allow-deps` | разрешить менять зависимости |
 | `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
 | `target:sandbox` | target sandbox |
+| `target:lab` | target lab (`harness-lab`) |
 | `target:core` | target core |
 
 ## 5. Branch protection
@@ -167,8 +168,9 @@ base SHA из target.
 
 В `harness-work` запустите `work / check-models` (workflow_dispatch). Должны
 пройти пять маршрутов в порядке `model_chain.json`: Kimi K3.1 Pro, Mistral Large 4,
-GLM 5.3 Flash, MiniMax M3.1 Flash, Nemotron Super VL 120B A12B. Их timeouts и
-расчёт резервного core watchdog описаны в `docs/architecture.md`.
+GLM 5.3 Flash, MiniMax M3.1 Flash, Nemotron Super VL 120B A12B. У каждого
+маршрута timeout 3900 с; расчёт общего бюджета цепочки и резервного core
+watchdog описан в `docs/architecture.md`.
 
 ## 8. Phase 0: dry-run
 
@@ -204,5 +206,6 @@ GLM 5.3 Flash, MiniMax M3.1 Flash, Nemotron Super VL 120B A12B. Их timeouts и
 - Создайте задачу, которая меняет `.env` — guard должен отклонить.
 - Создайте core-задачу, меняющую `guard/rules.yml` — PR должен получить
   `harness:needs-approval` и не мержиться.
-- Две ошибки подряд -> `harness:blocked` + `HARNESS_PAUSED=true`;
-  `core / resume` снимает паузу.
+- Две ошибки в одной issue -> `harness:blocked` только у неё; третья ошибка
+  той же issue -> `HARNESS_PAUSED=true`; `core / resume` снимает паузу и
+  обнуляет per-issue счётчики.

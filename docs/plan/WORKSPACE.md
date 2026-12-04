@@ -14,19 +14,22 @@
 |---|---|
 | `core/` | диспетчер, guard/verify, publish/merge/revert, дневной цикл, docs |
 | `work/` | Hermes worker, model chain, patch artifact, тестирующий юзер |
-| `sandbox/` | пустой target для первого сквозного прогона |
+| `sandbox/` | первая target-песочница (`harness-sandbox`) |
+| `harness-lab` (GitHub) | вторая target-песочница; учредительная задача — `harness-core#16` |
 | `manage-settings/` | настройки GitHub (ветки, protection, рабочие ветки по задачам), создание репо, **права Admin App** |
 | `verify/` | внешний проверяющий `external / verify`, отдельный репозиторий |
 
 ## Как это работает
 
-1. Issue с `harness:task` и `target:<alias>` попадает в очередь.
+1. Issue **в `harness-core`** с `harness:task` и `target:<alias>` попадает в
+   очередь. Target-репозитории содержат код/PR/SPEC, но не harness-issues.
 2. `core/dispatch` выбирает старейшую задачу и запускает `work/agent`; для
    продолжения берёт base из ветки `harness/issue-N-continue`.
 3. Hermes работает в Docker по chain из пяти маршрутов NVIDIA NIM:
-   `moonshotai/kimi-k3.1-pro` (2 ч), затем `mistralai/mistral-large-4-1t-a52b` (1,5 ч),
-   `z-ai/glm-5.3-flash` (1 ч), `minimaxai/minimax-m3.1-flash` (1 ч) и
-   `nvidia/nemotron-3.5-super-vl-120b-a12b` (1 ч). Перед каждым основным вызовом
+   `moonshotai/kimi-k3.1-pro`, затем `mistralai/mistral-large-4-1t-a52b`,
+   `z-ai/glm-5.3-flash`, `minimaxai/minimax-m3.1-flash` и
+   `nvidia/nemotron-3.5-super-vl-120b-a12b`. У каждого маршрута timeout 3900 с;
+   общий мягкий бюджет цепочки — 20400 с. Перед каждым основным вызовом
    выполняется отдельный `2+2` preflight (до 5 минут); при неудаче маршрут пропускается.
    Следующая модель получает накопленные правки и ограниченный redacted handoff.
    Сабагенты используют тот же `model_chain.json` и порядок fallback, но таймаут
@@ -41,7 +44,8 @@
    делает squash merge. `external / verify` автоматически обнаруживает Node/Vite
    profile: `npm ci`, typecheck, unit tests, production build и trusted Playwright
    против `vite preview`; для post-deploy поддерживается `verify-live` с `live_url`.
-7. Ошибка -> revert + issue; две подряд -> pause, снимаемый `core / resume`.
+7. Ошибка -> revert + issue; счётчик per-issue: 2 ошибки блокируют только свою
+   issue, 3-я в той же issue включает глобальную pause, снимаемую `core / resume`.
 
 ## Автономный режим (24/7)
 
@@ -61,7 +65,11 @@
   в дневник. Новые права выдаются в UI GitHub руками, но владельца не нужно
   дёргать за каждым новым permission.
 - `manage / repo-new` — создание/удаление репо под задачу (`mode=test` — смоук
-  с удалением, `mode=create` — боевой, `mode=delete` — чистка сирот).
+  с удалением, `mode=create` — боевой, `mode=delete` — чистка сирот). Первая
+  боевая задача создаётся в `harness-core` с `target:<alias>`.
+- Память агента: рабочая очередь — shadow; для ручного `work / agent`
+  `memory_mode=baseline|playbook|retrieved` выбирает режим A/B
+  (P1.3), отчёт — `memory.json`, агрегат — `core/scripts/ab_report.py`.
 - Токены App берут **все права установки** (в шагах `create-github-app-token`
   права не перечисляются) — новое выданное право подхватывается сразу, без
   правки workflow.
@@ -103,6 +111,7 @@
 cd core && python3 -m unittest discover -s tests -v && python3 scripts/check_config.py
 cd ../work && python3 -m unittest discover -s tests -v
 cd ../verify && python3 -m unittest discover -s tests -v && python3 -m py_compile scripts/*.py
+cd ../manage-settings && python3 -m unittest discover -s tests -v
 ```
 
 ## Документация
