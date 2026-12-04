@@ -90,6 +90,39 @@ class PlanRepoBootstrapTest(unittest.TestCase):
         self.assertIn("200", body)
         self.assertTrue(self.plan()["first_issue"]["title"])
 
+    def test_first_issue_lives_in_core_not_in_target_repo(self) -> None:
+        # Живой баг A5: задача в target-репо осиротела — dispatch читает только
+        # core. Значит первое issue обязано жить в <org>/harness-core.
+        plan = self.plan()
+        issue = plan["first_issue"]
+        self.assertEqual(issue["repo"], "acme/harness-core")
+        step = next(s for s in plan["steps"] if s["id"] == "first_issue")
+        self.assertEqual(step["repo"], "acme/harness-core")
+        self.assertNotEqual(issue["repo"], plan["full_name"])
+        self.assertEqual(plan["issue_repo"], "acme/harness-core")
+
+    def test_first_issue_labels_are_task_and_target(self) -> None:
+        labels = self.plan()["first_issue"]["labels"]
+        self.assertIn("harness:task", labels)
+        self.assertIn("target:vite-app", labels)
+
+    def test_first_issue_title_starts_with_alias(self) -> None:
+        title = self.plan()["first_issue"]["title"]
+        self.assertTrue(title.startswith("[vite-app] "), title)
+
+    def test_first_issue_body_names_target_repo_and_live_url(self) -> None:
+        body = self.plan()["first_issue"]["body"]
+        self.assertIn("acme/app-vite", body)  # target-репо
+        self.assertIn("https://acme.github.io/app-vite/", body)  # живой URL
+        # Owner известен — заглушки OWNER в теле быть не должно.
+        self.assertNotIn("OWNER", body)
+
+    def test_issue_repo_can_be_overridden(self) -> None:
+        plan = self.plan(issue_repo="other/harness-core")
+        self.assertEqual(plan["first_issue"]["repo"], "other/harness-core")
+        step = next(s for s in plan["steps"] if s["id"] == "first_issue")
+        self.assertEqual(step["repo"], "other/harness-core")
+
     def test_labels_include_harness_task_and_backlog(self) -> None:
         names = [x["name"] for x in self.plan()["labels"]]
         self.assertIn("harness:task", names)

@@ -5,6 +5,10 @@
 (create_repo → settings → labels → variables → first_issue), чтобы workflow
 показал план человеку до выполнения. `GitHub` — минимальный urllib-клиент
 REST для самих шагов.
+
+Важно: target-репозиторий содержит только код/PR/SPEC, а очередь задач
+живёт в core (`<org>/harness-core`). Поэтому `first_issue` создаётся
+в `issue_repo` (по умолчанию `<org>/harness-core`), а не в новом репо.
 """
 from __future__ import annotations
 
@@ -212,48 +216,80 @@ def _variables(alias: str, template: str) -> list[dict[str, str]]:
     ]
 
 
-def _first_issue(full_name: str, name: str, alias: str, template: str) -> dict[str, str]:
-    """Первое issue репо: задача агента с проверяемым Done when."""
-    owner = full_name.split("/", 1)[0] if "/" in full_name else "OWNER"
-    site_url = f"https://{owner}.github.io/{name}/"
-    title = f"Bootstrap {full_name}: репозиторий к работе"
+def _first_issue(
+    full_name: str, name: str, alias: str, template: str, issue_repo: str
+) -> dict[str, Any]:
+    """Первое issue: задача агента с проверяемым Done when.
+
+    Issue живёт в очереди (`issue_repo`, по умолчанию core), а не в новом
+    target-репо: target содержит только код/PR/SPEC, задачи — только core.
+    """
+    owner = full_name.split("/", 1)[0] if "/" in full_name else ""
+    site_url = (
+        f"https://{owner}.github.io/{name}/"
+        if owner
+        else f"https://OWNER.github.io/{name}/"
+    )
+    title = f"[{alias}] Bootstrap {full_name}: репозиторий к работе"
     body = (
         "## Что сделать\n"
         f"Репозиторий создан автоматически (target: {alias}, template: {template}).\n"
+        f"Target-репозиторий (код, PR, SPEC): {full_name}\n"
+        f"Живой URL: {site_url}\n"
         "Довести scaffold до рабочего состояния.\n"
         "\n"
         "## Done when\n"
         "- [ ] В Actions workflow `deploy` зелёный на дефолтной ветке\n"
         f"- [ ] Страница {site_url} отвечает HTTP 200: "
         f"`curl -s -o /dev/null -w \"%{{http_code}}\" {site_url}` печатает `200`\n"
-        "\n"
-        "Если OWNER в URL выше — это ваш аккаунт: подставьте логин владельца репо.\n"
     )
-    return {"title": title, "body": body, "labels": ["harness:task"]}
+    if not owner:
+        body += (
+            "\nOWNER неизвестен: подставьте логин владельца репо в URL выше.\n"
+        )
+    return {
+        "repo": issue_repo,
+        "title": title,
+        "body": body,
+        "labels": ["harness:task", f"target:{alias}"],
+    }
 
 
 def plan_repo_bootstrap(
-    name: str, *, org: str, alias: str, template: str = "vite"
+    name: str,
+    *,
+    org: str,
+    alias: str,
+    template: str = "vite",
+    issue_repo: str = "",
 ) -> dict[str, Any]:
     """План создания репо под задачу — чистая функция, без сети.
 
     Шаги строго по порядку: create_repo, settings, labels, variables,
     first_issue (последний). Имя проверяется validate_repo_name заранее.
+
+    `issue_repo` — где живёт очередь задач harness; по умолчанию
+    `<org>/harness-core`. Первое issue создаётся там, а не в новом
+    target-репо (target-репо — только код/PR/SPEC).
     """
     name = validate_repo_name(name)
     if not re.fullmatch(r"[a-z0-9_-]+", str(alias or "")):
         raise RepoError(f"invalid target alias {alias!r}")
     full_name = f"{org}/{name}" if org else name
+    issue_repo = str(issue_repo or "").strip() or (
+        f"{org}/harness-core" if org else "harness-core"
+    )
     description = REPO_DESCRIPTION.format(alias=alias, template=template)
     labels = [dict(item) for item in LABELS]
     variables = _variables(alias, template)
-    issue = _first_issue(full_name, name, alias, template)
+    issue = _first_issue(full_name, name, alias, template, issue_repo)
     return {
         "name": name,
         "full_name": full_name,
         "org": org,
         "alias": alias,
         "template": template,
+        "issue_repo": issue_repo,
         "steps": [
             {
                 "id": "create_repo",
