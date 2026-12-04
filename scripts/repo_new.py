@@ -265,10 +265,17 @@ def _variables(alias: str, template: str) -> list[dict[str, str]]:
 def _first_issue(
     full_name: str, name: str, alias: str, template: str, issue_repo: str
 ) -> dict[str, Any]:
-    """Первое issue: задача агента с проверяемым Done when.
+    """Первое issue: задача агента с локально проверяемым Done when.
 
     Issue живёт в очереди (`issue_repo`, по умолчанию core), а не в новом
     target-репо: target содержит только код/PR/SPEC, задачи — только core.
+
+    Критерии — только те, что агент может проверить сам на первом прогоне:
+    deploy-workflow у нового репо ещё нет (его доставляет доверенный
+    `core / scaffold` после первого зелёного PR, а менять
+    `.github/workflows/**` агент не может — guard), поэтому «workflow
+    зелёный» и «страница отвечает 200» в Done when не попадают — иначе
+    bootstrap-задача никогда не закроется без PR (вечный harness:continue).
     """
     owner = full_name.split("/", 1)[0] if "/" in full_name else ""
     site_url = (
@@ -281,13 +288,27 @@ def _first_issue(
         "## Что сделать\n"
         f"Репозиторий создан автоматически (target: {alias}, template: {template}).\n"
         f"Target-репозиторий (код, PR, SPEC): {full_name}\n"
-        f"Живой URL: {site_url}\n"
-        "Довести scaffold до рабочего состояния.\n"
+        "Создать минимальное Vite-приложение с нуля:\n"
+        "- `package.json` со скриптами `typecheck`, `test`, `build`;\n"
+        "- lockfile, закоммиченный вместе с `package.json`;\n"
+        "- минимальный тест и `README.md`;\n"
+        f"- base path `/{name}/` (Vite `base`: страница будет доступна "
+        "по этому пути).\n"
+        "\n"
+        "Важно: `.github/workflows/**` не создавать — guard это запрещает; "
+        "deploy-workflow доставит доверенный `core / scaffold` после "
+        "первого зелёного PR.\n"
         "\n"
         "## Done when\n"
-        "- [ ] В Actions workflow `deploy` зелёный на дефолтной ветке\n"
-        f"- [ ] Страница {site_url} отвечает HTTP 200: "
-        f"`curl -s -o /dev/null -w \"%{{http_code}}\" {site_url}` печатает `200`\n"
+        "- [ ] `npm ci`, `npm run typecheck`, `npm test`, `npm run build` "
+        "проходят без ошибок\n"
+        "- [ ] Production HTML в `dist` не ссылается на `/src/main.tsx`, "
+        f"пути ассетов учитывают base path `/{name}/`\n"
+        "- [ ] В `package.json` есть devDependency `@playwright/test` и "
+        "lockfile закоммичен — иначе внешний профиль node-vite падает "
+        "(fail-closed)\n"
+        "\n"
+        f"Live URL после scaffold: {site_url}\n"
     )
     if not owner:
         body += (

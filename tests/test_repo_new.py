@@ -92,13 +92,58 @@ class PlanRepoBootstrapTest(unittest.TestCase):
         self.assertEqual(ids[0], "create_repo")
         self.assertEqual(ids[-1], "first_issue")
 
-    def test_first_issue_contains_done_when_with_checkable_criterion(self) -> None:
+    def test_first_issue_done_when_lists_local_checkable_commands(self) -> None:
         body = self.plan()["first_issue"]["body"]
         self.assertIn("Done when", body)
-        # Критерий проверяемый: конкретная команда и ожидаемый HTTP-код.
-        self.assertIn("curl", body)
-        self.assertIn("200", body)
+        # Критерии проверяемые агентом локально: конкретные команды и
+        # артефакты сборки, никаких внешних проверок.
+        for command in ("npm ci", "npm run typecheck", "npm test", "npm run build"):
+            self.assertIn(command, body)
+        self.assertIn("dist", body)
+        self.assertIn("/src/main.tsx", body)
         self.assertTrue(self.plan()["first_issue"]["title"])
+
+    def test_first_issue_done_when_has_no_deploy_or_http_criterion(self) -> None:
+        # Логическая дыра A5: deploy-workflow у нового репо ещё нет — его
+        # доставляет доверенный `core / scaffold` после первого зелёного PR,
+        # а менять .github/workflows агент не может (guard). Критерии
+        # «workflow зелёный»/«страница 200» делали bootstrap невыполнимым
+        # на первом прогоне (вечный harness:continue).
+        body = self.plan()["first_issue"]["body"]
+        self.assertNotIn("workflow `deploy`", body)
+        self.assertNotIn("HTTP 200", body)
+        self.assertNotIn("curl", body)
+
+    def test_first_issue_done_when_requires_playwright_and_lockfile(self) -> None:
+        # Без devDependency @playwright/test и закоммиченного lockfile
+        # внешний профиль node-vite падает (fail-closed) — поэтому это
+        # отдельный пункт Done when.
+        body = self.plan()["first_issue"]["body"]
+        self.assertIn("@playwright/test", body)
+        self.assertIn("lockfile", body)
+
+    def test_first_issue_done_when_has_no_url_criterion(self) -> None:
+        # Живой URL — только справка в теле, не критерий Done when:
+        # страница появится после scaffold, а не в этой задаче.
+        body = self.plan()["first_issue"]["body"]
+        self.assertIn("Live URL после scaffold: https://acme.github.io/app-vite/", body)
+        done_when = body.split("## Done when", 1)[1].split("Live URL", 1)[0]
+        self.assertNotIn("https://", done_when)
+
+    def test_first_issue_body_forbids_workflows_and_names_scaffold(self) -> None:
+        # Задача обязана объяснять, почему workflows не создаются, и кто
+        # доставит deploy-workflow после первого зелёного PR.
+        body = self.plan()["first_issue"]["body"]
+        self.assertIn(".github/workflows", body)
+        self.assertIn("core / scaffold", body)
+
+    def test_first_issue_task_creates_minimal_vite_app(self) -> None:
+        body = self.plan()["first_issue"]["body"]
+        self.assertIn("Vite", body)
+        self.assertIn("`package.json`", body)
+        self.assertIn("`typecheck`", body)
+        self.assertIn("`build`", body)
+        self.assertIn("base path `/app-vite/`", body)
 
     def test_first_issue_lives_in_core_not_in_target_repo(self) -> None:
         # Живой баг A5: задача в target-репо осиротела — dispatch читает только
