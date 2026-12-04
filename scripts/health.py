@@ -79,7 +79,7 @@ def main() -> int:
     lines = [
         "# Harness health",
         f"- paused: **{paused}**",
-        f"- failures: {failures}",
+        f"- failures (агрегат с последнего resume): {failures}",
         f"- dry-run: {dry_run}",
     ]
     for name, issues in labels.items():
@@ -90,7 +90,7 @@ def main() -> int:
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
     # State и план должны быть видны и для активной задачи: в issue #10 их не
     #было именно потому, что state создавался только после успешного publish.
-    for group in ("active", "continue", "failed"):
+    for group in ("active", "continue", "failed", "blocked"):
         for issue in labels[group]:
             number = int(issue["number"])
             state = None
@@ -105,9 +105,14 @@ def main() -> int:
             if state:
                 plan = state.get("plan")
                 steps = len(plan) if isinstance(plan, list) else 0
+                try:
+                    failures = int(state.get("failures") or 0)
+                except (TypeError, ValueError):
+                    failures = 0
                 lines.append(
                     f"- issue #{number}: iteration {state.get('iteration')}, "
                     f"finished={state.get('finished')}, plan_steps={steps}, "
+                    f"failures={failures}, "
                     f"next={str(state.get('next') or '')[:120]}"
                 )
             else:

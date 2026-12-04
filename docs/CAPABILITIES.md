@@ -124,6 +124,7 @@
 | CV75 | Per-issue конкурентность: группы `work-agent-<target>-<issue>` и `core-publish-<target>-<issue>` — разные issue одного проекта идут параллельно, повтор той же — последовательно | `work/.github/workflows/agent.yml`, `core/.github/workflows/publish.yml` | OK |
 | CV76 | Cost-отчёт по прогону виден в комментарии issue (NVIDIA usage по маршрутам) | `work/scripts/cost_report.py`, `work/scripts/notify.py` | OK |
 | CV77 | Доверенные боты харнеса допущены к запуску агента (`TRUSTED_BOT_AUTHORS` + env `HARNESS_TRUSTED_BOTS`): задачи, созданные тест-юзером, имеют `author_association=NONE` и раньше отклонялись гвардом | `core/scripts/dispatch.py`, `core/tests/test_task_authors.py` | OK |
+| CV78 | Per-issue счётчик ошибок: `failures` в state-комментарии issue; две ошибки блокируют только свою issue (`harness:blocked`), глобальная пауза — только на третьей ошибке в одной issue; `HARNESS_FAILURES` остался агрегатом для health | `core/scripts/failures.py`, `core/publish/run.py`, `core/scripts/resume.py`, `core/scripts/health.py`, `core/tests/test_per_issue_failures.py` | OK |
 
 ## Журнал изменений (только добавлять)
 

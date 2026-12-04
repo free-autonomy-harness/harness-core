@@ -87,7 +87,7 @@ GH_TOKEN=... python scripts/notify.py \
 
 | Симптом | Действие |
 |---|---|
-| Вторая ошибка подряд | issue -> `harness:blocked`, `HARNESS_PAUSED=true`; разобрать лог, затем `core / resume` |
+| Вторая ошибка подряд | issue -> `harness:blocked` **только у неё**, `HARNESS_FAILURES` (агрегат) растёт; глобальная пауза — на третьей ошибке в той же issue; разобрать лог, затем `core / resume` (он обнуляет счётчик этой issue) |
 | Post-merge verify упал | auto-revert PR + issue; проверить target и manifest |
 | Revert не удался | harness ставит pause; вручную откатить main и разобрать |
 | Модель 429/5xx | wrapper идёт по chain; проверить `work / check-models` |
@@ -113,7 +113,11 @@ GH_TOKEN=... python scripts/notify.py \
 ## Переменные состояния
 
 - `HARNESS_PAUSED` — `true` останавливает dispatch.
-- `HARNESS_FAILURES` — число ошибок подряд; success сбрасывает в 0.
+- `HARNESS_FAILURES` — **агрегат**: сколько всего ошибок публикации с
+  последнего `core / resume` (только для health). Решение о блокировке
+  принимает **per-issue** счётчик `failures` в state-комментарии issue:
+  2 ошибки в одной issue → `harness:blocked` на ней (остальные issue
+  продолжают работать); 3-я ошибка в той же issue → глобальная пауза.
 - `HARNESS_DRY_RUN` — `true` запрещает merge.
 - `WATCHDOG_MINUTES` — repo variable core, override резервного watchdog. Default
   450 минут: бюджеты маршрутов 3900 с × 5 = 325 мин, preflight 5×300 секунд —

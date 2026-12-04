@@ -1,0 +1,179 @@
+"""P2.1: счётчик ошибок — per issue, а не глобальный.
+
+Ключевой инвариант: ошибка issue A не меняет счётчик issue B, а две ошибки
+в одной issue блокируют только её.
+"""
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import sys
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from scripts.common import GitHub, state_comment  # noqa: E402
+from scripts.failures import (  # noqa: E402
+    BLOCK_AFTER,
+    GLOBAL_PAUSE_AFTER,
+    increment_failure,
+    read_failures,
+    reset_failures,
+    write_failures,
+)
+
+
+class FakeGitHub:
+    """Минимальный GitHub: комментарии issue + переменные + лейблы."""
+
+    def __init__(self) -> None:
+        self.comments: dict[int, list[dict]] = {}
+        self.variables: dict[str, str] = {}
+        self.labels: dict[int, list[str]] = {}
+        self.issue_body: dict[int, str] = {}
+        self._next_id = 1000
+
+    # --- comments ---
+    def issue_comments(self, repo: str, issue: int) -> list[dict]:
+        return list(self.comments.get(issue, []))
+
+    def comment(self, repo: str, issue: int, body: str) -> dict:
+        self._next_id += 1
+        item = {
+            "id": self._next_id,
+            "body": body,
+            "user": {"login": "free-autonomy-harness-bot[bot]"},
+        }
+        self.comments.setdefault(issue, []).append(item)
+        return item
+
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict:
+        for issue, items in self.comments.items():
+            for item in items:
+                if item["id"] == comment_id:
+                    item["body"] = body
+                    return item
+        raise AssertionError(f"comment {comment_id} not found")
+
+    # --- issue ---
+    def get_issue(self, repo: str, issue: int) -> dict:
+        return {"number": issue, "body": self.issue_body.get(issue, "")}
+
+    def update_issue(self, repo: str, issue: int, body: str = "") -> dict:
+        self.issue_body[issue] = body
+        return {}
+
+    # --- variables ---
+    def get_variable(self, repo: str, name: str) -> str:
+        return self.variables.get(name, "")
+
+    def set_variable(self, repo: str, name: str, value: str) -> dict:
+        self.variables[name] = value
+        return {}
+
+    # --- labels ---
+    def add_labels(self, repo: str, issue: int, labels: list[str]) -> list[dict]:
+        current = self.labels.setdefault(issue, [])
+        for label in labels:
+            if label not in current:
+                current.append(label)
+        return []
+
+    def remove_label(self, repo: str, issue: int, label: str) -> None:
+        if issue in self.labels and label in self.labels[issue]:
+            self.labels[issue].remove(label)
+
+
+class PerIssueFailuresTest(unittest.TestCase):
+    def test_failure_counter_starts_at_zero(self) -> None:
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        self.assertEqual(read_failures(gh, "o/core", 14), 0)
+
+    def test_increment_is_per_issue(self) -> None:
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        increment_failure(gh, "o/core", 14)
+        increment_failure(gh, "o/core", 14)
+        self.assertEqual(read_failures(gh, "o/core", 14), 2)
+        # issue B не затронута падением issue A
+        self.assertEqual(read_failures(gh, "o/core", 15), 0)
+
+    def test_success_resets_only_own_counter(self) -> None:
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        increment_failure(gh, "o/core", 14)
+        increment_failure(gh, "o/core", 15)
+        reset_failures(gh, "o/core", 14)
+        self.assertEqual(read_failures(gh, "o/core", 14), 0)
+        self.assertEqual(read_failures(gh, "o/core", 15), 1)
+
+    def test_counter_keeps_other_state_fields(self) -> None:
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        gh.comment(
+            "o/core",
+            14,
+            state_comment({"iteration": 3, "finished": False, "plan": ["шаг"]}),
+        )
+        increment_failure(gh, "o/core", 14)
+        body = gh.comments[14][-1]["body"]
+        self.assertIn('"failures": 1', body)
+        self.assertIn('"iteration": 3', body)
+        self.assertIn('"plan"', body)
+
+    def test_counter_ignores_comments_of_other_users(self) -> None:
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        gh.comments[14] = [
+            {
+                "id": 1,
+                "body": state_comment({"failures": 99}),
+                "user": {"login": "random-user"},
+            }
+        ]
+        self.assertEqual(read_failures(gh, "o/core", 14), 0)
+
+    def test_state_comment_renders_failures(self) -> None:
+        body = state_comment({"failures": 2})
+        self.assertIn("Ошибок подряд в этой задаче: **2**", body)
+
+    def test_thresholds(self) -> None:
+        self.assertEqual(BLOCK_AFTER, 2)
+        self.assertGreater(GLOBAL_PAUSE_AFTER, BLOCK_AFTER)
+
+
+class PublishFailureSemanticsTest(unittest.TestCase):
+    """publish.record_failure: блокируется только своя issue."""
+
+    def _publish(self):
+        import publish.run as prun
+
+        return prun
+
+    def test_record_failure_blocks_only_that_issue(self) -> None:
+        prun = self._publish()
+        gh = FakeGitHub()  # type: ignore[arg-type]
+
+        with mock.patch.object(prun, "increment_failure", side_effect=[1, 2]):
+            prun.record_failure(gh, "o/core", 14, "verify failed")
+            prun.record_failure(gh, "o/core", 14, "verify failed again")
+
+        self.assertIn("harness:blocked", gh.labels.get(14, []))
+        # Глобальная пауза на двух ошибках одной issue НЕ включается:
+        # остальные issue продолжают работать.
+        self.assertNotEqual(gh.variables.get("HARNESS_PAUSED"), "true")
+        # Агрегат для health растёт.
+        self.assertEqual(gh.variables.get("HARNESS_FAILURES"), "2")
+
+    def test_record_failure_keeps_other_issue_untouched(self) -> None:
+        prun = self._publish()
+        gh = FakeGitHub()  # type: ignore[arg-type]
+
+        with mock.patch.object(prun, "increment_failure", side_effect=[1, 1]):
+            prun.record_failure(gh, "o/core", 14, "boom")
+            prun.record_failure(gh, "o/core", 15, "boom")
+
+        self.assertNotIn("harness:blocked", gh.labels.get(14, []))
+        self.assertNotIn("harness:blocked", gh.labels.get(15, []))
+
+
+if __name__ == "__main__":
+    unittest.main()

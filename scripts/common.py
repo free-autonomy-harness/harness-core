@@ -112,6 +112,12 @@ def state_comment(state: dict[str, Any]) -> str:
         lines += ["", "### Замечания к формату state (авто-починка)", ""] + [
             f"- {w}" for w in warnings
         ]
+    if state.get("failures") is not None:
+        try:
+            failures = int(state.get("failures") or 0)
+        except (TypeError, ValueError):
+            failures = 0
+        lines.append(f"- Ошибок подряд в этой задаче: **{failures}**")
     return (
         "\n".join(lines)
         + "\n\n"

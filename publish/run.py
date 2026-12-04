@@ -63,6 +63,12 @@ from scripts.common import (  # noqa: E402
     truthy,
     write_json,
 )
+from scripts.failures import (  # noqa: E402
+    BLOCK_AFTER,
+    GLOBAL_PAUSE_AFTER,
+    increment_failure,
+    reset_failures,
+)
 from verify.run import verify  # noqa: E402
 
 FAILURE_VAR = "HARNESS_FAILURES"
@@ -148,19 +154,31 @@ def record_failure(
         log(f"cannot update issue: {exc}")
 
     try:
+        # P2.1: счётчик ошибок — per issue (в её state-комментарии).
+        # Ошибка в issue A больше не двигает счётчик issue B.
+        failures = increment_failure(core, issue_repo, issue_number)
+        # Глобальная переменная — агрегат для health, не триггер блокировки.
         current = int(core.get_variable(issue_repo, FAILURE_VAR) or "0")
-        failures = current + 1
-        core.set_variable(issue_repo, FAILURE_VAR, str(failures))
-        if failures >= 2:
+        core.set_variable(issue_repo, FAILURE_VAR, str(current + 1))
+        if failures >= BLOCK_AFTER:
             core.add_labels(issue_repo, issue_number, ["harness:blocked"])
-            core.set_variable(issue_repo, PAUSE_VAR, "true")
+            if failures >= GLOBAL_PAUSE_AFTER:
+                # Страховка: одна и та же issue падает третий раз — это уже
+                # похоже на системную поломку, а не на ошибку задачи.
+                core.set_variable(issue_repo, PAUSE_VAR, "true")
             core.comment(
                 issue_repo,
                 issue_number,
-                "## Harness остановлен\n\n"
-                f"Две ошибки подряд (счётчик: {failures}). "
-                "Добавлен `harness:blocked` и `HARNESS_PAUSED=true`. "
-                "Разберите лог и запустите `core / resume`.",
+                "## Harness остановлен для этой задачи\n\n"
+                f"Две ошибки подряд в этой задаче (счётчик: {failures}). "
+                "Добавлен `harness:blocked` — остальные задачи продолжают работу. "
+                "Разберите лог и запустите `core / resume`."
+                + (
+                    " Глобальная пауза `HARNESS_PAUSED=true` включена: "
+                    "третья ошибка в одной задаче."
+                    if failures >= GLOBAL_PAUSE_AFTER
+                    else ""
+                ),
             )
     except HarnessError as exc:
         log(f"cannot update failure counter: {exc}")
@@ -314,7 +332,7 @@ def record_success(
     except HarnessError as exc:
         log(f"cannot finalize issue: {exc}")
     try:
-        core.set_variable(issue_repo, FAILURE_VAR, "0")
+        reset_failures(core, issue_repo, issue_number)
     except HarnessError as exc:
         log(f"cannot reset failure counter: {exc}")
 
@@ -658,7 +676,7 @@ def publish(args: argparse.Namespace) -> int:
             raise HarnessError("verify failed:\n" + details)
 
         if state_only:
-            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            reset_failures(core, issue_repo, args.issue)
             if truthy(str(state.get("finished"))):
                 post_state(
                     core, issue_repo, args.issue, state, iteration,
@@ -748,7 +766,7 @@ def publish(args: argparse.Namespace) -> int:
                         merge={"state": "skipped", "detail": "PR не требуется"},
                         done={"state": "done", "detail": "issue закрыта без PR"},
                     )
-                    core.set_variable(issue_repo, FAILURE_VAR, "0")
+                    reset_failures(core, issue_repo, args.issue)
                     return 0
             transition_to_continue(core, issue_repo, args.issue)
             post_state(
@@ -884,7 +902,7 @@ def publish(args: argparse.Namespace) -> int:
                 merge={"state": "skipped", "detail": "partial result — merge только после полного успеха"},
                 done={"state": "running", "detail": f"итерация {iteration}: частичный результат"},
             )
-            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            reset_failures(core, issue_repo, args.issue)
             dispatch_next_iteration(core, issue_repo, args.issue, iteration)
             log(
                 f"partial result published as PR #{pr.get('number')} "
@@ -922,7 +940,7 @@ def publish(args: argparse.Namespace) -> int:
                 agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
                 done={"state": "running", "detail": f"итерация {iteration} завершена"},
             )
-            core.set_variable(issue_repo, FAILURE_VAR, "0")
+            reset_failures(core, issue_repo, args.issue)
             dispatch_next_iteration(core, issue_repo, args.issue, iteration)
             log(f"iteration {iteration} stored, waiting for next run")
             return 0

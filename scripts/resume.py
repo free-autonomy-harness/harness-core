@@ -18,6 +18,7 @@ from scripts.common import (  # noqa: E402
     truthy,
     upsert_progress,
 )
+from scripts.failures import reset_failures  # noqa: E402
 
 
 def latest_bot_state(api: GitHub, repo: str, issue: int) -> dict | None:
@@ -83,6 +84,13 @@ def main() -> int:
             if label != resume_label:
                 api.remove_label(repo, number, label)
         api.add_labels(repo, number, [resume_label])
+        # Per-issue счётчик ошибок обнуляем вместе с блокировкой: задача
+        # возвращается в очередь как «чистая». Глобальный агрегат сброшен
+        # выше (HARNESS_FAILURES=0).
+        try:
+            reset_failures(api, repo, number)
+        except HarnessError as exc:
+            print(f"[resume] cannot reset failures of #{number}: {exc}", file=sys.stderr)
         upsert_progress(
             api,
             repo,
