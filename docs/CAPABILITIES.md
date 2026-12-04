@@ -125,6 +125,9 @@
 | CV76 | Cost-отчёт по прогону виден в комментарии issue (NVIDIA usage по маршрутам) | `work/scripts/cost_report.py`, `work/scripts/notify.py` | OK |
 | CV77 | Доверенные боты харнеса допущены к запуску агента (`TRUSTED_BOT_AUTHORS` + env `HARNESS_TRUSTED_BOTS`): задачи, созданные тест-юзером, имеют `author_association=NONE` и раньше отклонялись гвардом | `core/scripts/dispatch.py`, `core/tests/test_task_authors.py` | OK |
 | CV78 | Per-issue счётчик ошибок: `failures` в state-комментарии issue; две ошибки блокируют только свою issue (`harness:blocked`), глобальная пауза — только на третьей ошибке в одной issue; `HARNESS_FAILURES` остался агрегатом для health | `core/scripts/failures.py`, `core/publish/run.py`, `core/scripts/resume.py`, `core/scripts/health.py`, `core/tests/test_per_issue_failures.py` | OK |
+| CV79 | Авто-merge SPEC PR: доверенный workflow `manage / spec-merge` (Admin App, `Administration: write`) сливает только PR, меняющие ровно один data-файл `SPEC.md` (guard по списку файлов) — ручной шаг в цикле «done» убран; подтверждено вживую (PR #13 → merged) | `manage-settings/scripts/spec_merge.py`, `manage-settings/.github/workflows/spec-merge.yml`, `work/scripts/test_user.py`, `work/.github/workflows/test-user.yml` | OK |
+| CV80 | FSM саб-ишью: `ensure_parent_alive()` переоткрывает закрытого родителя, пока у него есть открытые дети (лейбл `harness:done` снимается); при закрытии родителя лейбл ставится обратно | `core/scripts/subissues.py`, `work/scripts/test_user.py`, `core/tests/test_subissues.py` | OK |
+| CV81 | Cost/usage не стирается следующим writer'ом: `upsert_state` сохраняет «хвост» state-комментария (cost-отчёт notify); неизвестная цена (`cost_status=unknown`) показывается как «неизвестно», а не как 0 | `core/scripts/common.py`, `work/scripts/cost_report.py`, `core/tests/test_common.py`, `work/tests/test_cost_report.py` | OK |
 
 ## Журнал изменений (только добавлять)
 

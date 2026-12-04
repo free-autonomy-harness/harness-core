@@ -10,6 +10,7 @@ from unittest import mock
 from scripts.subissues import (
     GitHub,
     SubissueError,
+    ensure_parent_alive,
     parent_is_finished,
     render_task_body,
     sync_parent_closure,
@@ -133,6 +134,58 @@ class SyncParentClosureTest(unittest.TestCase):
         self.assertEqual(result["parent_closed"], True)
         self.assertEqual(result["action"], "closed")
         gh.close_issue.assert_not_called()
+
+    def test_closed_parent_gets_done_label(self) -> None:
+        """Симметрия с ensure_parent_alive: закрытый родитель снова «done»."""
+        gh = self._gh([{"state": "closed"}])
+        sync_parent_closure(gh, "o/r", 7)
+        gh.add_label.assert_called_once_with("o/r", 7, "harness:done")
+
+
+class EnsureParentAliveTest(unittest.TestCase):
+    """A4 (FSM): родитель живёт, пока есть открытые саб-ишью."""
+
+    def _gh(self, children: list[dict], parent_state: str = "open") -> mock.Mock:
+        gh = mock.Mock(spec=GitHub)
+        gh.list_sub_issues.return_value = children
+        gh.get_issue.return_value = {"number": 7, "state": parent_state}
+        gh.get_issue_state.side_effect = lambda issue: issue["state"]
+        return gh
+
+    def test_closed_parent_with_open_child_is_reopened(self) -> None:
+        gh = self._gh([{"state": "open"}], parent_state="closed")
+        result = ensure_parent_alive(gh, "o/r", 7)
+        self.assertTrue(result["reopened"])
+        self.assertEqual(result["action"], "reopened")
+        self.assertEqual(result["open_children"], 1)
+        gh.reopen_issue.assert_called_once_with("o/r", 7)
+        gh.remove_label.assert_called_once_with("o/r", 7, "harness:done")
+
+    def test_open_parent_is_kept(self) -> None:
+        gh = self._gh([{"state": "open"}], parent_state="open")
+        result = ensure_parent_alive(gh, "o/r", 7)
+        self.assertFalse(result["reopened"])
+        self.assertEqual(result["action"], "kept_open")
+        gh.reopen_issue.assert_not_called()
+
+    def test_all_children_closed_keeps_parent_closed(self) -> None:
+        gh = self._gh([{"state": "closed"}], parent_state="closed")
+        result = ensure_parent_alive(gh, "o/r", 7)
+        self.assertFalse(result["reopened"])
+        self.assertEqual(result["action"], "closed_parent")
+        gh.reopen_issue.assert_not_called()
+
+    def test_no_children_is_noop(self) -> None:
+        gh = self._gh([], parent_state="closed")
+        result = ensure_parent_alive(gh, "o/r", 7)
+        self.assertEqual(result["action"], "no_children")
+        gh.reopen_issue.assert_not_called()
+
+    def test_missing_done_label_does_not_break_reopen(self) -> None:
+        gh = self._gh([{"state": "open"}], parent_state="closed")
+        gh.remove_label.side_effect = SubissueError("GitHub API 404")
+        result = ensure_parent_alive(gh, "o/r", 7)
+        self.assertTrue(result["reopened"])
 
 
 class GitHubHttpTest(unittest.TestCase):

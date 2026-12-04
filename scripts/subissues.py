@@ -120,6 +120,22 @@ class GitHub:
         """Закрыть issue: PATCH /repos/{repo}/issues/{number} (state=closed)."""
         return self._request("PATCH", f"/repos/{repo}/issues/{number}", {"state": "closed"})
 
+    def reopen_issue(self, repo: str, number: int) -> dict[str, Any]:
+        """Переоткрыть issue: PATCH ... (state=open)."""
+        return self._request("PATCH", f"/repos/{repo}/issues/{number}", {"state": "open"})
+
+    def add_label(self, repo: str, number: int, name: str) -> Any:
+        """Добавить лейбл: POST /repos/{repo}/issues/{number}/labels."""
+        return self._request(
+            "POST", f"/repos/{repo}/issues/{number}/labels", {"labels": [name]}
+        )
+
+    def remove_label(self, repo: str, number: int, name: str) -> Any:
+        """Снять лейбл: DELETE /repos/{repo}/issues/{number}/labels/{name}."""
+        return self._request(
+            "DELETE", f"/repos/{repo}/issues/{number}/labels/{name}"
+        )
+
     @staticmethod
     def get_issue_state(issue: dict[str, Any]) -> str:
         """Состояние issue ('open'/'closed') из тела ответа API."""
@@ -183,6 +199,55 @@ def render_task_body(task: dict[str, Any], *, parent_repo: str, parent_number: i
     return "\n".join(lines) + "\n"
 
 
+def ensure_parent_alive(
+    gh: GitHub,
+    repo: str,
+    parent_number: int,
+    *,
+    done_label: str = "harness:done",
+) -> dict[str, Any]:
+    """Переоткрыть родителя, пока у него есть открытые дети (A4, FSM).
+
+    Жизненный цикл: тестирующий юзер находит расхождение и создаёт задачу
+    как саб-ишью. Если родитель к этому моменту закрыт (`harness:done`), он
+    переоткрывается: **родитель живёт, пока есть открытые саб-ишью**
+    (1 уровень глубины). Лейбл `harness:done` снимается — иначе диспетчер
+    будет считать задачу завершённой.
+
+    Возвращает сводку:
+      {"children": N, "open_children": M, "reopened": bool, "action": ...}
+    action: "reopened" — родитель был закрыт и переоткрыт;
+    "kept_open" — родитель уже открыт; "no_children" — детей нет;
+    "closed_parent" — все дети закрыты, родитель закрыт ( reopen не нужен).
+    """
+    children = gh.list_sub_issues(repo, parent_number)
+    open_children = sum(1 for child in children if _state(child) != "closed")
+    summary: dict[str, Any] = {
+        "children": len(children),
+        "open_children": open_children,
+        "reopened": False,
+        "action": "kept_open",
+    }
+    if not children:
+        summary["action"] = "no_children"
+        return summary
+    if open_children == 0:
+        summary["action"] = "closed_parent"
+        return summary
+    parent = gh.get_issue(repo, parent_number)
+    if _state(parent) == "closed":
+        gh.reopen_issue(repo, parent_number)
+        summary["reopened"] = True
+        summary["action"] = "reopened"
+    if done_label:
+        try:
+            gh.remove_label(repo, parent_number, done_label)
+        except SubissueError:
+            # лейбла может не быть — это не повод падать
+            pass
+    return summary
+
+
 def sync_parent_closure(gh: GitHub, repo: str, parent_number: int) -> dict[str, Any]:
     """Синхронизировать закрытие родителя с состоянием его саб-ишью.
 
@@ -213,6 +278,11 @@ def sync_parent_closure(gh: GitHub, repo: str, parent_number: int) -> dict[str, 
     parent = gh.get_issue(repo, parent_number)
     if _state(parent) != "closed":
         gh.close_issue(repo, parent_number)
+        # Симметрия с ensure_parent_alive: закрытый родитель снова «done».
+        try:
+            gh.add_label(repo, parent_number, "harness:done")
+        except SubissueError:
+            pass
     summary["parent_closed"] = True
     summary["action"] = "closed"
     return summary
