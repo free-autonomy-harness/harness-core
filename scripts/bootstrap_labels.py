@@ -30,6 +30,7 @@ LABELS = {
     "allow-tests": "Разрешить менять tests",
     "allow-deps": "Разрешить менять dependency-файлы",
     "target:sandbox": "Target: sandbox",
+    "target:lab": "Target: lab (harness-lab)",
     "target:core": "Target: core",
 }
 
