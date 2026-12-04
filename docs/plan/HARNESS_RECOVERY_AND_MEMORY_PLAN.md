@@ -752,9 +752,26 @@ held-out задачах; вывод зафиксирован в этом пла�
 >    в плане создания (один README через Contents API, идемпотентно,
 >    только mode=create).
 > Подготовлены `core/targets/lab.yml` (merged `core@1f868ad`) и блок
-> `settings.yml` (merged `manage-settings@376d571`). **Осталось:** довести
-> исправления repo-new, первый зелёный PR по #16, затем доверенный
-> `core / scaffold` Pages-workflow.
+> `settings.yml` (merged `manage-settings@376d571`).
+>
+> **Прогресс 2026-12-04 (вечер):**
+> - исправление размещения issue смержено (`core@4e17d04`,
+>   `manage-settings@5701a5b`): `plan_repo_bootstrap(..., issue_repo=...)`,
+>   шаг `first_issue` создаёт задачу в `<org>/harness-core` с
+>   `target:<alias>`; регрессии: core 262, manage-settings 97 тестов;
+> - пустой репо: доверенный bootstrap-коммит README
+>   (`harness-lab@9945400c`, тот же контент, что задаст `initial_commit` в
+>   repo-new — шаг в работе у сабагента);
+> - protection применена (`harness/verify` + `external/verify`,
+>   manage run `47391621543`); Pages-сайт создан (App не умеет create —
+>   403 «Resource not accessible by integration», update умеет), build_type
+>   `workflow` синхронизирован `manage / settings` (run `47393500023`);
+> - задача #16 переведена `harness:backlog` → `harness:task` — **агент
+>   поехал** (run `47394058130`, «agent lab issue-16», base `9945400c`).
+>
+> **Осталось:** зелёный PR по #16 → merge → доверенный `core / scaffold`
+> Pages-workflow (теперь у target есть `package.json` после первой задачи) →
+> деплой → `initial_commit` в repo-new для будущих create.
 
 - `core / repo-new` (доверенный): создать репо (App, Administration: write —
   владелец согласился) → manage-settings (protection, Pages, лейблы) →
