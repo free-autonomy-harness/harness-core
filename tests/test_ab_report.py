@@ -53,6 +53,20 @@ class AbReportTest(unittest.TestCase):
         self.assertEqual(derive_mode({"enabled": False, "shadow": False}), "baseline")
         self.assertEqual(derive_mode({"enabled": False, "shadow": True}), "shadow")
         self.assertEqual(derive_mode({"enabled": True, "shadow": True}), "retrieved")
+        self.assertEqual(
+            derive_mode({"playbook": True, "shadow": False, "enabled": False}),
+            "playbook",
+        )
+        # Shadow означает «prompt не менять»: даже включённый playbook не должен
+        # превращать такой прогон в отдельный экспериментальный режим.
+        self.assertEqual(
+            derive_mode({"playbook": True, "shadow": True, "enabled": False}),
+            "shadow",
+        )
+        self.assertEqual(
+            derive_mode({"playbook": True, "shadow": False, "enabled": True}),
+            "retrieved",
+        )
 
     def test_report_groups_modes_and_aggregates(self) -> None:
         make_run(self.dir, "run-baseline", status="success", memory={})
@@ -78,6 +92,22 @@ class AbReportTest(unittest.TestCase):
         self.assertEqual(report["by_mode"]["retrieved"]["revert_rate"], 1.0)
         self.assertEqual(report["rows"][0]["api_calls"], 3)
         self.assertEqual(report["rows"][0]["wall_time_s"], 91.0)
+
+    def test_playbook_mode_has_own_aggregate_and_digest(self) -> None:
+        make_run(
+            self.dir,
+            "run-playbook",
+            status="success",
+            memory={"playbook": True, "shadow": False, "enabled": False,
+                    "playbook_sha256": "abc123"},
+        )
+        report = build_report(self.dir, None)
+        self.assertEqual(report["rows"][0]["mode"], "playbook")
+        self.assertEqual(report["rows"][0]["playbook_sha256"], "abc123")
+        self.assertEqual(report["by_mode"]["playbook"]["runs"], 1)
+        self.assertEqual(report["by_mode"]["baseline"]["runs"], 0)
+        markdown = render_markdown(report)
+        self.assertIn("| playbook | 1 |", markdown)
 
     def test_empty_memory_json_is_baseline_and_missing_run_skipped(self) -> None:
         make_run(self.dir, "run-1", status="success", memory=None)

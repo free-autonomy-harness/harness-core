@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""P1.3: A/B-отчёт по режимам structured memory (baseline/shadow/retrieved).
+"""P1.3: A/B-отчёт по режимам памяти (baseline/shadow/playbook/retrieved).
 
 Вход — каталог с выгрузками артефактов прогонов: один подкаталог на прогон,
 внутри `meta.json` и опционально `memory.json`/`usage.json`. Факт публикации
@@ -12,8 +12,11 @@
 
 Режим прогона выводится из `memory.json` (его пишет fetch_issue):
 - `retrieved` — enabled=true (уроки в промпте);
-- `shadow`    — shadow=true, enabled=false (отчёт пишется, prompt не менялся);
-- `baseline`  — оба выключены или memory.json отсутствует (prompt byte-identical).
+- `playbook`  — playbook=true, shadow=false, enabled=false (статические правила
+  в промпте, снапшот не читается);
+- `shadow`    — shadow=true, enabled=false (отчёт пишется, prompt не менялся;
+  это также playbook+shadow, где правила намеренно не попали в prompt);
+- `baseline`  — все режимы выключены или memory.json отсутствует.
 """
 from __future__ import annotations
 
@@ -29,14 +32,19 @@ if str(ROOT) not in sys.path:
 
 from scripts.usage import aggregate, number  # noqa: E402
 
-MODES = ("baseline", "shadow", "retrieved")
+MODES = ("baseline", "shadow", "playbook", "retrieved")
 
 
 def derive_mode(memory: dict[str, Any]) -> str:
     enabled = bool(memory.get("enabled"))
     shadow = bool(memory.get("shadow"))
+    playbook = bool(memory.get("playbook"))
     if enabled:
         return "retrieved"
+    # playbook+shadow не меняет prompt и поэтому остаётся shadow-прогоном,
+    # а не отдельным экспериментальным режимом.
+    if playbook and not shadow:
+        return "playbook"
     if shadow:
         return "shadow"
     return "baseline"
@@ -73,6 +81,8 @@ def summarize_run(run_dir: Path, outcomes: dict[str, Any]) -> dict[str, Any] | N
         "cost_usd": usage["totals"]["estimated_cost_usd"],
         "lessons_selected": len(memory.get("lesson_ids") or []),
         "lessons_skipped": sum(int(v) for v in skipped.values()),
+        "playbook": bool(memory.get("playbook")),
+        "playbook_sha256": str(memory.get("playbook_sha256") or ""),
         "merged": outcomes.get(run_dir.name, {}).get("merged"),
         "reverted": outcomes.get(run_dir.name, {}).get("reverted"),
         "pr_iterations": outcomes.get(run_dir.name, {}).get("iterations"),
@@ -133,7 +143,7 @@ def build_report(artifact_dir: Path, outcomes_path: Path | None) -> dict[str, An
 
 
 def render_markdown(report: dict[str, Any]) -> str:
-    lines = ["# A/B: structured memory (baseline vs shadow vs retrieved)", ""]
+    lines = ["# A/B: память агента (baseline vs shadow vs playbook vs retrieved)", ""]
     lines.append("| режим | прогонов | merge rate | revert rate | avg attempts | avg wall, с | cost, $ | уроков в промпте |")
     lines.append("|---|---|---|---|---|---|---|---|")
     for mode, agg in report["by_mode"].items():
