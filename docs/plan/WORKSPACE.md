@@ -1,0 +1,117 @@
+# free-autonomy-harness
+
+> **Где лежит:** этот обзор версионируется в репозитории `core`
+> (`core/docs/plan/WORKSPACE.md`); в корне workspace — символическая ссылка.
+
+Автономный harness на GitHub Actions + Hermes: один issue = одна многошаговая
+задача, результат — цепочка PR, состояние между прогонами хранится в issue.
+Итерации «N/7» убраны: продолжение задачи — `harness:continue`, параллельная
+работа — саб-ишью.
+
+Отдельные репозитории:
+
+| Каталог | Роль |
+|---|---|
+| `core/` | диспетчер, guard/verify, publish/merge/revert, дневной цикл, docs |
+| `work/` | Hermes worker, model chain, patch artifact, тестирующий юзер |
+| `sandbox/` | пустой target для первого сквозного прогона |
+| `manage-settings/` | настройки GitHub (ветки, protection, рабочие ветки по задачам), создание репо, **права Admin App** |
+| `verify/` | внешний проверяющий `external / verify`, отдельный репозиторий |
+
+## Как это работает
+
+1. Issue с `harness:task` и `target:<alias>` попадает в очередь.
+2. `core/dispatch` выбирает старейшую задачу и запускает `work/agent`; для
+   продолжения берёт base из ветки `harness/issue-N-continue`.
+3. Hermes работает в Docker по chain из пяти маршрутов NVIDIA NIM:
+   `moonshotai/kimi-k3.1-pro` (2 ч), затем `mistralai/mistral-large-4-1t-a52b` (1,5 ч),
+   `z-ai/glm-5.3-flash` (1 ч), `minimaxai/minimax-m3.1-flash` (1 ч) и
+   `nvidia/nemotron-3.5-super-vl-120b-a12b` (1 ч). Перед каждым основным вызовом
+   выполняется отдельный `2+2` preflight (до 5 минут); при неудаче маршрут пропускается.
+   Следующая модель получает накопленные правки и ограниченный redacted handoff.
+   Сабагенты используют тот же `model_chain.json` и порядок fallback, но таймаут
+   конкретного subagent-запроса. Точные ID подставляются в prompt.
+4. `work/agent` прогоняет verify-команды манифеста и отдаёт artifact
+   (`meta.json`, `patch.diff`, логи) без `node_modules`/`dist`.
+5. `work/notify` передаёт artifact в `core/publish`; structured route diagnostics
+   сохраняет реальные причины fallback (HTTP error, calls, duration), а не хвост prompt.
+6. `core/publish` применяет патч в чистом clone на base SHA, гоняет guard/verify,
+   создаёт PR, ставит `harness/verify`, dispatch'ит `external / verify`,
+   публикует state итерации комментарием; при `finished=true` и снятом dry-run
+   делает squash merge. `external / verify` автоматически обнаруживает Node/Vite
+   profile: `npm ci`, typecheck, unit tests, production build и trusted Playwright
+   против `vite preview`; для post-deploy поддерживается `verify-live` с `live_url`.
+7. Ошибка -> revert + issue; две подряд -> pause, снимаемый `core / resume`.
+
+## Автономный режим (24/7)
+
+- `core / daily` (cron 06:00 UTC, плюс ручной запуск) — без участия человека:
+  дайджест в дневник (`harness-core#15`), dispatch **тестирующего юзера** по
+  живым проектам из `core/targets`, продвижение одного `harness:backlog` →
+  `harness:task` (кап 1/день/проект), wake dispatch. GitHub в этом org будит
+  cron с задержкой 1–2 ч — норма для его планировщика.
+- `work / test-user` — тестирующий юзер как **отдельный LLM-вызов**: скриншоты
+  живого сайта (desktop+mobile) + изначальное ишью → вердикт
+  `done/continue/new_tasks`. Находки становятся задачами (`harness:backlog` +
+  саб-ишью родителя); после `done` требования переезжают в `SPEC.md` target-репо
+  и надзор идёт от спецификации.
+- `manage / app-permissions` (cron 05:17 UTC + ручной) — **самопроверка прав
+  GitHub App**: снимает факт (JWT установки + практические пробы), сравнивает с
+  файлом-источником `manage-settings/bootstrap/app-manifest.yml` и пишет отчёт
+  в дневник. Новые права выдаются в UI GitHub руками, но владельца не нужно
+  дёргать за каждым новым permission.
+- `manage / repo-new` — создание/удаление репо под задачу (`mode=test` — смоук
+  с удалением, `mode=create` — боевой, `mode=delete` — чистка сирот).
+- Токены App берут **все права установки** (в шагах `create-github-app-token`
+  права не перечисляются) — новое выданное право подхватывается сразу, без
+  правки workflow.
+
+## Права GitHub App — один файл
+
+Источник истины по правам Admin App — `manage-settings/bootstrap/app-manifest.yml`:
+
+- `default_permissions` — что выдано App;
+- `required_permissions` — без чего харнес не работает
+  (`administration`, `contents`, `issues`, `variables`);
+- `permission_usage` — где какое право нужно;
+- `installation` — owner и доступ к репозиториям.
+
+Права выдаются в UI GitHub руками (это нельзя сделать через API), но harness
+сам снимает факт и рапортует в дневник — «не спрашивать каждый раз» обеспечено
+файлом + автопроверкой, а не памятью владельца.
+
+## Быстрый старт
+
+Полная установка: [`core/docs/bootstrap.md`](core/docs/bootstrap.md).
+
+Коротко:
+
+1. Создать repos `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
+2. Создать GitHub App `free-autonomy-harness-bot` и установить на все четыре.
+3. Сделать `APP_ID`/`APP_PRIVATE_KEY` организационными secrets (All repositories);
+   модельный ключ `NVIDIA_API_KEY` — в `harness-work`.
+4. В `harness-core`: variable `HARNESS_VERIFY_REPO=OWNER/harness-verify`.
+5. Создать labels (`core/scripts/bootstrap_labels.py`).
+6. Настроить branch protection через `manage / settings`.
+7. Запустить `work / check-models`.
+8. С `HARNESS_DRY_RUN=true` создать issue `[sandbox] Add README` и запустить
+   `core / dispatch`; для merge использовать `core / publish` с `force_merge=true`.
+
+## Локальная проверка
+
+```bash
+cd core && python3 -m unittest discover -s tests -v && python3 scripts/check_config.py
+cd ../work && python3 -m unittest discover -s tests -v
+cd ../verify && python3 -m unittest discover -s tests -v && python3 -m py_compile scripts/*.py
+```
+
+## Документация
+
+- [`core/docs/architecture.md`](core/docs/architecture.md)
+- [`core/docs/operations.md`](core/docs/operations.md)
+- [`core/docs/security.md`](core/docs/security.md)
+- [`core/docs/bootstrap.md`](core/docs/bootstrap.md)
+- [`core/docs/CAPABILITIES.md`](core/docs/CAPABILITIES.md) — реестр возможностей (append-only)
+- [`manage-settings/README.md`](manage-settings/README.md) — настройки GitHub, права App, создание репо
+- [`verify/README.md`](verify/README.md)
+- [`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`](HARNESS_RECOVERY_AND_MEMORY_PLAN.md) — план после инцидента Loading AI Chat и критерии его выполнения

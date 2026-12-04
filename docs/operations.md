@@ -45,10 +45,18 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 
 ## Ежедневно
 
+- **Автоматически (без человека):** `core / daily` по cron 06:00 UTC — дайджест в
+  дневник (`harness-core#15`), dispatch тестирующего юзера по живым проектам,
+  продвижение одного `harness:backlog` → `harness:task` (кап 1/день/проект).
+  GitHub в этом org будит cron с задержкой 1–2 ч — это норма, не инцидент.
 - Проверить `harness:blocked` и `HARNESS_PAUSED`.
 - Посмотреть `core / selftest` и `work / check-models`.
 - Проверить usage/стоимость: `python scripts/usage.py --dir <artifact>`.
 - Убедиться, что dispatch не пропускает cron (история `core / dispatch`).
+- Права Admin App: `manage / app-permissions` (cron 05:17 UTC + ручной) сам
+  снимает факт и пишет отчёт в дневник — если в отчёте «не хватает прав»,
+  новое право выдаётся в UI GitHub руками, но **спрашивать владельца не
+  нужно**: достаточно, чтобы он сделал это один раз.
 
 ## Ручные workflow
 
@@ -95,6 +103,12 @@ GH_TOKEN=... python scripts/notify.py \
 | `harness:active` завис, notify потерян | watchdog снимет active/task/continue и поставит failed после `WATCHDOG_MINUTES` (по умолчанию 450 мин); затем разобрать run и сделать manual retry |
 | Kernel PR ждёт approve | merge вручную, затем закрыть issue |
 | Dry-run PR | проверить diff, перезапустить publish с `force_merge=true` |
+| Задача отклонена: `author_association=NONE` | автор — не участник org. Для живых людей это нормальный отказ. Если задачу создал **наш бот** (тест-юзер, manage App), авторство должно проходить: список доверенных ботов в `core/scripts/dispatch.py` (`TRUSTED_BOT_AUTHORS` + env `HARNESS_TRUSTED_BOTS`) |
+| `Неизвестный target '<alias>'` | задача не называет проект: alias берётся из лейбла `target:<alias>` (или из заголовка `[<alias>] ...`). Задачи тест-юзера обязаны получать alias из `core/targets` — workflow `work / test-user` принимает input `target_alias` |
+| SPEC PR падает с HTTP 422 | обновление уже существующего `SPEC.md` требует blob `sha`. `work/scripts/test_user.py` берёт стабильную ветку `harness/spec-<исходное ишью>`, сам читает `sha`, не создаёт PR, если содержимое совпадает или открытый PR уже есть |
+| `manage / settings` падает на «Upgrade to GitHub Pro» | приватное репо в бесплатной org: branch protection недоступна. Пропуск этого репо (остальное применяется) — `manage-settings/scripts/apply.py`; смоук-репо `harness-test-*` исключены через `exclude_prefixes` |
+| `manage / repo-new` падает на переменных | `/repos/{repo}/actions/variables` требует репозиторного права **Variables**, а не Actions. Переменные — fail-soft (пропуск с причиной), создание репо не падает |
+| Права App кажутся «выданными», но шаги 403 | права установки читаются через JWT (`GET /app/installations`) или практическими пробами; `GET /installation` для installation-токена не существует (404). Факт снимает `manage / app-permissions` (отчёт в дневник) |
 
 ## Переменные состояния
 
