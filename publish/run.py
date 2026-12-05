@@ -960,6 +960,9 @@ def publish(args: argparse.Namespace) -> int:
                             issue_repo,
                             args.issue,
                             merge={"state": "skipped", "detail": "PR не требуется"},
+                            # Живой баг аудита: этап deploy оставался "running"
+                            # от прошлого прогона и висел в уже закрытом issue.
+                            deploy={"state": "skipped", "detail": "деплой не запускался (закрытие без PR)"},
                             done={"state": "done", "detail": "issue закрыта без PR"},
                         )
                         reset_failures(core, issue_repo, args.issue)

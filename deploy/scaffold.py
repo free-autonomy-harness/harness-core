@@ -88,12 +88,14 @@ jobs:
 @@BASECHECK@@      - uses: actions/configure-pages@v5
         with:
           # Создаёт сайт, если его нет (GITHUB_TOKEN с pages: write здесь
-          # справляется — сайт появился после первого прогона). Source на
-          # Actions (build_type=workflow) этим шагом НЕ переключить:
-          # configure-pages@v5 не имеет build_type, а PUT /pages от
-          # GITHUB_TOKEN даёт 403 (проверено вживую, run 47558712228).
-          # build_type выставляет manage / settings (PUT от installation-токена
-          # App с pages: write — для него update работает) после первого scaffold.
+          # справляется — сайт появился после первого прогона, run 47555813657).
+          # Source на Actions (build_type=workflow) этим шагом НЕ переключить:
+          # у configure-pages@v5 нет такого параметра, а PUT /pages от
+          # GITHUB_TOKEN даёт 403 (run 47558712228). App installation-токен
+          # обновляет /pages только для сайтов, созданных самим App (sandbox);
+          # для сайта, созданного GITHUB_TOKEN, App тоже 403 (run 47560168121).
+          # Поэтому build_type=workflow для нового target — разовый шаг
+          # оператора (PAT), дальше manage / settings держит его сам.
           enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:

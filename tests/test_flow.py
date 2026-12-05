@@ -291,11 +291,20 @@ class FlowTest(unittest.TestCase):
             mock.patch.object(publish_run, "verify_in_copy", return_value={"ok": True, "checks": []}),
             mock.patch.object(publish_run, "find_open_pr", return_value=None),
             mock.patch.object(publish_run, "post_state"),
-            mock.patch.object(publish_run, "upsert_progress"),
+            mock.patch.object(publish_run, "upsert_progress") as up,
         ):
             self.assertEqual(publish_run.publish(args), 0)
         core.add_labels.assert_any_call("o/core", 9, ["harness:done"])
         core.close_issue.assert_called_once_with("o/core", 9)
+        # Живой баг аудита CAPABILITIES: этап deploy не должен остаться
+        # "running" от прошлого прогона в уже закрытом issue.
+        deploy_states = [
+            call.kwargs["deploy"]["state"]
+            for call in up.call_args_list
+            if "deploy" in call.kwargs
+        ]
+        self.assertTrue(deploy_states, "ожидался этап deploy в progress")
+        self.assertEqual(deploy_states, ["skipped"] * len(deploy_states))
 
     def test_state_only_final_recovers_accumulated_branch_as_pr(self) -> None:
         """Код на continue-ветке не теряется: publish сам открывает PR и мержит."""
