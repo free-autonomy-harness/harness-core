@@ -139,6 +139,9 @@ _LIVE_SCOPE_RE = re.compile(
     r"|\b(?:production|live)\s+(?:url|site|environment)\b"
     r"|\bжив(?:ой|ом|ая|ую)\s+(?:сайт|url|сред\w*)"
 )
+# Флаги исключения путей не являются проверкой: `--exclude-dir=coverage`
+# в secret-scan не делает команду coverage-проверкой.
+_PATH_FLAGS_RE = re.compile(r"--(?:exclude(?:-dir)?|ignore(?:-path)?)=[^\s'\"]+")
 
 
 def _normalize(text: str) -> str:
@@ -166,8 +169,9 @@ def _matching_kinds(text: str, patterns: tuple[tuple[str, re.Pattern[str]], ...]
 
 def _check_kinds(check: str) -> set[str]:
     """Виды выполненной проверки; unit-coverage закрывает сразу два вида."""
-    return _matching_kinds(check, _COMMAND_PATTERNS) | _matching_kinds(
-        check, _KEYWORD_PATTERNS
+    cleaned = _PATH_FLAGS_RE.sub(" ", str(check))
+    return _matching_kinds(cleaned, _COMMAND_PATTERNS) | _matching_kinds(
+        cleaned, _KEYWORD_PATTERNS
     )
 
 

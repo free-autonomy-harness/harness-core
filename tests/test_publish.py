@@ -220,6 +220,56 @@ class PublishTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertIn("external/verify", message)
 
+    def test_wait_for_checks_ignores_stale_external_success(self) -> None:
+        """Retry того же SHA: старый external success не должен закрывать merge."""
+        api = mock.Mock()
+        api.combined_status.return_value = {
+            "statuses": [
+                {"context": "harness/verify", "state": "success"},
+                {
+                    "context": "external/verify",
+                    "state": "success",
+                    "created_at": "2026-12-05T11:58:25Z",
+                },
+            ]
+        }
+        api.check_runs.return_value = []
+        with mock.patch("publish.pr.time.sleep"):
+            ok, message = wait_for_checks(
+                api,
+                "org/repo",
+                "abc",
+                require_native_ci=False,
+                require_external=True,
+                external_since="2026-12-05T12:00:58Z",
+                timeout=0.01,
+            )
+        self.assertFalse(ok)
+        self.assertIn("external/verify", message)
+
+    def test_wait_for_checks_accepts_fresh_external_success(self) -> None:
+        api = mock.Mock()
+        api.combined_status.return_value = {
+            "statuses": [
+                {"context": "harness/verify", "state": "success"},
+                {
+                    "context": "external/verify",
+                    "state": "success",
+                    "created_at": "2026-12-05T12:01:37Z",
+                },
+            ]
+        }
+        api.check_runs.return_value = []
+        ok, message = wait_for_checks(
+            api,
+            "org/repo",
+            "abc",
+            require_native_ci=False,
+            require_external=True,
+            external_since="2026-12-05T12:00:58Z",
+        )
+        self.assertTrue(ok, message)
+
     def test_find_open_pr_reuses_same_head_and_base(self) -> None:
         api = mock.Mock()
         api.list_pulls.return_value = [

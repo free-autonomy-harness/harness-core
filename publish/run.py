@@ -1048,13 +1048,14 @@ def publish(args: argparse.Namespace) -> int:
             log(f"cannot post verify report to PR: {exc}")
 
         verify_repo = env("VERIFY_REPO") or ""
+        external_since = None
         if external_enabled:
             # На одном SHA мог остаться external/verify=failure от прошлого
             # прогона (retry publish того же коммита). Сбрасываем в pending до
             # dispatch, иначе wait_for_checks увидит stale failure и упадёт
             # мгновенно, не дождавшись новой проверки.
             try:
-                set_status(
+                pending = set_status(
                     target_api,
                     target_repo,
                     head,
@@ -1063,6 +1064,7 @@ def publish(args: argparse.Namespace) -> int:
                     publish_url,
                     context=EXTERNAL_CONTEXT,
                 )
+                external_since = str((pending or {}).get("created_at") or "") or None
             except HarnessError as exc:
                 log(f"cannot reset external verify status: {exc}")
             GitHub(env("VERIFY_TOKEN") or "").post(
@@ -1193,6 +1195,7 @@ def publish(args: argparse.Namespace) -> int:
             head,
             require_native_ci=bool(manifest.get("require_native_ci", True)),
             require_external=external_enabled,
+            external_since=external_since,
             timeout=int(env("VERIFY_WAIT_SECONDS", "600")),
         )
         if not ok:

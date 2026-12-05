@@ -115,8 +115,8 @@ def set_status(
     target_url: str | None = None,
     *,
     context: str = CONTEXT,
-) -> None:
-    api.create_status(repo, sha, context, state, description, target_url)
+) -> dict[str, Any]:
+    return api.create_status(repo, sha, context, state, description, target_url)
 
 
 def wait_for_checks(
@@ -128,8 +128,15 @@ def wait_for_checks(
     timeout: int = 600,
     poll: int = 15,
     require_external: bool = False,
+    external_since: str | None = None,
 ) -> tuple[bool, str]:
-    """Дождаться harness/verify, external/verify и нативного CI. Вернуть (ok, reason)."""
+    """Дождаться harness/verify, external/verify и нативного CI. Вернуть (ok, reason).
+
+    ``external_since`` — ISO-время выставленного pending-статуса. Старый
+    external/verify на том же SHA (retry publish) игнорируется: иначе
+    combined status может ещё отдавать прошлый success/failure, пока новая
+    проверка не опубликовала свой статус.
+    """
     deadline = time.monotonic() + timeout
     last = "no checks yet"
     while time.monotonic() < deadline:
@@ -139,6 +146,10 @@ def wait_for_checks(
             (s for s in statuses.get("statuses", []) if s.get("context") == EXTERNAL_CONTEXT),
             None,
         )
+        if external_since and external:
+            created = str(external.get("created_at") or "")
+            if created and created < external_since:
+                external = None
         checks = api.check_runs(repo, sha)
         native = [c for c in checks if c.get("name") != CONTEXT]
 

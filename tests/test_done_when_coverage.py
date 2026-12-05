@@ -173,6 +173,18 @@ class DoneWhenMatchingTest(unittest.TestCase):
         self.assertTrue(check_covers("node-vite:unit-coverage", "Покрытие тестами"))
         self.assertFalse(check_covers("build", "Обновить описание релиза"))
 
+    def test_check_covers_ignores_exclude_dir_coverage(self) -> None:
+        """`--exclude-dir=coverage` в secret-scan — не coverage-проверка."""
+        secret_scan = (
+            "if grep -RInE 'KEY|TOKEN' --exclude-dir=.git "
+            "--exclude-dir=node_modules --exclude-dir=coverage . ; "
+            "then echo found; exit 1; fi"
+        )
+        self.assertFalse(check_covers(secret_scan, "Покрытие тестами"))
+        self.assertTrue(
+            check_covers("npm run test:coverage", "Покрытие тестами")
+        )
+
     def test_build_coverage_covered_and_uncovered(self) -> None:
         items = parse_done_when(
             "## Done when\n- npm run build\n- unit tests\n- lint\n"
