@@ -697,7 +697,34 @@ held-out задачах; вывод зафиксирован в этом пла�
 **Критерий:** задача на ≥3 шага создаёт 3 саб-ишью, каждая доходит до merge
 независимо; родитель закрыт автоматически после последней.
 
-### [~] A5. Создание репо под задачу
+### [x] A5. Создание репо под задачу
+
+> **Живой финал 2026-12-05 — зелёный end-to-end.** `harness-lab` создан
+> `manage / repo-new --mode create`, учредительная задача — `harness-core#16`
+> (`target:lab`): агент (run `47512937843`) → publish recovery-ветки →
+> PR `harness-lab#7` **смержен** (run `47517648681`, merge sha `5711c924af`),
+> повторный publish `47555323710` закрыл #16 `harness:done`. Scaffolds
+> `47555703476`/`47558603671`/`47559775658` доставили deploy workflow PR
+> #8/#9/#10 (merged). Деплой run `47560578054` success; live URL
+> `https://free-autonomy-harness.github.io/harness-lab/` отдаёт собранный
+> `dist` (`/harness-lab/assets/index-*.js`); внешний `verify-live`
+> run `47560905043` → `external/verify=success` на main `26dcbf0f1bae`.
+> Найденные живые баги (все с регрессиями, см. CV92–CV97): bootstrap-issue
+> в target-репо, пустой репо без main, профили в промпте агента, формат
+> `--verify-json`, чат-наследие smoke, потеря кода в state-only финале,
+> stale external/verify при retry, зависание deployment gate до первого
+> scaffold, squash-merge не распознавался как «слито», legacy Pages source.
+>
+> **Окружение vs harness:** код в target-репо — только через PR харнеса
+> (publish/scaffold); руками оператора — только разовое создание Pages-сайта
+> и `build_type` (см. ниже), т.к. ни App, ни GITHUB_TOKEN не могут этого
+> сами. App installation-токен: `POST /pages` = 403 всегда; сайт, созданный
+> GITHUB_TOKEN (configure-pages enablement), для App недоступен (GET/PUT
+> /pages = 403, живой run `47560168121`), а GITHUB_TOKEN не может
+> `PUT /pages` (403, run `47558712228`). Поэтому порядок: оператор один раз
+> создаёт сайт (PAT) → `manage / settings` держит `build_type=workflow`
+> (для lab выставлен PAT'ом владельца после первого scaffold; sandbox —
+> через manage run `47393500023`).
 
 > **Живой смоук 2026-12-04 — зелёный** (`manage-settings@90e760c`, run
 > `47283769069`): `manage / repo-new` с `mode=test` создал
@@ -813,14 +840,14 @@ held-out задачах; вывод зафиксирован в этом пла�
 >      старый success и попал на pending branch protection. Теперь перед
 >      dispatch ставится `external/verify=pending`, а `wait_for_checks`
 >      игнорирует статусы старше него (CV94, `core@3ca20b0`).
->   PR #7 создан из continue-ветки, publish `47517648681` идёт.
+>   PR #7 смержен (merge sha `5711c924af`), publish `47555323710` закрыл
+>   #16 `harness:done`.
 >
-> **Осталось:** зелёный PR по #16 → merge → доверенный `core / scaffold`
-> Pages-workflow (теперь у target есть `package.json` после первой задачи) →
-> деплой → `initial_commit` в repo-new для будущих create (смержен:
-> `core@66c240e`, `manage-settings@922c70d`; критерии first_issue
-> приведены к достижимым без deploy-workflow — `core@750611b`,
-> `manage-settings@cc61e2d`).
+> **Финал 2026-12-05:** scaffold run `47555703476`/`47559775658` → PR
+> `harness-lab#8`/`#10` merged; деплой run `47560578054` success; live URL
+> отдаёт `dist`; `verify-live` run `47560905043` = success. **A5 закрыт.**
+> разовый шаг оператора — создание Pages-сайта/выставление `build_type`
+> (PAT), дальше `manage / settings` держит его сам; подробности в шапке A5.
 
 - `core / repo-new` (доверенный): создать репо (App, Administration: write —
   владелец согласился) → manage-settings (protection, Pages, лейблы) →
@@ -1078,7 +1105,7 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | Done when coverage | `core/scripts/done_when_coverage.py` | `[~]` | первая живая публикация таблицы |
 | no-PR финал с evidence | `core/publish/run.py` | в работе | отчёт агента + coverage в финальном комментарии |
 | саб-ишью и FSM родителя | `core/scripts/subissues.py` | `[~]` | критерий ≥3 независимых детей; авто-merge саб-ишью |
-| создание репо под задачу (A5) | `core/scripts/repo_new.py`, `manage-settings/scripts/repo_bootstrap.py` | `[~]` | первый issue в core (исправление в работе), зелёный PR `harness-lab`, scaffold |
+| создание репо под задачу (A5) | `core/scripts/repo_new.py`, `manage-settings/scripts/repo_bootstrap.py` | `[x]` | живой цикл: core#16 → PR lab#7 merge → scaffold #8–#10 → live URL + verify-live `47560905043` |
 | дневной цикл / наблюдение (A3/A6) | `core/scripts/daily.py` | `[~]` | 7 дней наблюдения, отчёт A6 |
 | coding subagent (worktree/patch) | — | P3.1 | отложено |
 | embeddings/ACE/DSPy | — | P3.2 | не начинать до пользы BM25 |
