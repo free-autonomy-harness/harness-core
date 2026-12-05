@@ -4,7 +4,7 @@ import io
 import os
 import tempfile
 import unittest
-from contextlib import redirect_stdout
+from contextlib import ExitStack, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -297,8 +297,8 @@ class FlowTest(unittest.TestCase):
         core.add_labels.assert_any_call("o/core", 9, ["harness:done"])
         core.close_issue.assert_called_once_with("o/core", 9)
 
-    def test_state_only_final_refuses_close_when_base_not_merged(self) -> None:
-        """Код на continue-ветке не должен теряться при state-only финале."""
+    def test_state_only_final_recovers_accumulated_branch_as_pr(self) -> None:
+        """Код на continue-ветке не теряется: publish сам открывает PR и мержит."""
         core = mock.Mock()
         target = mock.Mock()
         target.get.return_value = {"status": "behind"}
@@ -316,33 +316,88 @@ class FlowTest(unittest.TestCase):
             "TARGET_TOKEN": "target-token",
             "CORE_TOKEN": "core-token",
         }
-        with (
-            mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
-            mock.patch.object(
-                publish_run,
-                "load_meta",
-                return_value={"base_sha": "a" * 40, "route": "test"},
-            ),
-            mock.patch.object(publish_run, "validate_meta"),
-            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
-            mock.patch.object(publish_run, "clone_target"),
-            mock.patch.object(publish_run, "apply_patch"),
-            mock.patch.object(
-                publish_run,
-                "take_state",
-                return_value={"iteration": 1, "finished": True, "plan": []},
-            ),
-            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
-            mock.patch.object(publish_run, "verify_in_copy", return_value={"ok": True, "checks": []}),
-            mock.patch.object(publish_run, "find_open_pr", return_value=None),
-            mock.patch.object(publish_run, "post_state"),
-            mock.patch.object(publish_run, "upsert_progress"),
-            mock.patch.object(publish_run, "record_failure", return_value=0) as failure,
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            stack.enter_context(
+                mock.patch.object(publish_run, "GitHub", side_effect=[core, target])
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "load_meta",
+                    return_value={"base_sha": "a" * 40, "route": "test"},
+                )
+            )
+            stack.enter_context(mock.patch.object(publish_run, "validate_meta"))
+            stack.enter_context(
+                mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff"))
+            )
+            stack.enter_context(mock.patch.object(publish_run, "clone_target"))
+            stack.enter_context(mock.patch.object(publish_run, "apply_patch"))
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "take_state",
+                    return_value={"iteration": 2, "finished": True, "plan": []},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "has_staged_changes", return_value=False)
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run, "verify_in_copy", return_value={"ok": True, "checks": []}
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "find_open_pr", return_value=None)
+            )
+            create = stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "create_pr",
+                    return_value={
+                        "number": 11,
+                        "html_url": "https://github.com/o/t/pull/11",
+                    },
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "wait_for_checks", return_value=(True, "ok"))
+            )
+            merge = stack.enter_context(
+                mock.patch.object(publish_run, "merge_pr", return_value={"sha": "c" * 40})
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "wait_for_ref", return_value=True)
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run, "post_merge_verify", return_value={"ok": True, "checks": []}
+                )
+            )
+            stack.enter_context(mock.patch.object(publish_run, "run_deployment_gate"))
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run, "changed_files", return_value=["src/App.tsx"]
+                )
+            )
+            success = stack.enter_context(
+                mock.patch.object(publish_run, "record_success")
+            )
+            stack.enter_context(mock.patch.object(publish_run, "post_state"))
+            stack.enter_context(mock.patch.object(publish_run, "upsert_progress"))
+            failure = stack.enter_context(
+                mock.patch.object(publish_run, "record_failure", return_value=0)
+            )
             self.assertEqual(publish_run.publish(args), 0)
-        failure.assert_called_once()
-        self.assertIn("закрытие без PR запрещено", failure.call_args.args[3])
+        # Ветка продолжения стала PR в main, а не потерялась при закрытии issue.
+        create.assert_called_once()
+        self.assertEqual(create.call_args.kwargs["head"], "harness/issue-9-continue")
+        self.assertEqual(create.call_args.kwargs["base"], "main")
+        merge.assert_called_once()
+        success.assert_called_once()
+        failure.assert_not_called()
         core.close_issue.assert_not_called()
 
     def test_state_only_final_with_open_pr_verifies_pr_head(self) -> None:
@@ -368,40 +423,78 @@ class FlowTest(unittest.TestCase):
             {"ok": True, "checks": []},  # холостой прогон на base
             {"ok": True, "checks": [{"name": "unit-tests", "ok": True}]},  # на PR head
         ])
-        with (
-            mock.patch.dict(os.environ, env, clear=True),
-            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
-            mock.patch.object(
-                publish_run,
-                "load_meta",
-                return_value={"base_sha": "a" * 40, "route": "test"},
-            ),
-            mock.patch.object(publish_run, "validate_meta"),
-            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
-            mock.patch.object(publish_run, "clone_target"),
-            mock.patch.object(publish_run, "apply_patch"),
-            mock.patch.object(
-                publish_run,
-                "take_state",
-                return_value={"iteration": 2, "finished": True, "plan": []},
-            ),
-            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
-            mock.patch.object(publish_run, "verify_in_copy", side_effect=lambda d, m: next(verify_results)) as verify_mock,
-            mock.patch.object(publish_run, "find_open_pr", return_value=pr),
-            mock.patch.object(publish_run, "checkout_ref", return_value="b" * 40) as co,
-            mock.patch.object(publish_run, "wait_for_checks"),
-            mock.patch.object(publish_run, "merge_pr"),
-            mock.patch.object(publish_run, "post_merge_verify"),
-            mock.patch.object(publish_run, "run_deployment_gate"),
-            mock.patch.object(publish_run, "close_pr"),
-            mock.patch.object(publish_run, "post_state"),
-            mock.patch.object(publish_run, "upsert_progress"),
-        ):
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            stack.enter_context(
+                mock.patch.object(publish_run, "GitHub", side_effect=[core, target])
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "load_meta",
+                    return_value={"base_sha": "a" * 40, "route": "test"},
+                )
+            )
+            stack.enter_context(mock.patch.object(publish_run, "validate_meta"))
+            stack.enter_context(
+                mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff"))
+            )
+            stack.enter_context(mock.patch.object(publish_run, "clone_target"))
+            stack.enter_context(mock.patch.object(publish_run, "apply_patch"))
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "take_state",
+                    return_value={"iteration": 2, "finished": True, "plan": []},
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "has_staged_changes", return_value=False)
+            )
+            verify_mock = stack.enter_context(
+                mock.patch.object(
+                    publish_run,
+                    "verify_in_copy",
+                    side_effect=lambda d, m: next(verify_results),
+                )
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "find_open_pr", return_value=pr)
+            )
+            co = stack.enter_context(
+                mock.patch.object(publish_run, "checkout_ref", return_value="b" * 40)
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "wait_for_checks", return_value=(True, "ok"))
+            )
+            merge = stack.enter_context(
+                mock.patch.object(publish_run, "merge_pr", return_value={"sha": "c" * 40})
+            )
+            stack.enter_context(
+                mock.patch.object(publish_run, "wait_for_ref", return_value=True)
+            )
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run, "post_merge_verify", return_value={"ok": True, "checks": []}
+                )
+            )
+            stack.enter_context(mock.patch.object(publish_run, "run_deployment_gate"))
+            stack.enter_context(
+                mock.patch.object(
+                    publish_run, "changed_files", return_value=["src/App.tsx"]
+                )
+            )
+            stack.enter_context(mock.patch.object(publish_run, "close_pr"))
+            stack.enter_context(mock.patch.object(publish_run, "record_success"))
+            stack.enter_context(mock.patch.object(publish_run, "post_state"))
+            stack.enter_context(mock.patch.object(publish_run, "upsert_progress"))
             publish_run.publish(args)
         # PR head был подтянут и финальный verify гонялся на нём.
         co.assert_called_once()
         self.assertEqual(co.call_args[0][1], "b" * 40)
         self.assertEqual(verify_mock.call_count, 2)
+        # Финал не должен уходить в новую итерацию: накопленный PR мержится.
+        merge.assert_called_once()
 
     def test_state_only_final_fails_when_pr_head_verify_fails(self) -> None:
         core = mock.Mock()

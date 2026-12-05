@@ -729,6 +729,10 @@ def publish(args: argparse.Namespace) -> int:
         # интеграцию). Тогда guard на пустом diff падать не должен.
         state_only = state is not None and not has_staged_changes(target_dir)
         reuse_pr_only = False
+        report_base = base_sha
+        message = f"harness: {title} (#{args.issue})"
+        if partial:
+            message = f"harness [partial]: {title} (#{args.issue})"
 
         # Перечитываем labels: пользователь мог добавить allow-tests/allow-deps
         # уже после dispatch.
@@ -866,70 +870,99 @@ def publish(args: argparse.Namespace) -> int:
                 else:
                     # Код никогда не создавался: закрывать без merge безопасно,
                     # но только если base уже в main. Если base — continue-ветка
-                    # (код накоплен, но не смержен), закрытие потеряет работу.
+                    # (код накоплен, но не смержен), закрытие потеряет работу:
+                    # открываем PR из накопленной ветки и идём обычным путём
+                    # проверок/merge (например, прошлый PR закрыт после падения
+                    # external/verify, а повторная итерация код не меняла).
                     if not base_merged_into(
                         target_api, target_repo, base_sha, branch_name
                     ):
-                        raise HarnessError(
-                            "state-only final: base "
-                            f"{base_sha[:12]} не входит в {branch_name}; код на "
-                            f"ветке harness/issue-{args.issue}-continue не смержен "
-                            "— закрытие без PR запрещено"
+                        body = pr_body(
+                            issue_repo=issue_repo,
+                            issue=args.issue,
+                            target=args.target,
+                            route=route,
+                            model=meta.get("model"),
+                            attempts=attempts_count(meta),
+                            base_sha=base_sha,
+                            head=base_sha,
+                            partial=partial,
                         )
-                    # В финальный комментарий добавляем видимое evidence для
-                    # ручной оценки: отчёт агента из уже загруженного artifact
-                    # и информационный coverage по Done when (эвристика, а не
-                    # доказательство качества — закрывать по ней не запрещаем).
-                    evidence = agent_report_block(meta, state, artifact_dir)
-                    coverage_block = done_when_coverage_block(
-                        str(issue.get("body") or ""), verify_report
-                    )
-                    if coverage_block:
-                        evidence += "\n" + coverage_block
-                    for label in (
-                        "harness:active", "harness:continue", "harness:task",
-                        "harness:dry-run", "harness:failed", "harness:needs-approval",
-                        "harness:needs-labels", "harness:blocked",
-                    ):
-                        core.remove_label(issue_repo, args.issue, label)
-                    core.add_labels(issue_repo, args.issue, ["harness:done"])
-                    core.comment(
-                        issue_repo,
-                        args.issue,
-                        "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
-                        "verify пройден, PR не 요구ется — задача закрыта без PR.\n\n"
-                        f"{evidence}",
-                    )
-                    core.close_issue(issue_repo, args.issue)
-                    sync_parent_after_close(core, issue_repo, args.issue)
-                    upsert_progress(
-                        core,
-                        issue_repo,
-                        args.issue,
-                        merge={"state": "skipped", "detail": "PR не требуется"},
-                        done={"state": "done", "detail": "issue закрыта без PR"},
-                    )
-                    reset_failures(core, issue_repo, args.issue)
-                    return 0
-            transition_to_continue(core, issue_repo, args.issue)
-            post_state(
-                core, issue_repo, args.issue, state, iteration,
-                pr_url=state.get("pr"), head=head or None, run_id=str(args.run_id),
-            )
-            upsert_progress(
-                core, issue_repo, args.issue,
-                queued={"state": "running", "detail": f"итерация {iteration + 1} готова к запуску"},
-                dispatch={"state": "running", "detail": "запрашиваем следующий core/dispatch"},
-                agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
-                done={"state": "running", "detail": f"итерация {iteration} завершена"},
-            )
-            dispatch_next_iteration(core, issue_repo, args.issue, iteration)
-            log(f"iteration {iteration} produced no code changes, state saved")
-            return 0
+                        pr = create_pr(
+                            target_api,
+                            target_repo,
+                            title=message,
+                            head=branch,
+                            base=branch_name,
+                            body=body,
+                        )
+                        head = base_sha
+                        reuse_pr_only = True
+                        # Отчёт о файлах — относительно main, а не самой ветки:
+                        # diff с base_sha здесь всегда пустой.
+                        report_base = f"origin/{branch_name}"
+                        log(
+                            f"state-only final: recovered accumulated branch "
+                            f"{branch} as PR #{pr['number']}"
+                        )
+                        post_state(
+                            core, issue_repo, args.issue, state, iteration,
+                            pr_url=pr.get("html_url"), head=head,
+                            run_id=str(args.run_id),
+                        )
+                    else:
+                        # В финальный комментарий добавляем видимое evidence для
+                        # ручной оценки: отчёт агента из уже загруженного artifact
+                        # и информационный coverage по Done when (эвристика, а не
+                        # доказательство качества — закрывать по ней не запрещаем).
+                        evidence = agent_report_block(meta, state, artifact_dir)
+                        coverage_block = done_when_coverage_block(
+                            str(issue.get("body") or ""), verify_report
+                        )
+                        if coverage_block:
+                            evidence += "\n" + coverage_block
+                        for label in (
+                            "harness:active", "harness:continue", "harness:task",
+                            "harness:dry-run", "harness:failed", "harness:needs-approval",
+                            "harness:needs-labels", "harness:blocked",
+                        ):
+                            core.remove_label(issue_repo, args.issue, label)
+                        core.add_labels(issue_repo, args.issue, ["harness:done"])
+                        core.comment(
+                            issue_repo,
+                            args.issue,
+                            "## Harness: готово\n\nПоследняя итерация не изменила файлы, "
+                            "verify пройден, PR не 요구ется — задача закрыта без PR.\n\n"
+                            f"{evidence}",
+                        )
+                        core.close_issue(issue_repo, args.issue)
+                        sync_parent_after_close(core, issue_repo, args.issue)
+                        upsert_progress(
+                            core,
+                            issue_repo,
+                            args.issue,
+                            merge={"state": "skipped", "detail": "PR не требуется"},
+                            done={"state": "done", "detail": "issue закрыта без PR"},
+                        )
+                        reset_failures(core, issue_repo, args.issue)
+                        return 0
+            else:
+                transition_to_continue(core, issue_repo, args.issue)
+                post_state(
+                    core, issue_repo, args.issue, state, iteration,
+                    pr_url=state.get("pr"), head=head or None, run_id=str(args.run_id),
+                )
+                upsert_progress(
+                    core, issue_repo, args.issue,
+                    queued={"state": "running", "detail": f"итерация {iteration + 1} готова к запуску"},
+                    dispatch={"state": "running", "detail": "запрашиваем следующий core/dispatch"},
+                    agent={"state": "pending", "detail": f"ожидаем итерацию {iteration + 1}"},
+                    done={"state": "running", "detail": f"итерация {iteration} завершена"},
+                )
+                dispatch_next_iteration(core, issue_repo, args.issue, iteration)
+                log(f"iteration {iteration} produced no code changes, state saved")
+                return 0
 
-        message = f"harness: {title} (#{args.issue})"
-        if partial:
-            message = f"harness [partial]: {title} (#{args.issue})"
         if not reuse_pr_only:
             commit_all(target_dir, message)
             head = head_sha(target_dir)
@@ -1223,7 +1256,7 @@ def publish(args: argparse.Namespace) -> int:
             args.issue,
             pr=pr,
             route=route,
-            files=changed_files(target_dir, base_sha),
+            files=changed_files(target_dir, report_base),
             verify_report=verify_report,
         )
         return 0
