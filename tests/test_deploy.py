@@ -72,6 +72,42 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(payload["client_payload"]["head_sha"], "new")
         self.assertEqual(payload["client_payload"]["mode"], "ref")
 
+    def test_gate_skips_when_deploy_workflow_not_scaffolded(self) -> None:
+        """Bootstrap: первый merge раньше core / scaffold — deployment не ждём.
+
+        Иначе publish висит DEPLOY_WAIT_SECONDS и откатывает корректный merge:
+        на merge SHA нет ни одного workflow с таким именем (lab issue-16,
+        run 47517648681).
+        """
+        target = FakeTarget()
+        verifier = FakeVerify()
+        progress = mock.Mock()
+        with (
+            mock.patch("publish.deploy.GitHub", return_value=verifier),
+            mock.patch("publish.deploy.upsert_progress", progress),
+            mock.patch("publish.deploy.deployment_workflow_present", return_value=False),
+        ):
+            run_deployment_gate(
+                target_api=target,
+                target_repo="o/harness-lab",
+                merge_sha="new",
+                manifest={
+                    "alias": "lab",
+                    "deployment": {"url": "https://o.github.io/harness-lab/"},
+                },
+                verify_repo="o/harness-verify",
+                verify_token="token",
+                core=object(),
+                issue_repo="o/harness-core",
+                issue=16,
+            )
+        self.assertEqual(verifier.payloads, [])
+        deploy = next(
+            call.kwargs["deploy"] for call in progress.call_args_list if "deploy" in call.kwargs
+        )
+        self.assertEqual(deploy["state"], "skipped")
+        self.assertIn("scaffold", deploy["detail"])
+
     def test_live_failure_rejects_gate(self) -> None:
         target = FakeTarget(
             [{"id": 2, "name": "Deploy to GitHub Pages", "head_sha": "new", "status": "completed", "conclusion": "success"}],

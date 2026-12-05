@@ -5,10 +5,25 @@ from __future__ import annotations
 import time
 from typing import Any
 
-from scripts.common import GitHub, HarnessError, env, upsert_progress
+from scripts.common import GitHub, GitHubError, HarnessError, env, upsert_progress
 
 EXTERNAL_CONTEXT = "external/verify"
 DEFAULT_WORKFLOWS = ("pages build and deployment", "Deploy to GitHub Pages")
+# Путь, который пишет доверенный core / scaffold. Если его нет в дереве
+# merge-коммита, деплоить ещё нечего: первый merge bootstrap-задачи идёт
+# раньше scaffold (scaffold требует package.json из этого же merge).
+DEPLOY_WORKFLOW_PATH = ".github/workflows/deploy.yml"
+
+
+def deployment_workflow_present(api: GitHub, repo: str, ref: str) -> bool:
+    try:
+        api.get(f"/repos/{repo}/contents/{DEPLOY_WORKFLOW_PATH}?ref={ref}")
+        return True
+    except GitHubError as exc:
+        if exc.status == 404:
+            return False
+        raise
+
 
 
 def wait_for_deployment(
@@ -73,9 +88,23 @@ def run_deployment_gate(
         return
     if not verify_repo or not verify_token:
         raise HarnessError("deployment requires HARNESS_VERIFY_REPO and verify token")
+    url = str(deployment["url"])
+    if not deployment_workflow_present(target_api, target_repo, merge_sha):
+        # Bootstrap: сайт/Pages-workflow создаёт отдельный доверенный
+        # core / scaffold уже после первого merge. Ждать deployment на merge
+        # SHA бессмысленно — такого workflow ещё нет, а revert откатил бы
+        # корректный код. Явно фиксируем пропуск в прогрессе.
+        upsert_progress(
+            core, issue_repo, issue,
+            deploy={
+                "state": "skipped",
+                "detail": "deploy workflow ещё не создан (нужен core / scaffold)",
+                "url": url,
+            },
+        )
+        return
     names_raw = deployment.get("workflow_names") or DEFAULT_WORKFLOWS
     names = tuple(str(name) for name in names_raw)
-    url = str(deployment["url"])
     upsert_progress(
         core, issue_repo, issue,
         deploy={"state": "running", "detail": "ждём deployment merge SHA", "url": url},

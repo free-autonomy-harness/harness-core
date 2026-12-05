@@ -13,7 +13,7 @@ import yaml
 
 from publish import run as publish_run
 from scripts import health, notify
-from scripts.common import HarnessError, state_comment
+from scripts.common import GitHubError, HarnessError, state_comment
 from scripts.dispatch import (
     DEFAULT_WATCHDOG_MINUTES,
     acknowledge_manual_retry,
@@ -686,6 +686,62 @@ class ParentClosureTest(unittest.TestCase):
             )
         core.close_issue.assert_called_once_with("o/core", 9)
         sync_parent.assert_called_once_with(core, "o/core", 9)
+
+
+class BaseMergedIntoTest(unittest.TestCase):
+    """base_merged_into: squash merge не должен считаться «код потерян»."""
+
+    def _api(self, compare_status: str, base_tree: str, main_tree: str) -> mock.Mock:
+        api = mock.Mock()
+
+        def get(path: str):
+            if path.startswith("/repos/o/r/compare/"):
+                return {"status": compare_status}
+            if path.endswith("/commits/base"):
+                return {"commit": {"tree": {"sha": base_tree}}}
+            if path.endswith("/commits/main"):
+                return {"commit": {"tree": {"sha": main_tree}}}
+            raise AssertionError(path)
+
+        api.get.side_effect = get
+        return api
+
+    def test_ahead_and_identical(self) -> None:
+        self.assertTrue(publish_run.base_merged_into(self._api("ahead", "t1", "t2"), "o/r", "base", "main"))
+        self.assertTrue(publish_run.base_merged_into(self._api("identical", "t1", "t2"), "o/r", "base", "main"))
+
+    def test_diverged_but_same_tree_counts_as_merged(self) -> None:
+        """Squash merge: история diverged, дерево base уже в main.
+
+        Живой случай lab issue-16: PR #7 смержен squash'ом (merge sha
+        5711c924af), compare e7d4153...main = diverged, деревья равны
+        (c0c08100d909) — повторный publish должен закрывать issue, а не
+        открывать пустой PR.
+        """
+        api = self._api("diverged", "same-tree", "same-tree")
+        self.assertTrue(publish_run.base_merged_into(api, "o/r", "base", "main"))
+
+    def test_diverged_with_different_tree_is_not_merged(self) -> None:
+        api = self._api("diverged", "t1", "t2")
+        self.assertFalse(publish_run.base_merged_into(api, "o/r", "base", "main"))
+
+    def test_compare_error_falls_back_to_trees(self) -> None:
+        api = mock.Mock()
+
+        def get(path: str):
+            if path.startswith("/repos/o/r/compare/"):
+                raise GitHubError(500, "down", path)
+            if path.endswith("/commits/base"):
+                return {"commit": {"tree": {"sha": "same"}}}
+            return {"commit": {"tree": {"sha": "same"}}}
+
+        api.get.side_effect = get
+        self.assertTrue(publish_run.base_merged_into(api, "o/r", "base", "main"))
+
+    def test_all_apis_down_is_not_merged(self) -> None:
+        api = mock.Mock()
+        api.get.side_effect = GitHubError(500, "down", "url")
+        self.assertFalse(publish_run.base_merged_into(api, "o/r", "base", "main"))
 
 
 if __name__ == "__main__":

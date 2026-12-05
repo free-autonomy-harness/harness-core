@@ -600,6 +600,12 @@ def done_when_coverage_block(issue_body: str, verify_report: dict[str, Any]) -> 
         )
 
 
+def _tree_sha(api: GitHub, repo: str, ref: str) -> str:
+    data = api.get(f"/repos/{repo}/commits/{ref}") or {}
+    tree = (data.get("commit") or {}).get("tree") or {}
+    return str(tree.get("sha") or "")
+
+
 def base_merged_into(
     api: GitHub, repo: str, base_sha: str, default_branch: str
 ) -> bool:
@@ -609,13 +615,24 @@ def base_merged_into(
     что default содержит base (или равен ему). ``behind``/``diverged`` —
     в base есть коммиты, которых нет в default: это continue-ветка с
     накопленным кодом, закрывать issue без PR нельзя.
+
+    Squash merge переписывает историю: base не предок default, compare даёт
+    ``diverged``, хотя код уже в main. Поэтому дополнительно сравниваем
+    деревья: одинаковое дерево = содержимое base уже в default.
     """
     try:
         data = api.get(f"/repos/{repo}/compare/{base_sha}...{default_branch}")
+        if str(data.get("status") or "") in ("ahead", "identical"):
+            return True
     except HarnessError:
-        # Не знаем наверняка — безопаснее считать, что мержить есть что.
+        pass
+    try:
+        base_tree = _tree_sha(api, repo, base_sha)
+        main_tree = _tree_sha(api, repo, default_branch)
+    except HarnessError:
         return False
-    return str(data.get("status") or "") in ("ahead", "identical")
+    return bool(base_tree) and base_tree == main_tree
+
 
 
 def publish(args: argparse.Namespace) -> int:
