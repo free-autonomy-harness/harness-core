@@ -19,6 +19,21 @@ class TargetsTest(unittest.TestCase):
                 self.assertTrue(check["name"])
                 self.assertTrue(check["run"])
 
+    def test_no_target_manifest_points_to_verify_or_manage_settings(self) -> None:
+        # Вторая линия защиты: авторитетные проверки живут в immune-репо,
+        # потому что core/tests не входят в kernel_paths.
+        immune_repos = {
+            "free-autonomy-harness/harness-verify",
+            "free-autonomy-harness/manage-settings",
+        }
+        for path in sorted(TARGETS_DIR.glob("*.yml")):
+            manifest = load_target(path.stem)
+            self.assertNotIn(
+                str(manifest["repo"]).lower(),
+                immune_repos,
+                f"{path.name} points the agent at an immune repository",
+            )
+
     def test_sandbox_manifest(self) -> None:
         manifest = load_target("sandbox")
         self.assertEqual(manifest["repo"], "free-autonomy-harness/harness-sandbox")

@@ -56,6 +56,34 @@ class GuardTest(unittest.TestCase):
             patch_path=patch,
         )
 
+    def test_rules_have_no_verify_or_manage_settings_paths(self) -> None:
+        # Вторая линия защиты: авторитетные проверки живут в immune-репо,
+        # потому что core/tests не входят в kernel_paths.
+        exceptions: list[tuple[str, str]] = []
+        for key, value in RULES.items():
+            if not key.startswith("allow_"):
+                continue
+            patterns = value if isinstance(value, list) else [value]
+            exceptions.extend(
+                (key, str(pattern))
+                for pattern in patterns
+                if str(pattern).strip()
+            )
+
+        for key, pattern in exceptions:
+            normalized = pattern.lower().replace("_", "-")
+            with self.subTest(rule=key, pattern=pattern):
+                self.assertNotIn(
+                    "verify",
+                    normalized,
+                    "guard exception must not expose harness-verify paths",
+                )
+                self.assertNotIn(
+                    "manage-settings",
+                    normalized,
+                    "guard exception must not expose manage-settings paths",
+                )
+
     def test_normal_change_ok(self) -> None:
         (self.repo / "README.md").write_text("hello\n", encoding="utf-8")
         report = self.run_guard()
