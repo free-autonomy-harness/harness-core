@@ -87,31 +87,14 @@ jobs:
           fi
 @@BASECHECK@@      - uses: actions/configure-pages@v5
         with:
-          # GitHub App installation-токен не умеет POST /pages (403), но
-          # GITHUB_TOKEN workflow'а с pages: write умеет создать сайт.
+          # Создаёт сайт, если его нет (GITHUB_TOKEN с pages: write здесь
+          # справляется — сайт появился после первого прогона). Source на
+          # Actions (build_type=workflow) этим шагом НЕ переключить:
+          # configure-pages@v5 не имеет build_type, а PUT /pages от
+          # GITHUB_TOKEN даёт 403 (проверено вживую, run 47558712228).
+          # build_type выставляет manage / settings (PUT от installation-токена
+          # App с pages: write — для него update работает) после первого scaffold.
           enablement: true
-      - name: Pages source = GitHub Actions
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # configure-pages@v5 не умеет build_type; переключаем source через
-          # API. POST создаёт сайт (GITHUB_TOKEN это не installation-токен,
-          # 403 был только у App), PUT выставляет build_type=workflow —
-          # иначе Pages собирает Jekyll из корня и отдаёт исходники.
-          curl -sS -o /dev/null -X POST \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d '{"build_type":"workflow"}' \
-            "https://api.github.com/repos/${{ github.repository }}/pages" || true
-          code=$(curl -sS -o /tmp/pages.json -w "%{http_code}" -X PUT \
-            -H "Authorization: Bearer $GH_TOKEN" \
-            -H "Accept: application/vnd.github+json" \
-            -H "X-GitHub-Api-Version: 2022-11-28" \
-            -d '{"build_type":"workflow"}' \
-            "https://api.github.com/repos/${{ github.repository }}/pages")
-          echo "PUT /pages -> $code"; cat /tmp/pages.json; echo
-          test "$code" = "200" -o "$code" = "201" -o "$code" = "204"
       - uses: actions/upload-pages-artifact@v3
         with:
           path: @@ARTIFACT@@
