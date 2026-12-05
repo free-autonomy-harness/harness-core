@@ -146,7 +146,9 @@
 - **Критерий приёмки:** тест мета-редактора падает, если diff затрагивает
   больше одного файла из allow-list или любой файл вне его.
 
-### [ ] P-H2.6 Бюджет на probe-прогоны
+### [~] P-H2.6 Бюджет на probe-прогоны
+
+> **Прогресс 2026-12-06:** `core/scripts/probe_budget.py` применён (`core` после коммита ниже): проба = режим playbook/retrieved, стоимость из usage-артефактов, бюджет из `--budget` или variable `HARNESS_PROBE_BUDGET` (fail-closed, exit 2 без источника); exit 1 при превышении с таблицей. 7 новых тестов, core 310 OK. Раздел в `docs/architecture.md`. Variable в репо ещё не заведена — шаг оператора.
 
 - **Что:** переменная `HARNESS_PROBE_BUDGET` (repo variable core) — максимум
   дополнительных probe-прогонов на **пакет A/B** (не на issue: per-issue probe
