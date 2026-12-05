@@ -255,6 +255,7 @@ class FlowTest(unittest.TestCase):
     def test_state_only_final_without_pr_closes_issue(self) -> None:
         core = mock.Mock()
         target = mock.Mock()
+        target.get.return_value = {"status": "ahead"}
         core.get_issue.return_value = {
             "number": 9,
             "title": "[sandbox] test",
@@ -295,6 +296,54 @@ class FlowTest(unittest.TestCase):
             self.assertEqual(publish_run.publish(args), 0)
         core.add_labels.assert_any_call("o/core", 9, ["harness:done"])
         core.close_issue.assert_called_once_with("o/core", 9)
+
+    def test_state_only_final_refuses_close_when_base_not_merged(self) -> None:
+        """Код на continue-ветке не должен теряться при state-only финале."""
+        core = mock.Mock()
+        target = mock.Mock()
+        target.get.return_value = {"status": "behind"}
+        core.get_issue.return_value = {
+            "number": 9,
+            "title": "[sandbox] test",
+            "labels": [{"name": "harness:active"}, {"name": "target:sandbox"}],
+        }
+        args = SimpleNamespace(
+            artifact_dir="artifact", target="sandbox", issue=9, run_id="123"
+        )
+        env = {
+            "ISSUE_REPO": "o/core",
+            "TARGET_REPO": "free-autonomy-harness/harness-sandbox",
+            "TARGET_TOKEN": "target-token",
+            "CORE_TOKEN": "core-token",
+        }
+        with (
+            mock.patch.dict(os.environ, env, clear=True),
+            mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),
+            mock.patch.object(
+                publish_run,
+                "load_meta",
+                return_value={"base_sha": "a" * 40, "route": "test"},
+            ),
+            mock.patch.object(publish_run, "validate_meta"),
+            mock.patch.object(publish_run, "load_patch", return_value=Path("patch.diff")),
+            mock.patch.object(publish_run, "clone_target"),
+            mock.patch.object(publish_run, "apply_patch"),
+            mock.patch.object(
+                publish_run,
+                "take_state",
+                return_value={"iteration": 1, "finished": True, "plan": []},
+            ),
+            mock.patch.object(publish_run, "has_staged_changes", return_value=False),
+            mock.patch.object(publish_run, "verify_in_copy", return_value={"ok": True, "checks": []}),
+            mock.patch.object(publish_run, "find_open_pr", return_value=None),
+            mock.patch.object(publish_run, "post_state"),
+            mock.patch.object(publish_run, "upsert_progress"),
+            mock.patch.object(publish_run, "record_failure", return_value=0) as failure,
+        ):
+            self.assertEqual(publish_run.publish(args), 0)
+        failure.assert_called_once()
+        self.assertIn("закрытие без PR запрещено", failure.call_args.args[3])
+        core.close_issue.assert_not_called()
 
     def test_state_only_final_with_open_pr_verifies_pr_head(self) -> None:
         """Финальная итерация без правок обязана тестировать накопленный PR."""
@@ -466,6 +515,7 @@ class ParentClosureTest(unittest.TestCase):
             "CORE_TOKEN": "core-token",
         }
         target = mock.Mock()
+        target.get.return_value = {"status": "ahead"}
         with (
             mock.patch.dict(os.environ, env, clear=True),
             mock.patch.object(publish_run, "GitHub", side_effect=[core, target]),

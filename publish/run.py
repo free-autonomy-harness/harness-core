@@ -599,6 +599,24 @@ def done_when_coverage_block(issue_body: str, verify_report: dict[str, Any]) -> 
         )
 
 
+def base_merged_into(
+    api: GitHub, repo: str, base_sha: str, default_branch: str
+) -> bool:
+    """True, если base уже входит в default-ветку (мержить нечего).
+
+    GitHub compare ``base...default``: status ``ahead``/``identical`` означает,
+    что default содержит base (или равен ему). ``behind``/``diverged`` —
+    в base есть коммиты, которых нет в default: это continue-ветка с
+    накопленным кодом, закрывать issue без PR нельзя.
+    """
+    try:
+        data = api.get(f"/repos/{repo}/compare/{base_sha}...{default_branch}")
+    except HarnessError:
+        # Не знаем наверняка — безопаснее считать, что мержить есть что.
+        return False
+    return str(data.get("status") or "") in ("ahead", "identical")
+
+
 def publish(args: argparse.Namespace) -> int:
     issue_repo = env("ISSUE_REPO", required=True)
     target_repo = env("TARGET_REPO", required=True)
@@ -846,7 +864,18 @@ def publish(args: argparse.Namespace) -> int:
                     )
                     return 0
                 else:
-                    # Код никогда не создавался: закрывать без merge безопасно.
+                    # Код никогда не создавался: закрывать без merge безопасно,
+                    # но только если base уже в main. Если base — continue-ветка
+                    # (код накоплен, но не смержен), закрытие потеряет работу.
+                    if not base_merged_into(
+                        target_api, target_repo, base_sha, branch_name
+                    ):
+                        raise HarnessError(
+                            "state-only final: base "
+                            f"{base_sha[:12]} не входит в {branch_name}; код на "
+                            f"ветке harness/issue-{args.issue}-continue не смержен "
+                            "— закрытие без PR запрещено"
+                        )
                     # В финальный комментарий добавляем видимое evidence для
                     # ручной оценки: отчёт агента из уже загруженного artifact
                     # и информационный coverage по Done when (эвристика, а не

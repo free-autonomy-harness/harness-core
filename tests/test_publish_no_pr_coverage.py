@@ -39,6 +39,7 @@ class NoPrCloseTest(unittest.TestCase):
              checks: list | None = None, artifact_dir: str = "artifact") -> int:
         """Прогон publish по образцу state_only/finished/no-PR (test_flow)."""
         target = mock.Mock()
+        target.get.return_value = {"status": "ahead"}
         core.get_issue.return_value = {
             "number": 9,
             "title": "[sandbox] test",
