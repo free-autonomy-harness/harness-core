@@ -112,6 +112,14 @@ def build_report(artifact_dir: Path, outcomes_path: Path | None) -> dict[str, An
             return None
         return sum(1 for i in known if i["merged"]) / len(known)
 
+    def revert_rate(items: list[dict[str, Any]]) -> float | None:
+        # Знаменатель — только прогоны с известным исходом: иначе неполный
+        # outcomes.json занижает долю откатов (2 unknown + 1 revert = 33%).
+        known = [i for i in items if isinstance(i.get("reverted"), bool)]
+        if not known:
+            return None
+        return sum(1 for i in known if i["reverted"]) / len(known)
+
     def avg(items: list[dict[str, Any]], field: str) -> float | None:
         values = [number(i.get(field)) for i in items if i.get(field) is not None]
         return round(sum(values) / len(values), 2) if values else None
@@ -122,18 +130,7 @@ def build_report(artifact_dir: Path, outcomes_path: Path | None) -> dict[str, An
         summary[mode] = {
             "runs": len(items),
             "merged_rate": merge_rate(items),
-            "revert_rate": (
-                (
-                    sum(
-                        1
-                        for i in items
-                        if isinstance(i.get("reverted"), bool) and i["reverted"]
-                    )
-                    / len(items)
-                )
-                if items
-                else None
-            ),
+            "revert_rate": revert_rate(items),
             "avg_attempts": avg(items, "attempts"),
             "avg_wall_time_s": avg(items, "wall_time_s"),
             "total_cost_usd": round(sum(number(i.get("cost_usd")) for i in items), 4),

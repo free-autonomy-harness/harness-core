@@ -117,6 +117,21 @@ class AbReportTest(unittest.TestCase):
         self.assertEqual(report["rows"][0]["mode"], "baseline")
         self.assertIsNone(report["by_mode"]["baseline"]["merged_rate"])
 
+    def test_revert_rate_uses_known_outcomes_only(self) -> None:
+        """Неполный outcomes.json не разбавляет долю откатов unknown-прогонами."""
+        make_run(self.dir, "run-1", status="success", memory={"enabled": True})
+        make_run(self.dir, "run-2", status="success", memory={"enabled": True})
+        make_run(self.dir, "run-3", status="success", memory={"enabled": True})
+        outcomes = {"run-1": {"reverted": True, "merged": False}}
+        (self.dir.parent / "outcomes.json").write_text(json.dumps(outcomes))
+        report = build_report(self.dir, self.dir.parent / "outcomes.json")
+        self.assertEqual(report["by_mode"]["retrieved"]["revert_rate"], 1.0)
+        self.assertEqual(report["by_mode"]["retrieved"]["merged_rate"], 0.0)
+        # Без исходов метрика не определена, а не 0%.
+        self.assertIsNone(
+            build_report(self.dir, None)["by_mode"]["retrieved"]["revert_rate"]
+        )
+
     def test_markdown_table_renders(self) -> None:
         make_run(self.dir, "run-shadow", status="success",
                  memory={"shadow": True, "lesson_ids": ["a"]})
