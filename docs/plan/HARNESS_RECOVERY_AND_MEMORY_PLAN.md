@@ -197,10 +197,15 @@
 > `settings.yml` (`pages.enabled/build_type=workflow`), тесты `tests/test_pages.py`.
 > `PUT /repos/free-autonomy-harness/harness-sandbox/pages {"build_type":"workflow"}`
 > → 204, `pages build_type: workflow`.
-> **Остаточный блокер:** у App `free-autonomy-harness-settings` (Manage Admin App)
-> нет repository permission `Pages` → CI-шаг Pages пропускается, синхронизация
-> `build_type` только вручную. Нужно выдать **Pages: Read and write** именно
-> этому App (не боту harness'а).
+> **Обновление 2026-12-05:** разрешение выдано — artifact `app-permissions`
+> (run `47488063434`) и UI подтверждают у App `free-autonomy-harness-settings`
+> `Pages: read & write`. Это снимает исходный блокер, но **не** даёт create:
+> живой `POST /repos/harness-work/pages` installation-токеном отдаёт
+> 403 `Resource not accessible by integration` даже с `pages: write`
+> (диагностический manage run `47516484805`, temp-ветка удалена), `PUT /pages`
+> работает. Новый target больше не требует ручного создания сайта:
+> scaffold-шаблон включает `actions/configure-pages@v5` с `enablement: true`
+> (`core@7ae9602`, CV95) — сайт включает `GITHUB_TOKEN` workflow'а.
 
 Добавить в `manage-settings/scripts/apply.py` блок Pages: `build_type=workflow`,
 проверка/сброс legacy pages build. Плюс проверка, что репозиторий вообще
@@ -792,6 +797,23 @@ held-out задачах; вывод зафиксирован в этом пла�
 >      text-only/canvas/blank/loading, 11 тестов verify).
 >   PR #2 закрыт, ветка `harness/issue-16-continue` сохранена. Ретрай с
 >   обоими фиксами: run `47512937843` (in_progress).
+>
+> **Прогресс 2026-12-05:** retry publish вскрыл ещё три живых бага
+> state-only финала, все закрыты регрессиями:
+>   4. **publish закрывал issue без PR**, хотя код лежал на накопленной
+>      continue-ветке (guard «закрытие без PR запрещено», run `47516332776`);
+>      теперь state-only финал сам открывает PR из
+>      `harness/issue-N-continue` и проходит обычный external/verify+merge
+>      (CV93, `core@2ecd3dd`);
+>   5. **финальный state-only с открытым PR уходил в следующую итерацию**
+>      вместо merge (transition-блок стоял вне `if finished`) — исправлено
+>      там же;
+>   6. **retry того же SHA верил stale external/verify**: run `47517056587`
+>      увидел старый failure и упал мгновенно, run `47517308146` увидел
+>      старый success и попал на pending branch protection. Теперь перед
+>      dispatch ставится `external/verify=pending`, а `wait_for_checks`
+>      игнорирует статусы старше него (CV94, `core@3ca20b0`).
+>   PR #7 создан из continue-ветки, publish `47517648681` идёт.
 >
 > **Осталось:** зелёный PR по #16 → merge → доверенный `core / scaffold`
 > Pages-workflow (теперь у target есть `package.json` после первой задачи) →
