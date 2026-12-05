@@ -198,6 +198,10 @@ class RenderTest(unittest.TestCase):
         # Новый target без созданного сайта: workflow сам включает Pages.
         self.assertIn("actions/configure-pages@v5", text)
         self.assertIn("enablement: true", text)
+        # ...и переключает source на Actions: configure-pages@v5 не умеет
+        # build_type, а legacy-режим отдаёт исходники вместо dist.
+        self.assertIn("Pages source = GitHub Actions", text)
+        self.assertIn('"build_type":"workflow"', text)
 
     def test_custom_names_are_applied(self) -> None:
         text = render_workflow(
