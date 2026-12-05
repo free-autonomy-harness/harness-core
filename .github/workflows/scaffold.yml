@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: alias из core/targets (sandbox, core)
+        description: alias из core/targets (sandbox, lab, core)
         required: true
         type: string
       dry_run:
