@@ -121,6 +121,7 @@ cd ../manage-settings && python3 -m unittest discover -s tests -v
 - [`core/docs/security.md`](core/docs/security.md)
 - [`core/docs/bootstrap.md`](core/docs/bootstrap.md)
 - [`core/docs/CAPABILITIES.md`](core/docs/CAPABILITIES.md) — реестр возможностей (append-only)
+- [`core/AGENTS.md`](core/AGENTS.md) — правила для ИИ-агентов, работающих в этом workspace (субагенты только NVIDIA, doc-hygiene во время ожидания)
 - [`manage-settings/README.md`](manage-settings/README.md) — настройки GitHub, права App, создание репо
 - [`verify/README.md`](verify/README.md)
 - [`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`](HARNESS_RECOVERY_AND_MEMORY_PLAN.md) — план после инцидента Loading AI Chat и критерии его выполнения
