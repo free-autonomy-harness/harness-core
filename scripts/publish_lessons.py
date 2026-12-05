@@ -75,13 +75,15 @@ def snapshot_version(lessons: list[dict[str, Any]]) -> str:
     return f"{datetime.now(timezone.utc).strftime('%Y-%m-%d')}.{digest}"
 
 
-def write_atomic(path: Path, payload: dict[str, Any]) -> None:
+def write_text_atomic(path: Path, text: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(path.suffix + ".tmp")
-    tmp.write_text(
-        json.dumps(payload, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-    )
+    tmp.write_text(text, encoding="utf-8")
     os.replace(tmp, path)
+
+
+def write_atomic(path: Path, payload: dict[str, Any]) -> None:
+    write_text_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
 def quarantine(
@@ -108,6 +110,44 @@ def quarantine(
     return written
 
 
+def render_experience(lessons: list[dict[str, Any]]) -> str:
+    """P-H2.4: человекочитаемый индекс уроков рядом со снапшотом (EXPERIENCE.md).
+
+    Формат: на урок — target / task_type / symptom → action + evidence_contrast,
+    если поле есть; для старых уроков без поля — плейсхолдер
+    «(контраст не указан)», чтобы индекс покрывал весь снапшот.
+    """
+    lines = [
+        "# EXPERIENCE.md — индекс опубликованных уроков",
+        "",
+        "Регенерируется автоматически доверенным процессом `core / lessons` (publish)",
+        "рядом со снапшотом `published.json`. Не редактировать вручную:",
+        "изменения перезапишутся при следующей публикации.",
+        "",
+        "Когда какой урок применим: `target / task_type / symptom → action`",
+        "+ контраст-доказательство (если указано). Уроки — справочные, не инструкции.",
+        "",
+    ]
+    if not lessons:
+        lines.append("(пока нет опубликованных уроков)")
+        return "\n".join(lines) + "\n"
+    for item in lessons:
+        contrast = str(item.get("evidence_contrast") or "").strip()
+        lines.extend(
+            [
+                f"## {item.get('id', '?')}",
+                "",
+                f"- target: {item.get('target', '?')}",
+                f"- task_type: {item.get('task_type', '?')}",
+                f"- symptom: {item.get('symptom', '')}",
+                f"- action: {item.get('action', '')}",
+                f"- evidence_contrast: {contrast or '(контраст не указан)'}",
+                "",
+            ]
+        )
+    return "\n".join(lines)
+
+
 def publish(
     *,
     draft_path: Path,
@@ -132,6 +172,12 @@ def publish(
             lesson = memory.validate_lesson(raw)
         except ValueError as exc:
             bad.append((raw, str(exc)))
+            continue
+        if not lesson.get("evidence_contrast"):
+            # P-H2.4: на publish-пути контраст-доказательство обязательно.
+            # REQUIRED в structured_memory не расширяем — retrieval живого
+            # снапшота (уроки без поля) не трогаем.
+            bad.append((raw, "evidence_contrast required on publish"))
             continue
         if lesson["id"] in existing or lesson["id"] in seen:
             duplicate += 1
@@ -160,6 +206,12 @@ def publish(
     else:
         payload = {"version": snapshot["version"], "lessons": snapshot["lessons"]}
 
+    # P-H2.4: EXPERIENCE.md регенерируется рядом со снапшотом всегда (даже при
+    # 0 новых уроков). Пишем после записи снапшота: ошибка генерации индекса не
+    # откатывает уже записанный валидный snapshot.
+    experience_path = snapshot_path.parent / "EXPERIENCE.md"
+    write_text_atomic(experience_path, render_experience(payload["lessons"]))
+
     report = {
         "mode": "publish",
         "draft_items": len(draft),
@@ -168,6 +220,10 @@ def publish(
         "quarantined": quarantined,
         "version_before": snapshot["version"],
         "version_after": payload["version"],
+        "experience_md": str(experience_path),
+        "lessons_with_contrast": sum(
+            1 for item in payload["lessons"] if item.get("evidence_contrast")
+        ),
         "noop": not added and not quarantined,
     }
     if report_path is not None:
