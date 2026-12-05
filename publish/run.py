@@ -36,6 +36,7 @@ from publish.apply import (  # noqa: E402
 from publish.deploy import run_deployment_gate  # noqa: E402
 from publish.merge import merge_pr, post_merge_verify, wait_for_ref  # noqa: E402
 from publish.pr import (  # noqa: E402
+    EXTERNAL_CONTEXT,
     attempts_count,
     close_pr,
     create_pr,
@@ -1048,6 +1049,22 @@ def publish(args: argparse.Namespace) -> int:
 
         verify_repo = env("VERIFY_REPO") or ""
         if external_enabled:
+            # На одном SHA мог остаться external/verify=failure от прошлого
+            # прогона (retry publish того же коммита). Сбрасываем в pending до
+            # dispatch, иначе wait_for_checks увидит stale failure и упадёт
+            # мгновенно, не дождавшись новой проверки.
+            try:
+                set_status(
+                    target_api,
+                    target_repo,
+                    head,
+                    "pending",
+                    "external verify dispatched",
+                    publish_url,
+                    context=EXTERNAL_CONTEXT,
+                )
+            except HarnessError as exc:
+                log(f"cannot reset external verify status: {exc}")
             GitHub(env("VERIFY_TOKEN") or "").post(
                 f"/repos/{verify_repo}/dispatches",
                 {

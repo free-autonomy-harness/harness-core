@@ -315,11 +315,16 @@ class FlowTest(unittest.TestCase):
             "TARGET_REPO": "free-autonomy-harness/harness-sandbox",
             "TARGET_TOKEN": "target-token",
             "CORE_TOKEN": "core-token",
+            "VERIFY_REPO": "o/verify",
+            "VERIFY_TOKEN": "verify-token",
         }
+        verify = mock.Mock()
         with ExitStack() as stack:
             stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
             stack.enter_context(
-                mock.patch.object(publish_run, "GitHub", side_effect=[core, target])
+                mock.patch.object(
+                    publish_run, "GitHub", side_effect=[core, target, verify]
+                )
             )
             stack.enter_context(
                 mock.patch.object(
@@ -399,6 +404,13 @@ class FlowTest(unittest.TestCase):
         success.assert_called_once()
         failure.assert_not_called()
         core.close_issue.assert_not_called()
+        # Перед dispatch stale external/verify сбрасывается в pending.
+        pending = [
+            call
+            for call in target.create_status.call_args_list
+            if call.args[2] == "external/verify" and call.args[3] == "pending"
+        ]
+        self.assertTrue(pending, target.create_status.call_args_list)
 
     def test_state_only_final_with_open_pr_verifies_pr_head(self) -> None:
         """Финальная итерация без правок обязана тестировать накопленный PR."""

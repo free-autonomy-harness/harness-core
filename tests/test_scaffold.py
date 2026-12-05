@@ -195,6 +195,9 @@ class RenderTest(unittest.TestCase):
         self.assertIn("/src/main.tsx", text)
         self.assertIn("actions/deploy-pages@v4", text)
         self.assertIn("actions/upload-pages-artifact@v3", text)
+        # Новый target без созданного сайта: workflow сам включает Pages.
+        self.assertIn("actions/configure-pages@v5", text)
+        self.assertIn("enablement: true", text)
 
     def test_custom_names_are_applied(self) -> None:
         text = render_workflow(

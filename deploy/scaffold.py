@@ -86,6 +86,11 @@ jobs:
             exit 1
           fi
 @@BASECHECK@@      - uses: actions/configure-pages@v5
+        with:
+          # GitHub App installation-токен не умеет POST /pages (403), но
+          # GITHUB_TOKEN workflow'а с pages: write умеет включить Pages.
+          # Новый target не требует ручного создания сайта.
+          enablement: true
       - uses: actions/upload-pages-artifact@v3
         with:
           path: @@ARTIFACT@@

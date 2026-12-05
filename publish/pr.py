@@ -113,8 +113,10 @@ def set_status(
     state: str,
     description: str,
     target_url: str | None = None,
+    *,
+    context: str = CONTEXT,
 ) -> None:
-    api.create_status(repo, sha, CONTEXT, state, description, target_url)
+    api.create_status(repo, sha, context, state, description, target_url)
 
 
 def wait_for_checks(
