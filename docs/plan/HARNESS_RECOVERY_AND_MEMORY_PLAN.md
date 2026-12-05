@@ -1085,7 +1085,7 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 
 ## 8. Приложение: карта «пункт → где реализовано / что доделать»
 
-> Обновлено 2026-12-04 по факту. «[~]» = код есть, живой проверки нет;
+> Обновлено 2026-12-05 по факту. «[~]» = код есть, живой проверки нет;
 > «в работе» = правки идут в рабочем дереве и будут закрыты PR.
 
 | Пункт | Код | Статус | Что осталось |
@@ -1094,7 +1094,7 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | trusted browser smoke / live verify | `verify/scripts/node_vite_smoke.cjs` | `[x]` | — (sandbox PR #10, verify-live) |
 | post-deploy gate | `core/publish/deploy.py` | `[x]` | — (первый живой прогон прошёл) |
 | guard: workflows в target | `core/guard/check.py` + scaffold | `[x]` | — (scaffold вместо ослабления guard) |
-| Pages source = GitHub Actions | `manage-settings/scripts/apply.py` | `[x]` | `harness-lab` добавлен в `settings.yml` (merge pending) |
+| Pages source = GitHub Actions | `manage-settings/scripts/apply.py` | `[x]` | sandbox — через manage run; lab — сайт создан самим workflow (enablement), build_type выставлен разовым PAT (App/GITHUB_TOKEN на /pages для такого сайта — 403), далее держит manage / settings |
 | shadow memory retrieval | `work/scripts/structured_memory.py` | `[x]` | A/B-решение по ENABLED (P1.3→P1.4) |
 | публикатор lessons | `core/scripts/lessons.py` + workflow | `[x]` | — |
 | A/B обвязка | `core/scripts/ab_report.py`, `work / agent memory_mode`, `work/memory/playbook.md` | `[~]` | живой прогон ≥3 held-out задач |
@@ -1102,8 +1102,8 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | per-issue concurrency | `work-agent-<target>-<issue>`, `core-publish-<target>-<issue>` | `[x]` | — |
 | cost/usage отчёт | `work/scripts/cost_report.py`, `work/scripts/attach_cost.py` | `[x]` | реальная цена NVIDIA остаётся «неизвестно» — needs-provider-данные |
 | `external/verify` на revert PR | `core/publish/revert.py` | `[x]` | — (canary PR sandbox #14, run `47321590439`) |
-| Done when coverage | `core/scripts/done_when_coverage.py` | `[~]` | первая живая публикация таблицы |
-| no-PR финал с evidence | `core/publish/run.py` | в работе | отчёт агента + coverage в финальном комментарии |
+| Done when coverage | `core/scripts/done_when_coverage.py` | `[x]` | живая таблица в PR `harness-lab#5`/`#6` (оба пункта покрыты; баг с `--exclude-dir=coverage` закрыт, CV96) |
+| no-PR финал с evidence | `core/publish/run.py` | `[~]` | живой разбор артефакта core#14; эвристика информационная, не gate (CV89) |
 | саб-ишью и FSM родителя | `core/scripts/subissues.py` | `[~]` | критерий ≥3 независимых детей; авто-merge саб-ишью |
 | создание репо под задачу (A5) | `core/scripts/repo_new.py`, `manage-settings/scripts/repo_bootstrap.py` | `[x]` | живой цикл: core#16 → PR lab#7 merge → scaffold #8–#10 → live URL + verify-live `47560905043` |
 | дневной цикл / наблюдение (A3/A6) | `core/scripts/daily.py` | `[~]` | 7 дней наблюдения, отчёт A6 |
