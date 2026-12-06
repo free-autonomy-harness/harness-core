@@ -265,9 +265,14 @@ def _summary_from_body(body: str) -> str:
             if in_code and text:
                 return text
 
+    # Технические строки старого финала («PR: #12», «Маршрут: …») ничего не
+    # говорят о сути — лучше вернуть пусто и показать заголовок issue.
+    technical = ("PR:", "Маршрут:", "Файлы:", "Verify:", "Run:", "State:", "Guard:")
     for line in body.splitlines():
         text = line.strip().lstrip("-").strip()
         if not text or text.startswith(("#", "<!--", "```", "|")):
+            continue
+        if text.startswith(technical):
             continue
         return text
     return ""

@@ -376,6 +376,22 @@ class OutcomesTest(unittest.TestCase):
         self.assertEqual(len(outcomes), 1)
         self.assertEqual(outcomes[0]["status"], "done")
 
+    def test_technical_only_comment_falls_back_to_title(self) -> None:
+        """Старый финал без P2.6: «- PR: #12» — не суть, показываем заголовок.
+
+        Живой дефект первого прогона P2.7: core#16 в «Итогах дня» выглядел
+        как «PR: #12».
+        """
+        gh = MockGitHub(
+            [DONE_ISSUE],
+            comments_by_issue={21: [{
+                "body": "## Harness: готово\n\n- PR: #12\n- Маршрут: `kimi`\n"
+                        "- Файлы: a.py\n- Verify: build=ok\n"
+            }]},
+        )
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(outcomes[0]["summary"], "")
+
     def test_comments_api_error_is_fail_soft(self) -> None:
         gh = MockGitHub([DONE_ISSUE], comments_error=True)
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
