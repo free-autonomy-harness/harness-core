@@ -1042,6 +1042,16 @@ held-out задачах; вывод зафиксирован в этом пла�
   доказанной пользы простого BM25-варианта (критерий: A/B даёт выигрыш по
   verified-PR/iterations на held-out). Seshat/MetaEvo не внедрять: нет кода,
   весов и воспроизводимой конфигурации.
+- [ ] **P3.4** (гипотеза, решение владельца) Harness² (`google-research/harness2`,
+  arXiv:2610.14224) как **офлайн-лаборатория** для оценки правок харнеса
+  (benchmarks JobBench/LAB/WorkBuddy вместо/дополнение к held-out A/B) —
+  **не миграция** (это research-фреймворк, не ops-контур: нет issue→PR→verify→
+  merge→deploy, нет guard/publish/Pages; judge по умолчанию Vertex AI,
+  Vertex-логин обязателен либо нужен свой OpenAI-совместимый judge, напр.
+  через NIM `HARNESS2_JUDGE_BASE_URL`). Изучено 2026-12-06: рабочий вариант —
+  дешёвый sanity-чек `harness2-demo --k 2` (без ключей), затем оценка стоимости
+  запуска JobBench-подмножества до любых выводов. Заменит только «судью»
+  A/B-патча, не наш контур.
 - [ ] **P3.3** Перенос разработки владельца на GitHub как новый target харнеса:
   новый репо со всеми правами (Pages-сайт, branch protection, доступ Admin
   App) создаётся проверенным bootstrap (`core/scripts/repo_new.py` +
