@@ -15,6 +15,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import probe_budget  # noqa: E402
+from scripts.common import GitHubError, HarnessError  # noqa: E402
 from scripts.probe_budget import build_report, main, parse_budget  # noqa: E402
 
 
@@ -178,6 +179,60 @@ class ProbeBudgetTest(unittest.TestCase):
         self.assertIn("бюджет: 1", out)
         self.assertIn("остаток: 0", out)
         self.assertIn("HARNESS_PROBE_BUDGET", out)
+
+    def test_variable_network_error_is_config_error(self) -> None:
+        # Сетевая/JSON-ошибка при чтении переменной (HarnessError из common.py)
+        # — ошибка конфигурации: exit 2, а не traceback и не exit 1 («over budget»).
+        make_run(self.dir, "run-retrieved", memory={"enabled": True}, cost=0.25)
+        gh = mock.Mock()
+        gh.token = "t"
+        gh.get_variable.side_effect = HarnessError(
+            "network error for https://api.github.com/x: boom"
+        )
+        with mock.patch.object(probe_budget, "GitHub", return_value=gh):
+            rc, _, err = self.run_main("--artifacts", str(self.dir))
+        self.assertEqual(rc, 2)
+        self.assertIn("configuration", err)
+        self.assertIn("HARNESS_PROBE_BUDGET", err)
+
+        # Битый JSON от API — тоже HarnessError, тоже exit 2.
+        gh.get_variable.side_effect = HarnessError("invalid JSON from https://api.github.com/x")
+        with mock.patch.object(probe_budget, "GitHub", return_value=gh):
+            rc, _, err = self.run_main("--artifacts", str(self.dir))
+        self.assertEqual(rc, 2)
+        self.assertIn("configuration", err)
+
+    def test_variable_github_error_is_config_error(self) -> None:
+        # HTTP-ошибка GitHub (не 404 — тот даёт «переменная не задана») —
+        # тоже ошибка конфигурации: exit 2, а не exit 1.
+        gh = mock.Mock()
+        gh.token = "t"
+        gh.get_variable.side_effect = GitHubError(500, "boom", "https://api.github.com/x")
+        with mock.patch.object(probe_budget, "GitHub", return_value=gh):
+            rc, _, err = self.run_main("--artifacts", str(self.dir))
+        self.assertEqual(rc, 2)
+        self.assertIn("configuration", err)
+        self.assertIn("HARNESS_PROBE_BUDGET", err)
+
+    def test_artifact_read_error_is_config_error(self) -> None:
+        # Ошибка окружения при чтении артефактов — exit 2, не traceback/exit 1.
+        with mock.patch.object(probe_budget, "build_report",
+                               side_effect=OSError("disk gone")):
+            rc, _, err = self.run_main("--artifacts", str(self.dir),
+                                       "--budget", "5")
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot read artifacts", err)
+
+    def test_report_write_error_is_config_error(self) -> None:
+        # Не смогли записать JSON-отчёт — ошибка окружения (2), не «over budget».
+        make_run(self.dir, "run-retrieved", memory={"enabled": True}, cost=0.25)
+        report_path = self.dir.parent / "no-such-parent-dir-deep" / "r.json"
+        with mock.patch.object(Path, "write_text", side_effect=OSError("read-only fs")):
+            rc, _, err = self.run_main("--artifacts", str(self.dir),
+                                       "--budget", "5",
+                                       "--report", str(report_path))
+        self.assertEqual(rc, 2)
+        self.assertIn("cannot write report", err)
 
     def test_missing_artifacts_dir_is_config_error(self) -> None:
         # Отсутствующий каталог — ошибка конфигурации (2), а не «в бюджете».

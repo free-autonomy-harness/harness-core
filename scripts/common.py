@@ -920,6 +920,10 @@ class GitHub:
     def get_variable(self, repo: str, name: str) -> str | None:
         try:
             data = self.get(f"/repos/{repo}/actions/variables/{urllib.parse.quote(name, safe='')}")
+            if not isinstance(data, dict):
+                raise HarnessError(
+                    f"unexpected response for variable {name} in {repo}: {data!r}"
+                )
             return data.get("value")
         except GitHubError as exc:
             if exc.status == 404:

@@ -34,7 +34,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.ab_report import derive_mode, load_json  # noqa: E402
-from scripts.common import GitHub, GitHubError  # noqa: E402
+from scripts.common import GitHub, GitHubError, HarnessError  # noqa: E402
 from scripts.usage import aggregate, number  # noqa: E402
 
 #: Режимы, прогон в которых — проба (экспериментальная часть пакета A/B).
@@ -76,8 +76,12 @@ def budget_from_variable(repo: str, token: str | None = None) -> tuple[int, str]
     source = f"variable {BUDGET_VARIABLE} in {repo}"
     try:
         value = gh.get_variable(repo, BUDGET_VARIABLE)
-    except GitHubError as exc:
-        raise BudgetError(f"cannot read {source}: {exc}") from exc
+    except (GitHubError, HarnessError) as exc:
+        # GitHubError — HTTP-ответ (4xx/5xx), HarnessError — сеть/битый JSON/
+        # неожиданный ответ: всё это ошибки конфигурации, не «over budget».
+        raise BudgetError(
+            f"configuration error: cannot read {source}: {exc}"
+        ) from exc
     if value is None:
         raise BudgetError(
             f"{source} is not set: set the variable (UI или "
@@ -179,17 +183,29 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {exc}", file=sys.stderr)
         return 2
 
-    report = build_report(args.artifacts)
+    try:
+        report = build_report(args.artifacts)
+    except (OSError, HarnessError, ValueError) as exc:
+        # Ошибка чтения артефактов/окружения — fail-closed (2), не «over budget».
+        print(f"error: cannot read artifacts in {args.artifacts}: {exc}",
+              file=sys.stderr)
+        return 2
     report["budget"] = budget
     report["budget_source"] = source
     report["remaining"] = budget - report["probe_count"]
     report["over_budget"] = report["remaining"] < 0
 
     if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(
-            json.dumps(report, indent=2, ensure_ascii=False) + "\n", encoding="utf-8"
-        )
+        try:
+            args.report.parent.mkdir(parents=True, exist_ok=True)
+            args.report.write_text(
+                json.dumps(report, indent=2, ensure_ascii=False) + "\n",
+                encoding="utf-8",
+            )
+        except OSError as exc:
+            print(f"error: cannot write report {args.report}: {exc}",
+                  file=sys.stderr)
+            return 2
     print(render_markdown(report), end="")
     return 1 if report["over_budget"] else 0
 
@@ -199,4 +215,11 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except BudgetError as exc:
         print(f"error: {exc}", file=sys.stderr)
+        raise SystemExit(2)
+    except Exception as exc:  # noqa: BLE001 — fail-closed: crash ≠ «over budget» (1)
+        import traceback
+
+        traceback.print_exc()
+        print(f"error: unexpected failure ({type(exc).__name__}): {exc}",
+              file=sys.stderr)
         raise SystemExit(2)
