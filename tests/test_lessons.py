@@ -146,6 +146,32 @@ class PublishTest(unittest.TestCase):
         self.assertNotIn(secret, blob)
         self.assertIn("***", blob)
 
+    def test_publish_rejects_bare_high_confidence_token(self) -> None:
+        secret = "nvapi-ABCDEFGHIJKLMNOPQRSTUVWXYZ12345"
+        leaky = valid_lesson(id="leaky-token", symptom=f"log shows {secret} at end")
+        self.draft.write_text(json.dumps({"lessons": [leaky]}), encoding="utf-8")
+        report = self.publish()
+        self.assertEqual(report["added"], [])
+        self.assertEqual(len(report["quarantined"]), 1)
+        blob = Path(report["quarantined"][0]).read_text(encoding="utf-8")
+        self.assertNotIn(secret, blob)
+        self.assertIn("***", blob)
+        if self.snapshot.exists():
+            snap = self.snapshot.read_text(encoding="utf-8")
+            self.assertNotIn(secret, snap)
+
+    def test_redact_obj_strips_nested_secrets(self) -> None:
+        from scripts.common import redact_obj
+
+        payload = {
+            "error": "fatal: NVIDIA_API_KEY=nvapi-ABCDEFGHIJKLMNOPQRSTUVWXYZ failed",
+            "nested": {"items": ["sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ12345"]},
+        }
+        out = json.dumps(redact_obj(payload))
+        self.assertNotIn("nvapi-", out)
+        self.assertNotIn("sk-ABCDEFGHIJKLMNOPQRSTUVWXYZ12345", out)
+        self.assertIn("***", out)
+
     def test_quarantine_keeps_reason_and_id(self) -> None:
         lesson = valid_lesson(id="keep-me")
         lesson.pop("evidence_contrast")  # → карантин по P-H2.4, остальное валидно

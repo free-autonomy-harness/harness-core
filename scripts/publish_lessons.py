@@ -31,7 +31,14 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, HarnessError, redact_secrets  # noqa: E402
+from scripts.common import (  # noqa: E402
+    GitHub,
+    HarnessError,
+    contains_secret_value,
+    redact_obj,
+    redact_secret_values,
+    redact_secrets,
+)
 
 MAX_LESSONS = 1000
 
@@ -100,8 +107,9 @@ _ENV_ASSIGNMENT = re.compile(
 
 
 def redact_quarantine_text(text: str) -> str:
-    """redact_secrets + env-присваивания KEY=... → *** (секрет мог не быть в env)."""
+    """redact_secrets + env-независимые паттерны + KEY=... → *** (секрет мог не быть в env)."""
     out = redact_secrets(text)
+    out = redact_secret_values(out)
     return _ENV_ASSIGNMENT.sub(lambda m: m.group(1) + "***", out)
 
 
@@ -231,7 +239,9 @@ def publish(
     for raw in draft:
         lesson_id = str(raw.get("id") or "")
         try:
-            lesson = memory.validate_lesson(raw)
+            # strict: высоконадёжные маркеры секретов (nvapi-/ghp_/sk-/AKIA/…)
+            # и KEY=VALUE-маркеры отклоняются ещё до квотирования/снапшота.
+            lesson = memory.validate_lesson(raw, strict=True)
         except ValueError as exc:
             bad.append((raw, str(exc)))
             continue
@@ -261,9 +271,14 @@ def publish(
         # Секреты и сырые логи не проходят validate_lesson (FORBIDDEN-паттерны),
         # здесь — страховка перед записью доверенного снапшота.
         blob = json.dumps(payload, ensure_ascii=False)
-        for needle in ("-----BEGIN", "NVIDIA_API_KEY", "ghp_", "github_pat_"):
-            if needle in blob:
-                raise HarnessError(f"snapshot rejected: forbidden content {needle!r}")
+        if contains_secret_value(blob):
+            leaking = next(
+                item.get("id", "?") for item in valid
+                if contains_secret_value(json.dumps(item, ensure_ascii=False))
+            )
+            raise HarnessError(
+                f"snapshot rejected: high-confidence secret material in lesson {leaking!r}"
+            )
         write_atomic(snapshot_path, payload)
     else:
         payload = {"version": snapshot["version"], "lessons": snapshot["lessons"]}
@@ -272,7 +287,8 @@ def publish(
     # 0 новых уроков). Пишем после записи снапшота: ошибка генерации индекса не
     # откатывает уже записанный валидный snapshot.
     experience_path = snapshot_path.parent / "EXPERIENCE.md"
-    write_text_atomic(experience_path, render_experience(payload["lessons"]))
+    # Рендер уже прошёл validate_lesson; redact — вторая страховка перед публикацией.
+    write_text_atomic(experience_path, redact_secret_values(render_experience(payload["lessons"])))
 
     report = {
         "mode": "publish",
@@ -357,7 +373,9 @@ def facts(
             "external/verify=success на merge SHA этого прогона."
         ),
     }
-    write_atomic(out_path, facts)
+    # Сырые error/output могут содержать эхом напечатанный секрет — редактируем
+    # до записи facts.json (он уходит в artifact на 30 дней).
+    write_atomic(out_path, redact_obj(facts))
     return facts
 
 

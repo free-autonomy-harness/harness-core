@@ -970,6 +970,41 @@ def redact_secrets(text: str) -> str:
     return out
 
 
+# Высоконадёжные паттерны секретов — env-независимые: покрывают токены,
+# которых нет в os.environ (приехали в черновике урока из чужих логов).
+SECRET_VALUE_RES = [
+    re.compile(r"nvapi-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"ghp_[A-Za-z0-9]{20,}"),
+    re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+    re.compile(r"sk-[A-Za-z0-9_-]{20,}"),
+    re.compile(r"xox[baprs]-[A-Za-z0-9-]{10,}"),
+    re.compile(r"AKIA[0-9A-Z]{16}"),
+    re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----"),
+]
+
+
+def contains_secret_value(text: str) -> bool:
+    return any(rx.search(text) for rx in SECRET_VALUE_RES)
+
+
+def redact_secret_values(text: str) -> str:
+    out = text
+    for rx in SECRET_VALUE_RES:
+        out = rx.sub("***", out)
+    return out
+
+
+def redact_obj(obj: Any) -> Any:
+    """Рекурсивно отредатить все строки в произвольной структуре."""
+    if isinstance(obj, str):
+        return redact_secret_values(redact_secrets(obj))
+    if isinstance(obj, list):
+        return [redact_obj(item) for item in obj]
+    if isinstance(obj, dict):
+        return {key: redact_obj(value) for key, value in obj.items()}
+    return obj
+
+
 def issue_labels(issue: dict[str, Any]) -> list[str]:
     return [x["name"] if isinstance(x, dict) else str(x) for x in issue.get("labels", [])]
 
