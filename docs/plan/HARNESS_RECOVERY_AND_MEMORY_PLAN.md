@@ -1042,6 +1042,15 @@ held-out задачах; вывод зафиксирован в этом пла�
   доказанной пользы простого BM25-варианта (критерий: A/B даёт выигрыш по
   verified-PR/iterations на held-out). Seshat/MetaEvo не внедрять: нет кода,
   весов и воспроизводимой конфигурации.
+- [ ] **P3.3** Перенос разработки владельца на GitHub как новый target харнеса:
+  новый репо со всеми правами (Pages-сайт, branch protection, доступ Admin
+  App) создаётся проверенным bootstrap (`core/scripts/repo_new.py` +
+  `manage-settings/scripts/repo_bootstrap.py` — живой цикл A5 на `harness-lab`,
+  core#16 → PR #7 → scaffold #8–#10 → live URL + verify-live `47560905043`).
+  **Идея владельца 2026-12-06; порядок — после внедрения Harness² (P-H2.x) и
+  аудита A6.** Ограничение «сейчас»: harness меняет любой target (включая
+  core) только через issue → PR → checks → merge, прямой записи в main нет;
+  для части путей есть обязательный approve (requires_approval).
 
 > **Нововведения Harness² (рекурсия улучшения харнеса)** — не часть P3:
 > у них отдельный план [`HARNESS2_RECURSION_PLAN.md`](HARNESS2_RECURSION_PLAN.md)
@@ -1109,3 +1118,4 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | дневной цикл / наблюдение (A3/A6) | `core/scripts/daily.py` | `[~]` | 7 дней наблюдения, отчёт A6 |
 | coding subagent (worktree/patch) | — | P3.1 | отложено |
 | embeddings/ACE/DSPy | — | P3.2 | не начинать до пользы BM25 |
+| разработка владельца на GitHub (новый target-репо со всеми правами) | bootstrap проверен (A5, `repo_new.py` + `repo_bootstrap.py`) | P3.3 | после Harness² + A6 (решение владельца 2026-12-06) |
