@@ -387,6 +387,7 @@ class OutcomesTest(unittest.TestCase):
             comments_by_issue={21: [{
                 "body": "## Harness: готово\n\n- PR: #12\n- Маршрут: `kimi`\n"
                         "- Файлы: a.py\n- Verify: build=ok\n"
+                        "- Состояние: **слит автоматически** ✅\n"
             }]},
         )
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
