@@ -1065,7 +1065,7 @@ held-out задачах; вывод зафиксирован в этом пла�
 > по фактически пройденным checks. Эвристика coverage — **не gate**:
 > блокирующее needs-approval отвергнуто как ложный негатив.
 
-### [ ] P2.6 Финальный человеческий блок при закрытии по PR
+### [~] P2.6 Финальный человеческий блок при закрытии по PR
 
 > **Добавлено 2026-12-06 по живому разбору core#17.** Сейчас `record_success`
 > (`core/publish/run.py`) при merge постит только техническую шапку
@@ -1232,7 +1232,7 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | `external/verify` на revert PR | `core/publish/revert.py` | `[x]` | — (canary PR sandbox #14, run `47321590439`) |
 | Done when coverage | `core/scripts/done_when_coverage.py` | `[x]` | живая таблица в PR `harness-lab#5`/`#6` (оба пункта покрыты; баг с `--exclude-dir=coverage` закрыт, CV96) |
 | no-PR финал с evidence | `core/publish/run.py` | `[x]` | живой финал core#16 (run `47555323710`, комментарий `7443373453`; CV89); эвристика информационная, не gate |
-| финальный блок при merge (P2.6) | `core/publish/run.py` (`record_success`) | `[ ]` | «Сделано / Проверено / Осталось» + живой merge-прогон |
+| финальный блок при merge (P2.6) | `core/publish/run.py` (`merge_summary_block`, `run_deployment_gate`) | `[~]` | код+тесты (`core@49677ca`, 346 OK); живой merge-прогон после NIM |
 | «Итоги дня» + живые проекты (P2.7) | `core/scripts/daily.py` | `[ ]` | outcomes за сутки + статус target в дайджесте #15 |
 | README «Как читать статус» (P2.8) | `WORKSPACE.md` / README | `[ ]` | таблица «метка → что значит → где смотреть» |
 | саб-ишью и FSM родителя | `core/scripts/subissues.py` | `[~]` | критерий ≥3 независимых детей; авто-merge саб-ишью |
