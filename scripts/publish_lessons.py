@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -30,7 +31,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, HarnessError  # noqa: E402
+from scripts.common import GitHub, HarnessError, redact_secrets  # noqa: E402
 
 MAX_LESSONS = 1000
 
@@ -86,23 +87,84 @@ def write_atomic(path: Path, payload: dict[str, Any]) -> None:
     write_text_atomic(path, json.dumps(payload, indent=2, ensure_ascii=False) + "\n")
 
 
+# Env-присваивания вида KEY=value / TOKEN: value с маркерами KEY/TOKEN/SECRET/
+# PASSWORD/PRIVATE_KEY. redact_secrets() вырезает только значения, реально
+# лежащие в os.environ; секрет из черновика (напр. NVIDIA_API_KEY=hunter2) там
+# отсутствует, поэтому значение после =/: глушим отдельным правилом.
+_ENV_ASSIGNMENT = re.compile(
+    r"([A-Za-z0-9_.-]*(?:KEY|TOKEN|SECRET|PASSWORD|PRIVATE_KEY)[A-Za-z0-9_.-]*"
+    r"\s*[=:]\s*)"
+    r"(\"[^\"\n]*\"|'[^'\n]*'|[^\s,;&}\])\"']+)",
+    re.IGNORECASE,
+)
+
+
+def redact_quarantine_text(text: str) -> str:
+    """redact_secrets + env-присваивания KEY=... → *** (секрет мог не быть в env)."""
+    out = redact_secrets(text)
+    return _ENV_ASSIGNMENT.sub(lambda m: m.group(1) + "***", out)
+
+
+# Сегменты имени переменной, по которым считаем значение секретным.
+_SECRET_KEY_SEGMENTS = {"KEY", "TOKEN", "SECRET", "PASSWORD", "PASSWD", "PRIVATE", "CREDENTIAL", "CREDENTIALS"}
+
+
+def _is_secret_key(key: str) -> bool:
+    segments = re.split(r"[^A-Za-z0-9]+", key.upper())
+    return any(segment in _SECRET_KEY_SEGMENTS for segment in segments)
+
+
+def redact_quarantine_value(value: Any) -> Any:
+    """Рекурсивно отредатить строки в структуре карантинной записи.
+
+    Словарь с ключом-секретом (NVIDIA_API_KEY, AWS_SECRET_ACCESS_KEY, …):
+    значение заменяется на *** целиком — значение само по себе env-присваивания
+    не содержит и inline-regex его не поймал бы.
+    """
+    if isinstance(value, str):
+        return redact_quarantine_text(value)
+    if isinstance(value, list):
+        return [redact_quarantine_value(item) for item in value]
+    if isinstance(value, dict):
+        out = {}
+        for key, item in value.items():
+            if _is_secret_key(str(key)):
+                out[key] = "***"
+            else:
+                out[key] = redact_quarantine_value(item)
+        return out
+    return value
+
+
 def quarantine(
     items: list[tuple[dict[str, Any], str]],
     directory: Path,
 ) -> list[str]:
-    """Невалидные уроки — в memory/quarantine/<id>.json, не в снапшот."""
+    """Невалидные уроки — в memory/quarantine/<id>.json, не в снапшот.
+
+    Содержимое (lesson + error) проходит redact перед записью: карантинный
+    каталог уезжает в artifact lessons.yml на 30 дней, сырой черновик там
+    хранить нельзя. Валидация при этом не меняется — меняется только то,
+    что попадает на диск.
+    """
     directory.mkdir(parents=True, exist_ok=True)
     written: list[str] = []
     for raw, error in items:
-        stem = str(raw.get("id") or "unnamed")
-        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:80]
+        safe_raw = redact_quarantine_value(raw)
+        safe_error = redact_quarantine_text(str(error))
+        stem = str(safe_raw.get("id") if isinstance(safe_raw, dict) else "unnamed") or "unnamed"
+        safe = "".join(c if c.isalnum() or c in "-_" else "_" for c in stem)[:80] or "unnamed"
         target = directory / f"{safe}.json"
         counter = 1
         while target.exists():
             target = directory / f"{safe}-{counter}.json"
             counter += 1
         target.write_text(
-            json.dumps({"lesson": raw, "error": error}, indent=2, ensure_ascii=False)
+            json.dumps(
+                {"lesson": safe_raw, "error": safe_error},
+                indent=2,
+                ensure_ascii=False,
+            )
             + "\n",
             encoding="utf-8",
         )

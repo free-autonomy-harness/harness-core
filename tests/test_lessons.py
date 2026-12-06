@@ -98,6 +98,65 @@ class PublishTest(unittest.TestCase):
         self.assertEqual(second["version_after"], first["version_after"])
         self.assertFalse(second["quarantined"])
 
+    def test_quarantine_redacts_secrets(self) -> None:
+        secret = "hunter2-supersecret-value-12345"
+        # Валится на validate (FORBIDDEN API_KEY=), уходит в карантин по ошибке.
+        leaky_one = valid_lesson(
+            id="leaky-one",
+            symptom=f"prod env has NVIDIA_API_KEY={secret} inline",
+        )
+        # Валидный по схеме, но без evidence_contrast — карантин по P-H2.4;
+        # секрет в cause не ловится FORBIDDEN (PASSWORD там нет).
+        leaky_two = valid_lesson(
+            id="leaky-two",
+            symptom="token leaked",
+            cause=f"config had DB_PASSWORD: {secret} checked in",
+        )
+        leaky_two.pop("evidence_contrast")
+        self.draft.write_text(
+            json.dumps({"lessons": [leaky_one, leaky_two]}),
+            encoding="utf-8",
+        )
+        report = self.publish()
+        self.assertEqual(report["added"], [])
+        self.assertEqual(len(report["quarantined"]), 2)
+        for path in report["quarantined"]:
+            blob = Path(path).read_text(encoding="utf-8")
+            self.assertNotIn(secret, blob)
+            self.assertIn("***", blob)
+
+    def test_quarantine_redacts_secret_dict_values(self) -> None:
+        secret = "hunter2-supersecret-value-12345"
+        self.draft.write_text(
+            json.dumps(
+                {
+                    "lessons": [
+                        valid_lesson(
+                            id="leaky-dict",
+                            outcomes={"successes": 1, "deploy_token": secret},
+                        ),
+                    ]
+                }
+            ),
+            encoding="utf-8",
+        )
+        report = self.publish()
+        self.assertEqual(len(report["quarantined"]), 1)
+        blob = Path(report["quarantined"][0]).read_text(encoding="utf-8")
+        self.assertNotIn(secret, blob)
+        self.assertIn("***", blob)
+
+    def test_quarantine_keeps_reason_and_id(self) -> None:
+        lesson = valid_lesson(id="keep-me")
+        lesson.pop("evidence_contrast")  # → карантин по P-H2.4, остальное валидно
+        self.draft.write_text(json.dumps({"lessons": [lesson]}), encoding="utf-8")
+        report = self.publish()
+        self.assertEqual(len(report["quarantined"]), 1)
+        quarantined = json.loads(Path(report["quarantined"][0]).read_text(encoding="utf-8"))
+        self.assertEqual(quarantined["lesson"]["id"], "keep-me")
+        self.assertIn("evidence_contrast", quarantined["error"])
+        self.assertIn("keep-me", Path(report["quarantined"][0]).name)
+
     def test_garbage_lesson_is_quarantined_not_published(self) -> None:
         self.draft.write_text(
             json.dumps(
