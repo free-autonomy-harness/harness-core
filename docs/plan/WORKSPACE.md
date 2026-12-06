@@ -158,7 +158,7 @@ verify-live `47560905043`); A3 — дневной цикл работает (о�
   целиком (ревьюер в `harness-verify`, merger в `manage-settings` —
   P-H2.7b/c, `verify@7c75b28` / `manage-settings@6c5c9a1`), живой проверки
   нет: нужны `REVIEW_API_KEY`, App-права `pull_requests: write` +
-  `checks: read`, живой PR мета-редактора (approve и reject) и общий с P1.3
+  `checks: write`, живой PR мета-редактора (approve и reject) и общий с P1.3
   пакет A/B; иммунитет (P-H2.7a) закрыт.
 - **A6** — формальный 7-дневный аудит; дневник #15 заполняется автоматически,
   оценка по накопленным записям «до/после» — после Harness².

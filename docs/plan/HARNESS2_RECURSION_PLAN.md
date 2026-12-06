@@ -199,7 +199,7 @@
 > `meta-review`=success на head SHA → merge через Admin App, одна попытка
 > update-branch). Тесты: verify 35 (1 skipped), manage-settings 151.
 > **Оператору до живого прогона:** секрет `REVIEW_API_KEY` в `harness-verify`;
-> App-права `pull_requests: write` + `checks: read` (записаны в
+> App-права `pull_requests: write` + `checks: write` (записаны в
 > `manage-settings/bootstrap/app-manifest.yml`); kill switch
 > `HARNESS_META_EDIT_PAUSE` (по умолчанию выключен). Живой approve/reject —
 > после этих шагов.
@@ -211,6 +211,12 @@
 > `meta-review` в `harness-verify` (payload repo/pr/head_sha) отдельным
 > токеном с `Contents: write`; сбой dispatch'а не отменяет PR и виден как
 > `review_dispatch: failed: …` в отчёте/step summary.
+>
+> **Живая проверка fail-closed 2026-12-06:** `workflow_dispatch`
+> `verify / meta-review` run `47694129282` завершился `failure` — как и
+> должно (PR не существует). Прогон вскрыл, что ревьюеру нужен
+> **`Checks: write`** (ставить check run), а не `read`: токен не выдавался,
+> пока право не выдано в UI. `app-manifest.yml` исправлен на `checks: write`.
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого
