@@ -13,6 +13,41 @@ from guard.check import load_rules  # noqa: E402
 from scripts.common import HarnessError, TARGETS_DIR, load_target  # noqa: E402
 
 
+def check_workflow_yaml(text: str) -> None:
+    """Строгий парс workflow: дубликат ключа = ошибка.
+
+    PyYAML ``safe_load`` молча оставляет последний дубликат, а строгий
+    парсер GitHub отклоняет файл: workflow становится невалидным и каждый
+    push даёт startup_failure (живой факт 2026-12-06: в шаге publish
+    появился второй ``env:`` — runs 47669400731…47695347412, dispatch
+    publish перестал работать).
+    """
+    try:
+        import yaml
+    except ImportError as exc:  # pragma: no cover
+        raise HarnessError(f"PyYAML: {exc}") from exc
+
+    class _StrictLoader(yaml.SafeLoader):
+        pass
+
+    def _construct_mapping(loader: yaml.SafeLoader, node: yaml.Node, deep: bool = False):
+        seen: set[str] = set()
+        for key_node, _ in node.value:
+            key = getattr(key_node, "value", key_node)
+            if key in seen:
+                raise yaml.YAMLError(f"duplicate mapping key {key!r}")
+            seen.add(key)
+        return yaml.SafeLoader.construct_mapping(loader, node, deep)
+
+    _StrictLoader.add_constructor(
+        yaml.resolver.BaseResolver.DEFAULT_MAPPING_TAG, _construct_mapping
+    )
+    try:
+        yaml.load(text, Loader=_StrictLoader)
+    except yaml.YAMLError as exc:
+        raise HarnessError(f"invalid workflow YAML: {exc}") from exc
+
+
 def main() -> int:
     errors: list[str] = []
     targets = sorted(TARGETS_DIR.glob("*.yml"))
@@ -44,6 +79,9 @@ def main() -> int:
     if yaml:
         for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
             try:
+                # Строгий проход первым: дубликаты ключей GitHub отвергает,
+                # а PyYAML их молча схлопывает (см. check_workflow_yaml).
+                check_workflow_yaml(path.read_text(encoding="utf-8"))
                 data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
                 if not data.get("jobs"):
                     errors.append(f"{path.name}: no jobs")

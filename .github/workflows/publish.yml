@@ -155,7 +155,9 @@ jobs:
           VERIFY_WAIT_SECONDS: "2400"
           DEPLOY_WAIT_SECONDS: "2400"
           LIVE_VERIFY_WAIT_SECONDS: "2400"
-        env:
+          # P1.3-фикс: у шага один блок env (второй делал workflow невалидным
+          # для строгого парсера GitHub — startup_failure на каждом push и
+          # мёртвый dispatch publish, живой факт: runs 47669400731…47695347412).
           TARGET: ${{ inputs.target }}
           ISSUE: ${{ inputs.issue }}
           RUN_ID: ${{ inputs.run_id }}
