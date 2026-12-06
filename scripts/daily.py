@@ -241,19 +241,25 @@ def collect_test_user_verdicts(
     return out
 
 
-def _summary_from_body(body: str) -> str:
+def _summary_from_body(body: str, status: str = "") -> str:
     """Одна строка «что сделано / что упало» из финального комментария.
 
-    Сначала ищем P2.6-блок merge-пути («- Задача: …»), затем текст ошибки из
-    «## Harness: ошибка» (первая строка code-блока), затем — первую
-    содержательную строку. Пустая строка означает «не удалось извлечь».
-    """
-    for line in body.splitlines():
-        text = line.strip()
-        if text.startswith("- Задача:"):
-            return text[len("- Задача:"):].strip()
+    Смысл зависит от статуса, иначе легко взять чужой старый комментарий:
 
-    if "## Harness: ошибка" in body:
+    - ``done`` — только P2.6-блок merge-пути («- Задача: …»); иначе пусто
+      (рендер покажет заголовок issue); старые технические шапки
+      («PR: #12», «Состояние: …», «Ветка: …») сутью не считаются;
+    - ``failed`` — текст ошибки из «## Harness: ошибка» (первая строка
+      code-блока); иначе пусто по той же причине.
+    """
+    if status == "done":
+        for line in body.splitlines():
+            text = line.strip()
+            if text.startswith("- Задача:"):
+                return text[len("- Задача:"):].strip()
+        return ""
+
+    if status == "failed" and "## Harness: ошибка" in body:
         in_code = False
         for line in body.splitlines():
             text = line.strip()
@@ -264,11 +270,6 @@ def _summary_from_body(body: str) -> str:
                 continue
             if in_code and text:
                 return text
-
-    # Старые финалы — это техническая шапка (PR/route/files/state/ветка).
-    # Любая «свободная» строка оттуда не описывает суть задачи, поэтому
-    # лучше вернуть пусто: рендер покажет заголовок issue. Живые примеры:
-    # «PR: #12», «Состояние: слит автоматически», «Ветка: harness/spec-16».
     return ""
 
 
@@ -279,14 +280,16 @@ def _truncate(text: str, limit: int = OUTCOME_SUMMARY_LIMIT) -> str:
     return text[: limit - 1].rstrip() + "…"
 
 
-def _outcome_summary(gh: GitHub, issue_repo: str, number: int) -> str:
+def _outcome_summary(
+    gh: GitHub, issue_repo: str, number: int, status: str = ""
+) -> str:
     """Сводка закрытого issue; ошибка API не ломает весь дайджест."""
     try:
         comments = gh.issue_comments(issue_repo, int(number))
     except GitHubError:
         return ""
     for comment in reversed(comments):
-        summary = _summary_from_body(str(comment.get("body") or ""))
+        summary = _summary_from_body(str(comment.get("body") or ""), status)
         if summary:
             return _truncate(summary)
     return ""
@@ -339,7 +342,9 @@ def collect_outcomes(
         found.values(), key=lambda item: str(item.get("closed_at") or ""), reverse=True
     )[:limit]
     for item in ordered:
-        item["summary"] = _outcome_summary(gh, issue_repo, int(item["number"]))
+        item["summary"] = _outcome_summary(
+            gh, issue_repo, int(item["number"]), str(item.get("status") or "")
+        )
     return ordered
 
 

@@ -409,6 +409,32 @@ class OutcomesTest(unittest.TestCase):
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
         self.assertEqual(outcomes[0]["summary"], "")
 
+    def test_done_issue_does_not_borrow_old_failure_reason(self) -> None:
+        """У done-issue мог быть старый «## Harness: ошибка» — не берём его.
+
+        Живой пример: core#16 в итоге done, но в истории есть
+        «HarnessError: merge failed after 3 attempts…»; в «Итогах дня»
+        должно быть название задачи, а не старая ошибка.
+        """
+        gh = MockGitHub(
+            [DONE_ISSUE],
+            comments_by_issue={21: [{
+                "body": "## Harness: ошибка\n\n```\nHarnessError: merge failed\n```\n"
+            }]},
+        )
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(outcomes[0]["summary"], "")
+
+    def test_failed_issue_uses_error_text(self) -> None:
+        gh = MockGitHub(
+            [FAILED_ISSUE],
+            comments_by_issue={22: [{
+                "body": "## Harness: ошибка\n\n```\nall routes failed\n```\n"
+            }]},
+        )
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(outcomes[0]["summary"], "all routes failed")
+
     def test_comments_api_error_is_fail_soft(self) -> None:
         gh = MockGitHub([DONE_ISSUE], comments_error=True)
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
