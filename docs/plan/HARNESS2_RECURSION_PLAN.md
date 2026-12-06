@@ -187,7 +187,22 @@
 
 ### [~] P-H2.7 Слой проверки, недоступный ворку агента (иммунитет ревьюера и merger'а)
 
-> **Прогресс 2026-12-06:** шаг 5a (иммунитет-регрессии) применён: core/manage-settings/work тесты фиксируют, что targets/guard/settings не ссылаются на harness-verify и manage-settings, а токен `work / agent` scoped ровно target-репо (`core@8356108`, `manage-settings@d495ea9`, `work@5131c3a`; мутационные проверки падали при добавлении immune-репо). Попутно починена liveness-регрессия в `manage.yml` (CI красный с 2026-12-06 02:30: `test_immunity` требовал checkout verify, которого нет в CI): verify добавлен sibling-checkout'ом (`manage-settings@8c55c7a` + `verify@3a9fe18`), CI зелёный (run 47672066699). Осталось: ревьюер в harness-verify (5b), merger в manage-settings (5c).
+> **Прогресс 2026-12-06:** шаг 5a (иммунитет-регрессии) применён: core/manage-settings/work тесты фиксируют, что targets/guard/settings не ссылаются на harness-verify и manage-settings, а токен `work / agent` scoped ровно target-репо (`core@8356108`, `manage-settings@d495ea9`, `work@5131c3a`; мутационные проверки падали при добавлении immune-репо). Попутно починена liveness-регрессия в `manage.yml` (CI красный с 2026-12-06 02:30: `test_immunity` требовал checkout verify, которого нет в CI): verify добавлен sibling-checkout'ом (`manage-settings@8c55c7a` + `verify@3a9fe18`), CI зелёный (run 47672066699).
+>
+> **Шаги 5b/5c применены (код+тесты, живой PR ещё нет):** ревьюер —
+> `verify@7c75b28` (`external / meta-review`, check run `meta-review` на head
+> SHA, fail-closed без `REVIEW_API_KEY`, модельный ключ отдельный
+> `REVIEW_API_KEY`, модель `moonshotai/kimi-k3.1-pro` с override
+> `REVIEW_MODEL`); merger — `manage-settings@6c5c9a1`
+> (`manage / harness-edit-merge`: kill switch `HARNESS_META_EDIT_PAUSE` →
+> label `harness:meta-edit` → ровно один файл allow-list → check run
+> `meta-review`=success на head SHA → merge через Admin App, одна попытка
+> update-branch). Тесты: verify 35 (1 skipped), manage-settings 151.
+> **Оператору до живого прогона:** секрет `REVIEW_API_KEY` в `harness-verify`;
+> App-права `pull_requests: write` + `checks: read` (записаны в
+> `manage-settings/bootstrap/app-manifest.yml`); kill switch
+> `HARNESS_META_EDIT_PAUSE` (по умолчанию выключен). Живой approve/reject —
+> после этих шагов.
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого
