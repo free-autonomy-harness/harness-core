@@ -325,8 +325,10 @@ class AbPairGroupingTest(unittest.TestCase):
         missing = self.dir.parent / "nope.json"
         with self.assertRaises(ValueError):
             build_report(self.dir, None, missing, strict=True)
-        # не-strict (библиотечный вызов) остаётся мягким
-        self.assertEqual(build_report(self.dir, None, bad_pairs)["by_pair"], {})
+        # не-strict (библиотечный вызов) остаётся мягким: битый pairs-файл
+        # игнорируется, пары собираются по имени (fallback pair<N>-)
+        report = build_report(self.dir, None, bad_pairs)
+        self.assertEqual(set(report["by_pair"]), {"pair1"})
 
     def test_baseline_prompt_identical_across_runs_passes(self) -> None:
         """Промпты baseline РАЗНЫХ пар закономерно различаются (issue в шаблоне).
