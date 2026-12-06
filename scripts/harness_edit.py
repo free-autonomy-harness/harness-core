@@ -366,6 +366,38 @@ def _validate_ref(name: str, value: str) -> str:
     return value
 
 
+def dispatch_meta_review(
+    *,
+    verify_repo: str,
+    verify_token: str,
+    work_repo: str,
+    pr_number: int,
+    head_sha: str = "",
+) -> str:
+    """P-H2.7b: запустить независимого ревьюера в harness-verify.
+
+    Событие ``pull_request`` в чужом репозитории не срабатывает, поэтому
+    ревьюер запускается явным ``repository_dispatch`` с координатами PR.
+    Возвращает короткий статус для отчёта; сбой dispatch'а не отменяет уже
+    созданный PR (его можно переотправить вручную через
+    ``verify / meta-review``), но фиксируется как ``failed: …``.
+    """
+    _validate_repo(verify_repo)
+    payload = {
+        "event_type": "meta-review",
+        "client_payload": {
+            "repo": work_repo,
+            "pr": int(pr_number),
+            "head_sha": str(head_sha or ""),
+        },
+    }
+    try:
+        GitHub(verify_token).post(f"/repos/{verify_repo}/dispatches", payload)
+        return "dispatched"
+    except HarnessError as exc:
+        return f"failed: {exc}"
+
+
 def run_edit(
     *,
     work_repo: str,
@@ -378,6 +410,8 @@ def run_edit(
     gh: GitHub,
     token: str,
     remote_url: str | None = None,
+    verify_repo: str = "",
+    verify_token: str = "",
 ) -> dict[str, Any]:
     """Проверить правку, применить к harness-work, открыть PR (без merge)."""
     _validate_repo(work_repo)
@@ -454,6 +488,18 @@ def run_edit(
     )
     gh.add_labels(work_repo, int(pull["number"]), payload["labels"])
 
+    # P-H2.7b: без этого dispatch'а независимый ревьюер не узнает о PR из
+    # другого репозитория, а merger (P-H2.7c) fail-closed не сольёт его.
+    review_dispatch = "not configured"
+    if verify_repo:
+        review_dispatch = dispatch_meta_review(
+            verify_repo=verify_repo,
+            verify_token=verify_token or token,
+            work_repo=work_repo,
+            pr_number=int(pull["number"]),
+            head_sha=str((pull.get("head") or {}).get("sha") or ""),
+        )
+
     return {
         "mode": "harness-edit",
         "work_repo": work_repo,
@@ -466,6 +512,7 @@ def run_edit(
         "labels": payload["labels"],
         "pr_number": int(pull["number"]),
         "pr_url": str(pull.get("html_url") or ""),
+        "review_dispatch": review_dispatch,
         "merged": False,
     }
 
@@ -535,6 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--inline-diff")
     parser.add_argument("--branch")
     parser.add_argument("--base", default="main")
+    parser.add_argument("--verify-repo", default="", help="owner/harness-verify")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
 
@@ -556,6 +604,8 @@ def main(argv: list[str] | None = None) -> int:
         base=args.base,
         gh=GitHub(token),
         token=token,
+        verify_repo=args.verify_repo.strip(),
+        verify_token=os.environ.get("VERIFY_TOKEN", "").strip(),
     )
     if args.report:
         _write_report(args.report, report)

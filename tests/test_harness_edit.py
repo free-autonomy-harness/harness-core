@@ -7,6 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 from typing import Any
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -123,17 +124,21 @@ class HarnessEditTest(unittest.TestCase):
     def _reset(self) -> None:
         self._git(self.work, ["reset", "-q", "--hard", "HEAD"])
 
-    def _run(self, patch: str, component: str = "prompt") -> dict[str, Any]:
-        return run_edit(
-            work_repo="owner/harness-work",
-            work_checkout=self.work,
-            patch=patch,
-            component=component,
-            lesson_id="lesson-one",
-            gh=self.gh,  # type: ignore[arg-type]
-            token="test-token",
-            remote_url=str(self.remote),
-        )
+    def _run(
+        self, patch: str, component: str = "prompt", **overrides: Any
+    ) -> dict[str, Any]:
+        kwargs = {
+            "work_repo": "owner/harness-work",
+            "work_checkout": self.work,
+            "patch": patch,
+            "component": component,
+            "lesson_id": "lesson-one",
+            "gh": self.gh,
+            "token": "test-token",
+            "remote_url": str(self.remote),
+        }
+        kwargs.update(overrides)
+        return run_edit(**kwargs)  # type: ignore[arg-type]
 
     def test_allowlist_rejects_experience_md(self) -> None:
         self._change("memory/EXPERIENCE.md", "# Experience\n\n- changed\n")
@@ -199,6 +204,60 @@ class HarnessEditTest(unittest.TestCase):
             self.remote.parent, ["--git-dir", str(self.remote), "branch", "--list"]
         ).stdout
         self.assertIn(report["branch"], remote_branches)
+
+    def test_pr_dispatches_independent_meta_review(self) -> None:
+        """P-H2.7b: PR в harness-work сам будит ревьюера в harness-verify.
+
+        Живой блокер: pull_request в чужом репо не срабатывает, dispatch
+        никто не отправлял — merger fail-closed никогда бы не получил
+        check run `meta-review`.
+        """
+        self._change("scripts/prompt.md", "# Prompt\n\nDispatch review.\n")
+        patch = self._patch("scripts/prompt.md")
+        self._reset()
+
+        verify = mock.Mock()
+        with mock.patch("scripts.harness_edit.GitHub", return_value=verify):
+            report = self._run(
+                patch,
+                verify_repo="owner/harness-verify",
+                verify_token="verify-token",
+            )
+
+        self.assertEqual(report["review_dispatch"], "dispatched")
+        verify.post.assert_called_once()
+        path, payload = verify.post.call_args.args
+        self.assertEqual(path, "/repos/owner/harness-verify/dispatches")
+        self.assertEqual(payload["event_type"], "meta-review")
+        self.assertEqual(payload["client_payload"]["repo"], "owner/harness-work")
+        self.assertEqual(payload["client_payload"]["pr"], 7)
+
+    def test_review_dispatch_failure_keeps_created_pr(self) -> None:
+        """Сбой dispatch'а не отменяет PR, но виден в отчёте."""
+        self._change("scripts/prompt.md", "# Prompt\n\nReview down.\n")
+        patch = self._patch("scripts/prompt.md")
+        self._reset()
+
+        verify = mock.Mock()
+        verify.post.side_effect = HarnessError("GitHub API 403")
+        with mock.patch("scripts.harness_edit.GitHub", return_value=verify):
+            report = self._run(
+                patch,
+                verify_repo="owner/harness-verify",
+                verify_token="verify-token",
+            )
+
+        self.assertTrue(report["review_dispatch"].startswith("failed:"))
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual(report["pr_number"], 7)
+
+    def test_no_verify_repo_marks_dispatch_not_configured(self) -> None:
+        self._change("scripts/prompt.md", "# Prompt\n\nNo verify repo.\n")
+        patch = self._patch("scripts/prompt.md")
+        self._reset()
+
+        report = self._run(patch)
+        self.assertEqual(report["review_dispatch"], "not configured")
 
     def test_pr_body_references_lesson(self) -> None:
         payload = build_pr_payload(

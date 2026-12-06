@@ -203,6 +203,14 @@
 > `manage-settings/bootstrap/app-manifest.yml`); kill switch
 > `HARNESS_META_EDIT_PAUSE` (по умолчанию выключен). Живой approve/reject —
 > после этих шагов.
+>
+> **Закрыт живой блокер связки (core@…):** `pull_request` в чужом репозитории
+> не срабатывает, и dispatch `meta-review` никто не отправлял — ревьюер бы
+> никогда не запустился, а merger fail-closed не слил бы PR. Теперь
+> `core / harness-edit` после создания PR сам шлёт `repository_dispatch`
+> `meta-review` в `harness-verify` (payload repo/pr/head_sha) отдельным
+> токеном с `Contents: write`; сбой dispatch'а не отменяет PR и виден как
+> `review_dispatch: failed: …` в отчёте/step summary.
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого

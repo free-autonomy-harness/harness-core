@@ -78,6 +78,33 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
 
+      # P-H2.7b: ревьюер живёт в harness-verify; pull_request-событие в чужом
+      # репо не приходит, поэтому мета-редактор шлёт repository_dispatch
+      # `meta-review` сам. Нужен отдельный токен с Contents: write на verify.
+      - name: Verify repo name
+        id: verify
+        if: ${{ vars.HARNESS_VERIFY_REPO != '' }}
+        env:
+          VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+        run: |
+          case "$VERIFY_REPO" in
+            */*) ;;
+            *) echo "HARNESS_VERIFY_REPO must be owner/repo" >&2; exit 1 ;;
+          esac
+          echo "name=${VERIFY_REPO#*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Verify token (dispatch meta-review)
+        id: verify-token
+        if: ${{ vars.HARNESS_VERIFY_REPO != '' }}
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.verify.outputs.name }}
+          # repository_dispatch требует Contents: write (одних Actions недостаточно).
+          permission-contents: write
+
       - name: Checkout harness-work
         uses: actions/checkout@v4
         with:
@@ -89,6 +116,8 @@ jobs:
       - name: Validate meta-edit and open PR
         env:
           GH_TOKEN: ${{ steps.work-write.outputs.token }}
+          VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+          VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
           WORK_REPO: ${{ steps.work.outputs.repo }}
           LESSON_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.lesson_id || github.event.client_payload.lesson_id }}
           COMPONENT: ${{ github.event_name == 'workflow_dispatch' && inputs.component || github.event.client_payload.component }}
@@ -102,6 +131,9 @@ jobs:
             --component "$COMPONENT"
             --report harness-edit-report.json
           )
+          if [ -n "$VERIFY_REPO" ]; then
+            args+=(--verify-repo "$VERIFY_REPO")
+          fi
           if [ -n "$PATCH_FILE" ]; then
             args+=(--patch-file "$PATCH_FILE")
           fi
@@ -124,6 +156,7 @@ jobs:
           print(f"- lesson: `{r['lesson_id']}` (source_run: `{r['source_run']}`)")
           print(f"- component: `{r['component']}` (`{r['file']}`)")
           print(f"- PR: {r['pr_url']}")
+          print(f"- meta-review dispatch: {r.get('review_dispatch', 'n/a')}")
           print("- merged by this component: no")
           PY
             else
