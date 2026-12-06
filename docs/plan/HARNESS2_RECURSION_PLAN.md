@@ -22,8 +22,10 @@
    Дневник `harness-core#15` продолжает заполняться автоматически (это часть
    автономии 24/7, его не останавливаем); оцениваться он будет по накопленным
    записям после внедрения P-H2.x — так наблюдение покроет и «до», и «после».
-5. P3.1–P3.3 — по-прежнему отложены (P3.3 — перенос разработки владельца на
-   GitHub как новый target-репо со всеми правами, идея 2026-12-06; после A6).
+5. P3.1–P3.4 — по-прежнему отложены (P3.3 — перенос разработки владельца на
+   GitHub как новый target-репо со всеми правами; P3.4 — Harness² как
+   офлайн-лаборатория для оценки правок харнеса, не миграция; оба —
+   решение владельца 2026-12-06, после A6).
 
 ## 1. Что уже есть и НЕ надо делать заново
 
@@ -121,7 +123,7 @@
 ### [~] P-H2.4 Урок с контраст-доказательством + EXPERIENCE.md
 
 > **Прогресс 2026-12-06:** код применён (`work@5131c3a`, `core@1151574`): `evidence_contrast` в ALLOWED (REQUIRED не тронут), обязателен на publish-пути (карантин без него), `render_experience()` + `EXPERIENCE.md` в PR из `core / lessons`. Тесты: work 205, core 303 (11 новых).
-> **Ревью 2026-12-06 (Kimi):** критичный баг замещения закрыт (`work@80ba7ef`, work 207 тестов) — `supersedes` с битой датой старого урока не роняет retrieve (try/except ValueError/TypeError/OverflowError), сравнение дат по aware datetime в UTC, строгий `older < newer` (одинаковый момент в разных tz не замещает). Фикс утечки секретов через карантин — в работе. Живой publish урока с контрастом — ещё нет.
+> **Ревью 2026-12-06 (Kimi):** критичный баг замещения закрыт (`work@80ba7ef`, work 207 тестов) — `supersedes` с битой датой старого урока не роняет retrieve (try/except ValueError/TypeError/OverflowError), сравнение дат по aware datetime в UTC, строгий `older < newer` (одинаковый момент в разных tz не замещает). Фикс утечки секретов через карантин — **сделан**: `core@431a928` (карантин не хранит секреты дословно, redact перед записью) и `core@ec1b004` (redact по всей цепочке публикации уроков: strict-валидация черновиков, страховка снапшота, EXPERIENCE.md, facts.json целиком; core 339 тестов). Живой publish урока с контрастом — ещё нет.
 
 - **Что:** в схему урока добавить **опциональное** поле `evidence_contrast`
   (строка через общий валидатор `_text`, до 800 символов, forbidden-фильтр):
@@ -169,7 +171,7 @@
 
 ### [~] P-H2.6 Бюджет на probe-прогоны
 
-> **Прогресс 2026-12-06:** `core/scripts/probe_budget.py` применён (`core` после коммита ниже): проба = режим playbook/retrieved, стоимость из usage-артефактов, бюджет из `--budget` или variable `HARNESS_PROBE_BUDGET` (fail-closed, exit 2 без источника); exit 1 при превышении с таблицей. 7 новых тестов, core 310 OK. Раздел в `docs/architecture.md`. Variable в репо ещё не заведена — шаг оператора.
+> **Прогресс 2026-12-06:** `core/scripts/probe_budget.py` применён (`core@8328fae`): проба = режим playbook/retrieved, стоимость из usage-артефактов, бюджет из `--budget` или variable `HARNESS_PROBE_BUDGET` (fail-closed, exit 2 без источника); exit 1 при превышении с таблицей. 7 новых тестов. **Variable `HARNESS_PROBE_BUDGET=50` заведена в `harness-core` 2026-12-06** (`core@cdbab37`). Exit-коды исправлены по ревью (`core@3d3fa70`): exit 2 — только конфиг/сеть, exit 1 — только превышение (4 новых теста, core 334); после анти-утечки `core@ec1b004` — core 339 OK. Раздел в `docs/architecture.md`. Живого превышения бюджета ещё не было.
 
 - **Что:** переменная `HARNESS_PROBE_BUDGET` (repo variable core) — максимум
   дополнительных probe-прогонов на **пакет A/B** (не на issue: per-issue probe
@@ -185,7 +187,7 @@
 
 ### [~] P-H2.7 Слой проверки, недоступный ворку агента (иммунитет ревьюера и merger'а)
 
-> **Прогресс 2026-12-06:** шаг 5a (иммунитет-регрессии) применён: core/manage-settings/work тесты фиксируют, что targets/guard/settings не ссылаются на harness-verify и manage-settings, а токен `work / agent` scoped ровно target-репо (`core@8356108`, `manage-settings@d495ea9`, `work@5131c3a`; мутационные проверки падали при добавлении immune-репо). Осталось: ревьюер в harness-verify (5b), merger в manage-settings (5c).
+> **Прогресс 2026-12-06:** шаг 5a (иммунитет-регрессии) применён: core/manage-settings/work тесты фиксируют, что targets/guard/settings не ссылаются на harness-verify и manage-settings, а токен `work / agent` scoped ровно target-репо (`core@8356108`, `manage-settings@d495ea9`, `work@5131c3a`; мутационные проверки падали при добавлении immune-репо). Попутно починена liveness-регрессия в `manage.yml` (CI красный с 2026-12-06 02:30: `test_immunity` требовал checkout verify, которого нет в CI): verify добавлен sibling-checkout'ом (`manage-settings@8c55c7a` + `verify@3a9fe18`), CI зелёный (run 47672066699). Осталось: ревьюер в harness-verify (5b), merger в manage-settings (5c).
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого
