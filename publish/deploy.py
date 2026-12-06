@@ -81,11 +81,18 @@ def run_deployment_gate(
     core: GitHub,
     issue_repo: str,
     issue: int,
-) -> None:
+) -> dict[str, Any]:
+    """Прогнать post-deploy gate и вернуть факт деплоя для финального итога.
+
+    Возвращаемый словарь (``state``/``detail``/``url``) — тот же, что уходит
+    в progress-комментарий (P2.6): publish использует его в финальном блоке
+    «Проверено», не делая повторных сетевых вызовов.
+    """
     deployment = manifest.get("deployment")
     if not deployment:
-        upsert_progress(core, issue_repo, issue, deploy={"state": "skipped", "detail": "не настроен"})
-        return
+        result = {"state": "skipped", "detail": "deployment не настроен"}
+        upsert_progress(core, issue_repo, issue, deploy=result)
+        return result
     if not verify_repo or not verify_token:
         raise HarnessError("deployment requires HARNESS_VERIFY_REPO and verify token")
     url = str(deployment["url"])
@@ -94,15 +101,13 @@ def run_deployment_gate(
         # core / scaffold уже после первого merge. Ждать deployment на merge
         # SHA бессмысленно — такого workflow ещё нет, а revert откатил бы
         # корректный код. Явно фиксируем пропуск в прогрессе.
-        upsert_progress(
-            core, issue_repo, issue,
-            deploy={
-                "state": "skipped",
-                "detail": "deploy workflow ещё не создан (нужен core / scaffold)",
-                "url": url,
-            },
-        )
-        return
+        result = {
+            "state": "skipped",
+            "detail": "deploy workflow ещё не создан (нужен core / scaffold)",
+            "url": url,
+        }
+        upsert_progress(core, issue_repo, issue, deploy=result)
+        return result
     names_raw = deployment.get("workflow_names") or DEFAULT_WORKFLOWS
     names = tuple(str(name) for name in names_raw)
     upsert_progress(
@@ -140,7 +145,10 @@ def run_deployment_gate(
         merge_sha,
         timeout=int(env("LIVE_VERIFY_WAIT_SECONDS", "2400")),
     )
-    upsert_progress(
-        core, issue_repo, issue,
-        deploy={"state": "done", "detail": "deployment и live browser verify прошли", "url": run_url},
-    )
+    result = {
+        "state": "done",
+        "detail": "deployment и live browser verify прошли",
+        "url": run_url,
+    }
+    upsert_progress(core, issue_repo, issue, deploy=result)
+    return result

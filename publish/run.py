@@ -57,6 +57,7 @@ from scripts.common import (  # noqa: E402
     load_target,
     normalize_state,
     parse_state_comment,
+    redact_secret_values,
     redact_secrets,
     upsert_progress,
     upsert_state,
@@ -278,6 +279,75 @@ def sync_parent_after_close(core: GitHub, issue_repo: str, issue_number: int) ->
         log(f"cannot sync parent closure for #{issue_number}: {exc}")
 
 
+def merge_summary_block(
+    *,
+    issue_title: str,
+    issue_body: str,
+    pr: dict[str, Any],
+    route: str | None,
+    files: list[str],
+    verify_report: dict[str, Any],
+    external_enabled: bool = True,
+    deploy: Any = None,
+    merge_sha: str = "",
+) -> str:
+    """P2.6: человеческий итог закрытия по PR — «Сделано / Проверено / Осталось».
+
+    Блок вспомогательный: вызывающая сторона оборачивает его в try/except,
+    чтобы ошибка разбора/рендера не помешала закрытию issue. Данные берутся
+    из уже имеющихся аргументов publish — без новых сетевых вызовов.
+    """
+    checks = ", ".join(
+        f"{c['name']}={'ok' if c['ok'] else 'fail'}"
+        for c in verify_report.get("checks", [])
+    )
+    performed = [
+        str(check.get("command") or check.get("name") or "")
+        for check in verify_report.get("checks", [])
+        if check.get("ok")
+    ]
+    coverage = build_coverage(parse_done_when(str(issue_body or "")), performed)
+    uncovered = [
+        item for item in coverage.get("items", [])
+        if str(item.get("status")) != "covered"
+    ]
+    deploy_info = deploy if isinstance(deploy, dict) else {}
+    deploy_state = str(deploy_info.get("state") or "не выполнялся")
+    deploy_detail = str(deploy_info.get("detail") or "").strip()
+    deploy_url = str(deploy_info.get("url") or "").strip()
+    deploy_line = deploy_state + (f" — {deploy_detail}" if deploy_detail else "")
+    if deploy_url:
+        deploy_line += f" ({deploy_url})"
+    external_line = "пройдена" if external_enabled else "выключена (manifest)"
+    merge_line = f" (`{merge_sha[:12]}`)" if merge_sha else ""
+
+    lines = [
+        "### Сделано",
+        "",
+        f"- Задача: {issue_title or '—'}",
+        f"- PR: {pr.get('html_url') or '—'}{merge_line}",
+        f"- Маршрут: `{route or 'unknown'}`",
+        f"- Файлы: {', '.join(files) or '—'}",
+        "",
+        "### Проверено",
+        "",
+        f"- Verify: {checks or '—'}",
+        f"- Внешняя проверка: {external_line}",
+        f"- Deploy: {deploy_line}",
+        "",
+        "### Осталось",
+        "",
+    ]
+    if uncovered:
+        lines.extend(
+            f"- [ ] {item.get('text') or '—'} — {item.get('status')}"
+            for item in uncovered
+        )
+    else:
+        lines.append("- —")
+    return "\n".join(lines)
+
+
 def record_success(
     core: GitHub,
     issue_repo: str,
@@ -288,6 +358,10 @@ def record_success(
     files: list[str],
     verify_report: dict[str, Any],
     external_enabled: bool = True,
+    issue_title: str = "",
+    issue_body: str = "",
+    deploy: Any = None,
+    merge_sha: str = "",
 ) -> None:
     success_updates: dict[str, Any] = {
         "merge": {"state": "done", "detail": f"PR #{pr['number']} замержен"},
@@ -310,16 +384,32 @@ def record_success(
             ),
         },
     )
-    checks = ", ".join(
-        f"{c['name']}={'ok' if c['ok'] else 'fail'}" for c in verify_report.get("checks", [])
-    )
-    body = (
-        "## Harness: готово\n\n"
-        f"- PR: {pr.get('html_url')}\n"
-        f"- Маршрут: `{route or 'unknown'}`\n"
-        f"- Файлы: {', '.join(files) or '—'}\n"
-        f"- Verify: {checks or '—'}\n"
-    )
+    try:
+        summary = merge_summary_block(
+            issue_title=issue_title,
+            issue_body=issue_body,
+            pr=pr,
+            route=route,
+            files=files,
+            verify_report=verify_report,
+            external_enabled=external_enabled,
+            deploy=deploy,
+            merge_sha=merge_sha,
+        )
+    except Exception as exc:  # noqa: BLE001
+        # Итог вспомогательный: его сбой не должен отменять закрытие issue.
+        log(f"cannot build merge summary: {exc}")
+        checks = ", ".join(
+            f"{c['name']}={'ok' if c['ok'] else 'fail'}"
+            for c in verify_report.get("checks", [])
+        )
+        summary = (
+            f"- PR: {pr.get('html_url')}\n"
+            f"- Маршрут: `{route or 'unknown'}`\n"
+            f"- Файлы: {', '.join(files) or '—'}\n"
+            f"- Verify: {checks or '—'}\n"
+        )
+    body = "## Harness: готово\n\n" + summary + "\n"
     try:
         core.add_labels(issue_repo, issue_number, ["harness:done"])
         for label in (
@@ -333,7 +423,9 @@ def record_success(
             "harness:continue",
         ):
             core.remove_label(issue_repo, issue_number, label)
-        core.comment(issue_repo, issue_number, body)
+        core.comment(
+            issue_repo, issue_number, redact_secret_values(redact_secrets(body))
+        )
         core.close_issue(issue_repo, issue_number)
         sync_parent_after_close(core, issue_repo, issue_number)
     except HarnessError as exc:
@@ -1246,7 +1338,7 @@ def publish(args: argparse.Namespace) -> int:
             if not post["ok"]:
                 failed = [c["name"] for c in post.get("checks", []) if not c["ok"]]
                 raise HarnessError(f"post-merge verify failed: {', '.join(failed)}")
-            run_deployment_gate(
+            deploy_info = run_deployment_gate(
                 target_api=target_api,
                 target_repo=target_repo,
                 merge_sha=merge_sha,
@@ -1298,6 +1390,11 @@ def publish(args: argparse.Namespace) -> int:
             route=route,
             files=changed_files(target_dir, report_base),
             verify_report=verify_report,
+            external_enabled=external_enabled,
+            issue_title=str(issue.get("title") or ""),
+            issue_body=str(issue.get("body") or ""),
+            deploy=deploy_info,
+            merge_sha=merge_sha,
         )
         return 0
     except Exception as exc:  # noqa: BLE001

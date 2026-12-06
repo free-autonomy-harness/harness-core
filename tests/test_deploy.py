@@ -52,7 +52,7 @@ class DeployTest(unittest.TestCase):
         )
         verifier = FakeVerify()
         with mock.patch("publish.deploy.GitHub", return_value=verifier), mock.patch("publish.deploy.upsert_progress"):
-            run_deployment_gate(
+            result = run_deployment_gate(
                 target_api=target,
                 target_repo="o/harness-sandbox",
                 merge_sha="new",
@@ -66,6 +66,8 @@ class DeployTest(unittest.TestCase):
                 issue_repo="o/harness-core",
                 issue=10,
             )
+        self.assertEqual(result["state"], "done")
+        self.assertEqual(result["url"], "https://run/2")
         path, payload = verifier.payloads[0]
         self.assertEqual(path, "/repos/o/harness-verify/dispatches")
         self.assertEqual(payload["event_type"], "verify-live")
@@ -87,7 +89,7 @@ class DeployTest(unittest.TestCase):
             mock.patch("publish.deploy.upsert_progress", progress),
             mock.patch("publish.deploy.deployment_workflow_present", return_value=False),
         ):
-            run_deployment_gate(
+            result = run_deployment_gate(
                 target_api=target,
                 target_repo="o/harness-lab",
                 merge_sha="new",
@@ -102,6 +104,8 @@ class DeployTest(unittest.TestCase):
                 issue=16,
             )
         self.assertEqual(verifier.payloads, [])
+        self.assertEqual(result["state"], "skipped")
+        self.assertIn("scaffold", result["detail"])
         deploy = next(
             call.kwargs["deploy"] for call in progress.call_args_list if "deploy" in call.kwargs
         )
