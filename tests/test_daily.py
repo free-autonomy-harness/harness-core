@@ -393,6 +393,22 @@ class OutcomesTest(unittest.TestCase):
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
         self.assertEqual(outcomes[0]["summary"], "")
 
+    def test_any_free_line_from_technical_header_is_not_a_summary(self) -> None:
+        """Любая строка старой техшапки — не суть: «Ветка: …», «Патч: …».
+
+        Живые примеры третьего прогона: «Состояние: слит автоматически»,
+        «Ветка: `harness/spec-16`». Рендер берёт заголовок issue.
+        """
+        gh = MockGitHub(
+            [DONE_ISSUE],
+            comments_by_issue={21: [{
+                "body": "## Harness: готово\n\n- Ветка: `harness/spec-16`\n"
+                        "- Патч: 3 файла\n"
+            }]},
+        )
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(outcomes[0]["summary"], "")
+
     def test_comments_api_error_is_fail_soft(self) -> None:
         gh = MockGitHub([DONE_ISSUE], comments_error=True)
         outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)

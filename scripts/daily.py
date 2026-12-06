@@ -265,19 +265,10 @@ def _summary_from_body(body: str) -> str:
             if in_code and text:
                 return text
 
-    # Технические строки старого финала («PR: #12», «Маршрут: …») ничего не
-    # говорят о сути — лучше вернуть пусто и показать заголовок issue.
-    technical = (
-        "PR:", "Маршрут:", "Файлы:", "Verify:", "Run:", "State:", "Guard:",
-        "Состояние:", "Итерация:", "Завершено:", "Следующий шаг:",
-    )
-    for line in body.splitlines():
-        text = line.strip().lstrip("-").strip()
-        if not text or text.startswith(("#", "<!--", "```", "|")):
-            continue
-        if text.startswith(technical):
-            continue
-        return text
+    # Старые финалы — это техническая шапка (PR/route/files/state/ветка).
+    # Любая «свободная» строка оттуда не описывает суть задачи, поэтому
+    # лучше вернуть пусто: рендер покажет заголовок issue. Живые примеры:
+    # «PR: #12», «Состояние: слит автоматически», «Ветка: harness/spec-16».
     return ""
 
 
