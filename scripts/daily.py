@@ -29,7 +29,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -44,6 +44,10 @@ ACTIVE_LABELS = ("harness:task", "harness:continue")
 FAILED_LABEL = "harness:failed"
 BACKLOG_TITLES_LIMIT = 10
 RUNS_LIMIT = 10
+# P2.7: «Итоги дня» — закрытые issue за окно (сутки + запас на пропуск cron).
+OUTCOMES_LOOKBACK_HOURS = 36
+OUTCOMES_LIMIT = 10
+OUTCOME_SUMMARY_LIMIT = 160
 # Маркер сводок тестирующего юзера в дневнике (A3).
 TEST_USER_MARKER = "<!-- test-user:verdict -->"
 TEST_USER_LIMIT = 10
@@ -116,16 +120,21 @@ class GitHub:
         repo: str,
         labels: list[str] | None = None,
         state: str = "open",
+        since: str | None = None,
     ) -> list[dict[str, Any]]:
         """Список issue; метки передаются одной строкой через запятую.
 
         GitHub отдаёт issue, у которых есть ВСЕ перечисленные метки, поэтому
         разнородные группы (task/continue) запрашиваются по одной метке.
         Pull request'ы (тот же эндпоинт) отфильтровываются по ключу pull_request.
+        ``since`` (ISO-время) — фильтр GitHub по ``updated_at``; используется
+        для «Итогов дня» (P2.7), чтобы не тянуть всю историю закрытых issue.
         """
         params = {"state": state, "per_page": "100"}
         if labels:
             params["labels"] = ",".join(labels)
+        if since:
+            params["since"] = since
         raw = self._request("GET", f"/repos/{repo}/issues", params=params) or []
         return [item for item in raw if "pull_request" not in item]
 
@@ -232,6 +241,163 @@ def collect_test_user_verdicts(
     return out
 
 
+def _summary_from_body(body: str) -> str:
+    """Одна строка «что сделано / что упало» из финального комментария.
+
+    Сначала ищем P2.6-блок merge-пути («- Задача: …»), затем текст ошибки из
+    «## Harness: ошибка» (первая строка code-блока), затем — первую
+    содержательную строку. Пустая строка означает «не удалось извлечь».
+    """
+    for line in body.splitlines():
+        text = line.strip()
+        if text.startswith("- Задача:"):
+            return text[len("- Задача:"):].strip()
+
+    if "## Harness: ошибка" in body:
+        in_code = False
+        for line in body.splitlines():
+            text = line.strip()
+            if text.startswith("```"):
+                if in_code:
+                    break
+                in_code = True
+                continue
+            if in_code and text:
+                return text
+
+    for line in body.splitlines():
+        text = line.strip().lstrip("-").strip()
+        if not text or text.startswith(("#", "<!--", "```", "|")):
+            continue
+        return text
+    return ""
+
+
+def _truncate(text: str, limit: int = OUTCOME_SUMMARY_LIMIT) -> str:
+    text = " ".join(str(text or "").split())
+    if len(text) <= limit:
+        return text
+    return text[: limit - 1].rstrip() + "…"
+
+
+def _outcome_summary(gh: GitHub, issue_repo: str, number: int) -> str:
+    """Сводка закрытого issue; ошибка API не ломает весь дайджест."""
+    try:
+        comments = gh.issue_comments(issue_repo, int(number))
+    except GitHubError:
+        return ""
+    for comment in reversed(comments):
+        summary = _summary_from_body(str(comment.get("body") or ""))
+        if summary:
+            return _truncate(summary)
+    return ""
+
+
+def collect_outcomes(
+    gh: GitHub,
+    issue_repo: str,
+    *,
+    since: datetime | None = None,
+    limit: int = OUTCOMES_LIMIT,
+) -> list[dict[str, Any]]:
+    """«Итоги дня»: issue, закрытые за окно, с метками done/failed.
+
+    Окно — ``OUTCOMES_LOOKBACK_HOURS`` (сутки + запас, чтобы пропуск cron не
+    терял записи). GitHub фильтрует по ``updated_at`` (``since``), поэтому
+    после ответа дополнительно сверяем ``closed_at``. При обеих метках
+    приоритет у ``done``. Ошибка API по одной метке не роняет дайджест.
+    """
+    since_dt = since or (
+        datetime.now(timezone.utc) - timedelta(hours=OUTCOMES_LOOKBACK_HOURS)
+    )
+    since_iso = since_dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    found: dict[int, dict[str, Any]] = {}
+    for label, status in (("harness:done", "done"), ("harness:failed", "failed")):
+        try:
+            issues = gh.list_issues(
+                issue_repo, labels=[label], state="closed", since=since_iso
+            )
+        except GitHubError:
+            continue
+        for issue in issues or []:
+            number = int(issue.get("number") or 0)
+            if not number:
+                continue
+            closed_at = str(issue.get("closed_at") or "")
+            if closed_at and closed_at < since_iso:
+                continue
+            previous = found.get(number)
+            if previous and previous.get("status") == "done" and status == "failed":
+                continue
+            found[number] = {
+                "number": number,
+                "status": status,
+                "title": _title(issue),
+                "url": str(issue.get("html_url") or ""),
+                "closed_at": closed_at,
+            }
+    ordered = sorted(
+        found.values(), key=lambda item: str(item.get("closed_at") or ""), reverse=True
+    )[:limit]
+    for item in ordered:
+        item["summary"] = _outcome_summary(gh, issue_repo, int(item["number"]))
+    return ordered
+
+
+def _project_entry(
+    alias: str, project: dict[str, Any], run: dict[str, Any] | None
+) -> dict[str, Any]:
+    if run:
+        status = str(run.get("conclusion") or run.get("status") or "—")
+        last_run = f"{run.get('name')} #{run.get('id')}"
+    else:
+        status = "нет прогонов"
+        last_run = ""
+    return {
+        "alias": alias,
+        "live_url": str(project.get("live_url") or ""),
+        "last_run": last_run,
+        "status": status,
+    }
+
+
+def collect_project_status(
+    projects: list[dict[str, Any]] | None,
+    sources: list[dict[str, Any]],
+    runs: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    """Статус живых проектов: alias, live URL, последний прогон, conclusion.
+
+    ``runs`` — уже слитые прогоны (свежие сверху, без обрезки до RUNS_LIMIT),
+    поэтому у каждого проекта берётся именно его последний прогон. Если
+    манифесты не переданы — список строится из ``run_sources``.
+    """
+    latest: dict[str, dict[str, Any]] = {}
+    for run in runs:
+        alias = str(run.get("project") or "")
+        if alias and alias not in latest:
+            latest[alias] = run
+
+    entries: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for project in projects or []:
+        alias = str(project.get("alias") or project.get("repo") or "").strip()
+        if not alias or alias in seen:
+            continue
+        seen.add(alias)
+        entries.append(_project_entry(alias, project, latest.get(alias)))
+    if projects:
+        return entries
+
+    for source in sources:
+        alias = str(source.get("alias") or "").strip()
+        if not alias or alias in seen:
+            continue
+        seen.add(alias)
+        entries.append(_project_entry(alias, source, latest.get(alias)))
+    return entries
+
+
 def _title(issue: dict[str, Any]) -> str:
     """Безопасно достать заголовок issue (API может вернуть null)."""
     return str(issue.get("title") or "")
@@ -243,6 +409,7 @@ def collect_digest(
     target_repo: str,
     diary_issue: int | None = None,
     run_sources: list[dict[str, Any]] | None = None,
+    projects: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Собрать факты для дневного дайджеста (без интерпретации).
 
@@ -257,6 +424,10 @@ def collect_digest(
             "runs": [{"id": ..., "name": ..., "status": ...,
                       "conclusion": ..., "created_at": ...,
                       "project": "sandbox"}, ...],  # до 10
+            "outcomes": [{"number": ..., "status": "done|failed",
+                          "title": ..., "summary": ..., "closed_at": ...}, ...],
+            "projects": [{"alias": ..., "live_url": ..., "last_run": ...,
+                          "status": ...}, ...],
             "test_user": [{"project": ..., "verdict": ..., ...}, ...],
         }
 
@@ -310,6 +481,8 @@ def collect_digest(
     )
     runs = merged_runs[:RUNS_LIMIT]
     test_user = collect_test_user_verdicts(gh, issue_repo, diary_issue)
+    outcomes = collect_outcomes(gh, issue_repo)
+    project_status = collect_project_status(projects, sources, merged_runs)
     return {
         "issue_repo": issue_repo,
         "target_repo": target_repo,
@@ -322,6 +495,8 @@ def collect_digest(
         "active": list(active_issues.values()),
         "failed": [_title(issue) for issue in failed_issues],
         "runs": runs,
+        "outcomes": outcomes,
+        "projects": project_status,
         "test_user": test_user,
     }
 
@@ -359,6 +534,22 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
         else:
             lines.append("—")
 
+    outcomes = digest.get("outcomes") or []
+    lines += ["", "## Итоги дня"]
+    if outcomes:
+        lines += [
+            "| # | статус | что сделано / что упало | закрыто |",
+            "|---|---|---|---|",
+        ]
+        for item in outcomes:
+            summary = item.get("summary") or item.get("title")
+            lines.append(
+                f"| {_cell(item.get('number'))} | {_cell(item.get('status'))} "
+                f"| {_cell(summary)} | {_cell(item.get('closed_at'))} |"
+            )
+    else:
+        lines.append("—")
+
     runs = digest.get("runs") or []
     lines += ["", "## Последние прогоны"]
     if runs:
@@ -371,6 +562,21 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
                 f"| {_cell(run.get('project'))} | {_cell(run.get('id'))} "
                 f"| {_cell(run.get('name'))} | {_cell(run.get('status'))} "
                 f"| {_cell(run.get('conclusion'))} | {_cell(run.get('created_at'))} |"
+            )
+    else:
+        lines.append("—")
+
+    projects = digest.get("projects") or []
+    lines += ["", "## Живые проекты"]
+    if projects:
+        lines += [
+            "| проект | live | последний прогон | статус |",
+            "|---|---|---|---|",
+        ]
+        for item in projects:
+            lines.append(
+                f"| {_cell(item.get('alias'))} | {_cell(item.get('live_url'))} "
+                f"| {_cell(item.get('last_run'))} | {_cell(item.get('status'))} |"
             )
     else:
         lines.append("—")

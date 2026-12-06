@@ -95,6 +95,7 @@ jobs:
               gh, core_repo, fallback_repo,
               diary_issue=int(os.environ["DIARY_ISSUE"]),
               run_sources=run_sources,
+              projects=projects,
           )
           date_iso = datetime.now(timezone.utc).date().isoformat()
           markdown = render_digest(digest, date_iso=date_iso)

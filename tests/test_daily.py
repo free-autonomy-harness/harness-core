@@ -5,6 +5,7 @@ import io
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest import mock
 
@@ -39,14 +40,18 @@ class MockGitHub:
         runs: list[dict] | None = None,
         comments: list[dict] | None = None,
         runs_by_repo: dict[str, list[dict]] | None = None,
+        comments_by_issue: dict[int, list[dict]] | None = None,
+        comments_error: bool = False,
     ) -> None:
         self.issues = issues
         self.runs = runs or []
         self.runs_by_repo = runs_by_repo or {}
         self.comments = comments or []
+        self.comments_by_issue = comments_by_issue or {}
+        self.comments_error = comments_error
         self.posted: list[tuple[str, int, str]] = []
 
-    def list_issues(self, repo, labels=None, state="open"):
+    def list_issues(self, repo, labels=None, state="open", since=None):
         wanted = set(labels or ())
         return [
             issue
@@ -60,6 +65,10 @@ class MockGitHub:
         return {"total_count": len(runs), "workflow_runs": runs[:per_page]}
 
     def issue_comments(self, repo, number, per_page=100):
+        if self.comments_error:
+            raise daily.GitHubError("comments unavailable")
+        if self.comments_by_issue:
+            return list(self.comments_by_issue.get(number, []))
         return list(self.comments)
 
     def comment(self, repo, number, body):
@@ -237,8 +246,9 @@ class RenderDigestTest(unittest.TestCase):
             date_iso="2026-12-03",
         )
         self.assertTrue(text.startswith("# Дневной дайджест 2026-12-03"))
-        # 5 секций: очередь, активные, провалы, прогоны, тестирующий юзер
-        self.assertEqual(text.count("—"), 5)
+        # 7 секций: очередь, активные, провалы, итоги дня, прогоны,
+        # живые проекты, тестирующий юзер — у каждой пустой «—».
+        self.assertEqual(text.count("—"), 7)
 
     def test_backlog_count_rendered(self) -> None:
         digest = collect_digest(
@@ -297,6 +307,145 @@ class TestUserVerdictsTest(unittest.TestCase):
         text = render_digest(digest, date_iso="2026-12-04")
         self.assertIn("## Тестирующий юзер", text)
         self.assertIn("\n—\n", text)
+
+
+DONE_ISSUE = {
+    "number": 21,
+    "title": "Починить external verify",
+    "state": "closed",
+    "closed_at": "2026-12-05T10:00:00Z",
+    "html_url": "https://github.com/o/core/issues/21",
+    "labels": [{"name": "harness:done"}],
+}
+FAILED_ISSUE = {
+    "number": 22,
+    "title": "Упавшая задача",
+    "state": "closed",
+    "closed_at": "2026-12-05T12:00:00Z",
+    "html_url": "https://github.com/o/core/issues/22",
+    "labels": [{"name": "harness:failed"}],
+}
+OLD_ISSUE = {
+    "number": 23,
+    "title": "Старое закрытие",
+    "state": "closed",
+    "closed_at": "2026-01-01T00:00:00Z",
+    "html_url": "https://github.com/o/core/issues/23",
+    "labels": [{"name": "harness:done"}],
+}
+OUTCOME_COMMENTS = {
+    21: [{
+        "body": (
+            "## Harness: готово\n\n### Сделано\n\n"
+            "- Задача: Починить external verify\n- PR: https://example.invalid/pr/2\n"
+        )
+    }],
+    22: [{"body": "## Harness: ошибка\n\n```\nall routes failed\n```\n"}],
+}
+
+
+class OutcomesTest(unittest.TestCase):
+    """P2.7: «Итоги дня» — что закрылось и чем закончилось."""
+
+    def setUp(self) -> None:
+        self.since = datetime(2026, 12, 4, tzinfo=timezone.utc)
+        self.gh = MockGitHub(
+            [DONE_ISSUE, FAILED_ISSUE, OLD_ISSUE],
+            comments_by_issue=OUTCOME_COMMENTS,
+        )
+
+    def test_collects_recent_done_and_failed_with_summary(self) -> None:
+        outcomes = daily.collect_outcomes(self.gh, "o/core", since=self.since)
+        self.assertEqual([item["number"] for item in outcomes], [22, 21])
+        by_number = {item["number"]: item for item in outcomes}
+        self.assertEqual(by_number[21]["status"], "done")
+        self.assertEqual(by_number[22]["status"], "failed")
+        self.assertEqual(by_number[21]["summary"], "Починить external verify")
+        self.assertEqual(by_number[22]["summary"], "all routes failed")
+
+    def test_old_closed_issue_is_outside_window(self) -> None:
+        outcomes = daily.collect_outcomes(self.gh, "o/core", since=self.since)
+        self.assertNotIn(23, [item["number"] for item in outcomes])
+
+    def test_done_wins_when_issue_has_both_labels(self) -> None:
+        both = dict(DONE_ISSUE)
+        both["number"] = 24
+        both["labels"] = [{"name": "harness:done"}, {"name": "harness:failed"}]
+        gh = MockGitHub([both], comments_by_issue={24: []})
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]["status"], "done")
+
+    def test_comments_api_error_is_fail_soft(self) -> None:
+        gh = MockGitHub([DONE_ISSUE], comments_error=True)
+        outcomes = daily.collect_outcomes(gh, "o/core", since=self.since)
+        self.assertEqual(len(outcomes), 1)
+        self.assertEqual(outcomes[0]["summary"], "")
+
+    def test_render_outcomes_uses_title_when_summary_missing(self) -> None:
+        digest = {"outcomes": [{
+            "number": 21, "status": "done", "title": "Починить verify",
+            "summary": "", "closed_at": "2026-12-05T10:00:00Z",
+        }]}
+        text = render_digest(digest, date_iso="2026-12-05")
+        self.assertIn("## Итоги дня", text)
+        self.assertIn("| 21 | done | Починить verify |", text)
+
+
+class ProjectStatusTest(unittest.TestCase):
+    """P2.7: «Живые проекты» — last run + live URL по каждому target."""
+
+    def test_last_run_per_project_and_missing_project(self) -> None:
+        gh = MockGitHub(
+            [],
+            runs_by_repo={
+                "o/harness-lab": [
+                    {"id": 1, "name": "agent", "status": "completed",
+                     "conclusion": "failure", "created_at": "2026-12-05T09:00:00Z"},
+                    {"id": 2, "name": "agent", "status": "completed",
+                     "conclusion": "success", "created_at": "2026-12-05T11:00:00Z"},
+                ],
+                "o/harness-sandbox": [
+                    {"id": 3, "name": "deploy", "status": "in_progress",
+                     "conclusion": None, "created_at": "2026-12-05T10:00:00Z"},
+                ],
+            },
+        )
+        digest = collect_digest(
+            gh, "o/core", "o/harness-sandbox",
+            run_sources=[
+                {"alias": "lab", "repo": "o/harness-lab"},
+                {"alias": "sandbox", "repo": "o/harness-sandbox"},
+            ],
+            projects=[
+                {"alias": "lab", "repo": "o/harness-lab",
+                 "live_url": "https://o.github.io/harness-lab/"},
+                {"alias": "sandbox", "repo": "o/harness-sandbox",
+                 "live_url": "https://o.github.io/harness-sandbox/"},
+                {"alias": "empty", "repo": "o/empty"},
+            ],
+        )
+        statuses = {item["alias"]: item for item in digest["projects"]}
+        self.assertEqual(statuses["lab"]["status"], "success")
+        self.assertEqual(statuses["lab"]["last_run"], "agent #2")
+        self.assertEqual(statuses["sandbox"]["status"], "in_progress")
+        self.assertEqual(statuses["empty"]["status"], "нет прогонов")
+        text = render_digest(digest, date_iso="2026-12-05")
+        self.assertIn("## Живые проекты", text)
+        self.assertIn("https://o.github.io/harness-lab/", text)
+        self.assertIn("| empty | — | — | нет прогонов |", text)
+
+    def test_without_projects_uses_run_sources(self) -> None:
+        digest = collect_digest(
+            MockGitHub([], runs_by_repo={"o/r": [
+                {"id": 9, "name": "agent", "status": "completed",
+                 "conclusion": "success", "created_at": "2026-12-05T09:00:00Z"},
+            ]}),
+            "o/core", "o/r",
+            run_sources=[{"alias": "r", "repo": "o/r"}],
+        )
+        self.assertEqual(digest["projects"][0]["alias"], "r")
+        self.assertEqual(digest["projects"][0]["status"], "success")
 
 
 class CliTest(unittest.TestCase):
