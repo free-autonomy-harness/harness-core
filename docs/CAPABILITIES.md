@@ -17,10 +17,10 @@
 
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
-| CV01 | `core / dispatch`: watchdog, выбор старейшего `harness:task`/`harness:continue`, запуск `work/agent` | `core/scripts/dispatch.py`, `.github/workflows/dispatch.yml` | OK |
+| CV01 | `core / dispatch`: watchdog, выбор старейшего `harness:task`/`harness:continue`, запуск `work/agent` | `core/scripts/dispatch.py`, `core/.github/workflows/dispatch.yml` | OK |
 | CV02 | Доверенные авторы: OWNER/MEMBER/COLLABORATOR/CONTRIBUTOR, остальных — `harness:failed` | `core/scripts/dispatch.py:29,159` | OK |
 | CV03 | Target из label `target:<alias>` или префикса `[alias]` в title; манифесты `core.yml`/`sandbox.yml` | `core/scripts/dispatch.py:174-201`, `core/targets/` | OK |
-| CV04 | Watchdog снимает застрявший `harness:active` после `WATCHDOG_MINUTES` (по умолчанию 450) | `core/scripts/dispatch.py`, `tests/test_flow.py` | OK |
+| CV04 | Watchdog снимает застрявший `harness:active` после `WATCHDOG_MINUTES` (по умолчанию 450) | `core/scripts/dispatch.py`, `core/tests/test_flow.py` | OK |
 | CV05 | Повтор publish по лейблу `harness:publish` (ищет открытый PR `harness/issue-N-<run_id>`) | `core/scripts/dispatch.py:69-118` | OK |
 | CV06 | `HARNESS_PAUSED=true` останавливает dispatch; `core / resume` снимает pause, failures и dry-run | `core/scripts/dispatch.py:130`, `core/scripts/resume.py` | OK |
 | CV07 | Две ошибки подряд → `harness:blocked` + pause; одна ошибка — только `harness:failed` | `core/publish/run.py:118-135` | LOST — заменено per-issue семантикой CV78 (2026-12-04): глобальная блокировка соседних issue убрана |
@@ -90,7 +90,7 @@
 | CV46 | Один редактируемый комментарий `<!-- harness-progress v1 -->` с 9 этапами; состояния pending/running/done/failed/skipped | `core/scripts/common.py:70-139` | OK |
 | CV47 | Все этапы кликабельны: issue, core/dispatch, work/agent, publish, PR, external verify workflow | `core/scripts/common.py:180-235`, `core/publish/run.py:296-345`, `work/scripts/notify.py` | OK |
 | CV48 | Архив предыдущего прогона — внутри того же комментария в `<details>`; отдельные старые комментарии удаляются health/dispatch | `core/scripts/common.py:120-137`, `core/scripts/dispatch.py:230-252`, `core/scripts/health.py:36-45` | OK |
-| CV49 | Heartbeat активного прогона от `core / health` каждые 10 минут | `core/scripts/health.py:22-53`, `.github/workflows/health.yml:5` | OK |
+| CV49 | Heartbeat активного прогона от `core / health` каждые 10 минут | `core/scripts/health.py`, `core/.github/workflows/health.yml` | OK |
 | CV50 | `$GITHUB_STEP_SUMMARY` в agent/publish/verify | `work/.github/workflows/agent.yml`, `core/.github/workflows/publish.yml:158`, `verify/.github/workflows/verify.yml` | OK |
 | CV51 | App installation token не вызывает `GET /user`; логин бота фиксирован через `HARNESS_BOT_LOGIN` | `work/scripts/fetch_issue.py:118-120`, `core/scripts/common.py:203` | OK |
 
@@ -105,7 +105,7 @@
 | CV56 | Доверенные `/harness run|start|retry|continue|publish` в issue; обычные и bot comments не запускают агента | `core/.github/workflows/dispatch.yml`, `core/scripts/dispatch.py`, `core/tests/test_flow.py` | OK |
 | CV57 | Watchdog пяти маршрутов: 390 мин calls + 25 мин preflight, default 450 мин и override `WATCHDOG_MINUTES`; резерв при потерянном notify | `core/scripts/dispatch.py`, `core/docs/architecture.md`, `core/tests/test_flow.py` | OK |
 | CV58 | Health включает failed без KeyError; heartbeat считает длительность от run_started_at, а каждый progress upsert обновляет heartbeat_at | `core/scripts/health.py`, `core/scripts/common.py`, `core/tests/` | OK |
-| CV59 | Пять точных NVIDIA model IDs в одном chain для main/subagents; последовательный 300-с preflight перед main, handoff накопленных правок между routes и текущий failed-run ledger | `work/scripts/model_chain.json`, `run_chain.py`, `subagent_monitor.py`, `notify.py`, `work/tests/` | OK |
+| CV59 | Пять точных NVIDIA model IDs в одном chain для main/subagents; последовательный 300-с preflight перед main, handoff накопленных правок между routes и текущий failed-run ledger | `work/scripts/model_chain.json`, `work/scripts/run_chain.py`, `work/scripts/subagent_monitor.py`, `work/scripts/notify.py`, `work/tests/` | OK |
 | CV60 | Partial-результат маршрута не выбрасывается: правки остаются в workspace (следующий маршрут продолжает), копятся в артефакт как `partial-<route>.diff`; «all routes failed» → `meta.status=partial` вместо пустого прогона | `work/scripts/run_chain.py:save_partial_patch`, `work/tests/test_chain.py` | OK |
 | CV61 | Watchdog простоя маршрута: нет изменений файлов `ROUTE_IDLE_SECONDS` (1200 с) → `docker rm -f`, причина в отчёте маршрута (`idle_killed`, возраст простоя); медленный, но продуктивный маршрут не убивается | `work/scripts/run_chain.py`, `work/tests/test_chain.py` | OK |
 | CV62 | Общий бюджет цепочки `HARNESS_CHAIN_BUDGET_SECONDS` (20400 с): мягкая остановка до следующего маршрута с сохранением partial; бюджеты маршрутов 3900 с × 5 = 325 мин < `timeout-minutes: 360` (job-timeout не съедает артефакт) | `work/scripts/run_chain.py:1262`, `work/.github/workflows/agent.yml`, инвариант в `work/tests/test_chain.py` | OK |
@@ -113,7 +113,7 @@
 | CV64 | Читаемые коды возврата: `signal_hint()` расшифровывает 128+N («terminated by SIGTERM») вместо бесполезного хвоста stderr | `work/scripts/run_chain.py`, `work/tests/test_chain.py` | OK |
 | CV65 | `check-models` режим `full`: полный smoke маршрута через Hermes-образ (проверяет реальный вызов, транскрипт, откат) и выбор одного маршрута; результат — артефакт, маршруты не отключаются | `work/.github/workflows/check-models.yml` | OK |
 | CV66 | Partial-путь publish: `validate_meta` принимает `status=partial` (только с непустым `files`), PR помечается `[partial]` и **не мержится**, ветка `harness/issue-N-continue`, `harness:continue`, следующая итерация продолжает с неё; отклонённый гейтом (verify/review) патч не публикуется даже как partial | `core/publish/prepare.py`, `core/publish/run.py`, `core/publish/pr.py`, `core/tests/test_publish.py` | OK |
-| CV67 | Post-deploy gate: после merge core ждёт Actions deployment **на merge_sha** (по `deployment.workflow_names`), dispatch'ит `verify-live` с `live_url`, ждёт `external/verify=success` и только затем `harness:done` | `core/publish/deploy.py`, `core/publish/run.py:run_deployment_gate`, `core/tests/test_deploy.py` | OK |
+| CV67 | Post-deploy gate: после merge core ждёт Actions deployment **на merge_sha** (по `deployment.workflow_names`), dispatch'ит `verify-live` с `live_url`, ждёт `external/verify=success` и только затем `harness:done` | `core/publish/deploy.py`, `core/publish/deploy.py:run_deployment_gate`, `core/tests/test_deploy.py` | OK |
 | CV68 | `manage-settings` управляет Pages: `apply_pages` ставит/чинит `build_type=workflow`; право `Pages: Read and write` у App `free-autonomy-harness-settings` подтверждено вживую (`[manage] pages ok: harness-sandbox build_type=workflow`) | `manage-settings/scripts/apply.py`, `manage-settings/tests/test_pages.py` | OK — но App управляет только сайтами, созданными App: для сайта, созданного GITHUB_TOKEN (enablement в scaffold), GET/PUT /pages = 403 (run `47560168121`) — там нужен PAT владельца |
 | CV69 | Доверенный scaffold Pages-workflow в target: `core/deploy/scaffold.py` доставляет workflow через PR (guard не ослаблен); подтверждено вживую (PR sandbox #9 смержен, деплой на push отработал) | `core/deploy/scaffold.py`, `core/targets/sandbox.yml` | OK |
 | CV70 | Тестирующий юзер как отдельный LLM-вызов: скриншоты живого сайта (desktop+mobile) → vision-цепочка nemotron-VL → kimi → minimax → mistral (HTML-дайджест), вердикт `done/continue/new_tasks` с evidence из пайплайна; задачи → `harness:backlog` + саб-ишью родителя; надзор после `done` — от `SPEC.md` target-репо | `work/scripts/test_user.py`, `work/.github/workflows/test-user.yml`, `work/tests/test_test_user.py` | OK |
