@@ -74,6 +74,7 @@ jobs:
         id: verify
         env:
           VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+          VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
         run: |
           if [ -n "$VERIFY_REPO" ]; then echo "name=${VERIFY_REPO#*/}" >> "$GITHUB_OUTPUT"; fi
 
@@ -97,14 +98,13 @@ jobs:
           DRY_RUN: ${{ inputs.dry_run }}
           MERGE: ${{ inputs.merge }}
           VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
+          VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
         run: |
           set -euo pipefail
           ARGS=(--target "$TARGET_ALIAS")
           if [ "$DRY_RUN" = "true" ]; then ARGS+=(--dry-run); fi
           if [ "$MERGE" != "true" ]; then ARGS+=(--no-merge); fi
           if [ -n "${VERIFY_REPO:-}" ]; then
-            VERIFY_TOKEN="${{ steps.verify-token.outputs.token }}"
-            export VERIFY_TOKEN
             ARGS+=(--verify-repo "$VERIFY_REPO")
           fi
           python deploy/scaffold.py "${ARGS[@]}"

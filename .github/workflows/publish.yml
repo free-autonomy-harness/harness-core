@@ -155,12 +155,16 @@ jobs:
           VERIFY_WAIT_SECONDS: "2400"
           DEPLOY_WAIT_SECONDS: "2400"
           LIVE_VERIFY_WAIT_SECONDS: "2400"
+        env:
+          TARGET: ${{ inputs.target }}
+          ISSUE: ${{ inputs.issue }}
+          RUN_ID: ${{ inputs.run_id }}
         run: |
           python publish/run.py \
             --artifact-dir artifact \
-            --target "${{ inputs.target }}" \
-            --issue "${{ inputs.issue }}" \
-            --run-id "${{ inputs.run_id }}"
+            --target "$TARGET" \
+            --issue "$ISSUE" \
+            --run-id "$RUN_ID"
 
       - name: Job summary
         if: always()

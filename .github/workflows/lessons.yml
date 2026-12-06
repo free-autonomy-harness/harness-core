@@ -97,13 +97,15 @@ jobs:
         if: inputs.mode == 'facts'
         env:
           GH_TOKEN: ${{ steps.work-read.outputs.token }}
+          RUN_ID: ${{ inputs.run_id }}
+          WORK_REPO: ${{ inputs.work_repo }}
         run: |
-          if [ -z "${{ inputs.run_id }}" ]; then
+          if [ -z "$RUN_ID" ]; then
             echo "mode=facts requires run_id" >&2; exit 1
           fi
           python scripts/publish_lessons.py facts \
-            --run-id "${{ inputs.run_id }}" \
-            --work-repo "${{ inputs.work_repo }}" \
+            --run-id "$RUN_ID" \
+            --work-repo "$WORK_REPO" \
             --out facts.json
 
       - name: Open PR with new snapshot
