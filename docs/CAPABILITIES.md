@@ -18,41 +18,41 @@
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
 | CV01 | `core / dispatch`: watchdog, выбор старейшего `harness:task`/`harness:continue`, запуск `work/agent` | `core/scripts/dispatch.py`, `core/.github/workflows/dispatch.yml` | OK |
-| CV02 | Доверенные авторы: OWNER/MEMBER/COLLABORATOR/CONTRIBUTOR, остальных — `harness:failed` | `core/scripts/dispatch.py:29,159` | OK |
-| CV03 | Target из label `target:<alias>` или префикса `[alias]` в title; манифесты `core.yml`/`sandbox.yml` | `core/scripts/dispatch.py:174-201`, `core/targets/` | OK |
+| CV02 | Доверенные авторы: OWNER/MEMBER/COLLABORATOR/CONTRIBUTOR, остальных — `harness:failed` | `core/scripts/dispatch.py:author_allowed` | OK |
+| CV03 | Target из label `target:<alias>` или префикса `[alias]` в title; манифесты `core.yml`/`sandbox.yml` | `core/scripts/dispatch.py:main`, `core/targets/` | OK |
 | CV04 | Watchdog снимает застрявший `harness:active` после `WATCHDOG_MINUTES` (по умолчанию 450) | `core/scripts/dispatch.py`, `core/tests/test_flow.py` | OK |
-| CV05 | Повтор publish по лейблу `harness:publish` (ищет открытый PR `harness/issue-N-<run_id>`) | `core/scripts/dispatch.py:69-118` | OK |
-| CV06 | `HARNESS_PAUSED=true` останавливает dispatch; `core / resume` снимает pause, failures и dry-run | `core/scripts/dispatch.py:130`, `core/scripts/resume.py` | OK |
-| CV07 | Две ошибки подряд → `harness:blocked` + pause; одна ошибка — только `harness:failed` | `core/publish/run.py:118-135` | LOST — заменено per-issue семантикой CV78 (2026-12-04): глобальная блокировка соседних issue убрана |
-| CV08 | `core / resume` возвращает в очередь и `harness:failed`, и `harness:blocked`; выбирает `harness:continue` по state | `core/scripts/resume.py:29-55` | OK |
+| CV05 | Повтор publish по лейблу `harness:publish` (ищет открытый PR `harness/issue-N-<run_id>`) | `core/scripts/dispatch.py:resume_publish` | OK |
+| CV06 | `HARNESS_PAUSED=true` останавливает dispatch; `core / resume` снимает pause, failures и dry-run | `core/scripts/dispatch.py:main`, `core/scripts/resume.py` | OK |
+| CV07 | Две ошибки подряд → `harness:blocked` + pause; одна ошибка — только `harness:failed` | `core/publish/run.py:record_failure` | LOST — заменено per-issue семантикой CV78 (2026-12-04): глобальная блокировка соседних issue убрана |
+| CV08 | `core / resume` возвращает в очередь и `harness:failed`, и `harness:blocked`; выбирает `harness:continue` по state | `core/scripts/resume.py:main` | OK |
 | CV09 | `core / health` (cron): blocked/active/continue/task, итерации, dry-run, failures; heartbeat активных прогонов каждые 10 мин; чистит устаревшие комментарии-архивы | `core/scripts/health.py`, `.github/workflows/health.yml` | OK |
 
 ## 2. Многошаговые задачи
 
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
-| CV10 | `harness-state.json` в workspace агента: iteration/finished/plan/summary/next; `take_state()` убирает файл из патча | `work/scripts/prompt.md:64-84`, `core/publish/apply.py` | OK |
-| CV11 | State публикуется в issue **сразу после take_state**, до guard/verify — план 1-й итерации не теряется при падении publish | `core/publish/run.py:420-438` | OK |
-| CV12 | State-комментарий один и обновляется на месте (`<!-- harness-state v1 -->`), содержит читаемый план/сделано/следующий шаг + JSON | `core/scripts/common.py:29,48-77`, `core/publish/run.py:296-345` | OK |
-| CV13 | Только бот может задавать state; пагинация комментариев; валидация iteration | `work/scripts/fetch_issue.py:38-71,117-124` | OK |
-| CV14 | Следующая итерация = `state.iteration + 1`, максимум `MAX_ITERATIONS = 7`, затем `harness:blocked` | `work/scripts/fetch_issue.py:122`, `core/scripts/common.py:26`, `core/publish/run.py:424` | LOST — жёсткий лимит 7 убран (2026-12-04, A2/A4): остался только запасной технический предохранитель `HARNESS_MAX_CONTINUES_PER_ISSUE` (default 30) |
-| CV15 | При незавершённом state: PR остаётся открытым, ставится `harness:continue`, код накапливается в `harness/issue-N-continue` | `core/publish/run.py:670-695` | OK |
-| CV16 | Dispatch всегда берёт за базу `harness/issue-N-continue`, если она есть (даже без лейбла) | `core/scripts/dispatch.py:202-210` | OK |
-| CV17 | Финальная `state_only`-итерация с `finished=true` не закрывает issue, пока PR не замержен; ищет открытый PR на continue-ветке | `core/publish/run.py:497-540` | OK |
-| CV18 | Publish публикует state всегда, включая `finished=true` | `core/publish/run.py:656-666` | OK |
-| CV19 | Пустая итерация не роняет guard (`state_only` → guard ok) | `core/publish/run.py:428,451-460` | OK |
-| CV20 | При лимите итераций `harness:continue` сохраняется, `core / resume` восстанавливает задачу | `core/publish/run.py:330-348` | LOST как продуктовый лимит — заменён запасным `HARNESS_MAX_CONTINUES_PER_ISSUE` (2026-12-04); параллельная декомпозиция — саб-ишью CV80 |
+| CV10 | `harness-state.json` в workspace агента: iteration/finished/plan/summary/next; `take_state()` убирает файл из патча | `work/scripts/prompt.md:102-128`, `core/publish/apply.py` | OK |
+| CV11 | State публикуется в issue **сразу после take_state**, до guard/verify — план 1-й итерации не теряется при падении publish | `core/publish/run.py:post_state` | OK |
+| CV12 | State-комментарий один и обновляется на месте (`<!-- harness-state v1 -->`), содержит читаемый план/сделано/следующий шаг + JSON | `core/scripts/common.py:extract_marked_json,latest_marked_comment`, `core/publish/run.py:record_success` | OK |
+| CV13 | Только бот может задавать state; пагинация комментариев; валидация iteration | `work/scripts/fetch_issue.py:load_state,main` | OK |
+| CV14 | Следующая итерация = `state.iteration + 1`, технический предохранитель `HARNESS_MAX_CONTINUES_PER_ISSUE` (default 30), затем `harness:blocked` | `work/scripts/fetch_issue.py:main`, `core/scripts/common.py:31`, `core/publish/run.py:record_iteration_limit` | LOST — жёсткий лимит 7 убран (2026-12-04, A2/A4): остался только запасной технический предохранитель `HARNESS_MAX_CONTINUES_PER_ISSUE` (default 30) |
+| CV15 | При незавершённом state: PR остаётся открытым, ставится `harness:continue`, код накапливается в `harness/issue-N-continue` | `core/publish/run.py:publish` | OK |
+| CV16 | Dispatch всегда берёт за базу `harness/issue-N-continue`, если она есть (даже без лейбла) | `core/scripts/dispatch.py:main` | OK |
+| CV17 | Финальная `state_only`-итерация с `finished=true` не закрывает issue, пока PR не замержен; ищет открытый PR на continue-ветке | `core/publish/run.py:publish` | OK |
+| CV18 | Publish публикует state всегда, включая `finished=true` | `core/publish/run.py:publish` | OK |
+| CV19 | Пустая итерация не роняет guard (`state_only` → guard ok) | `core/publish/run.py:publish` | OK |
+| CV20 | При лимите итераций `harness:continue` сохраняется, `core / resume` восстанавливает задачу | `core/publish/run.py:record_iteration_limit` | LOST как продуктовый лимит — заменён запасным `HARNESS_MAX_CONTINUES_PER_ISSUE` (2026-12-04); параллельная декомпозиция — саб-ишью CV80 |
 
 ## 3. Агент и артефакт
 
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
 | CV21 | `work / agent`: route chain (несколько моделей), таймауты, attempted routes в `meta.json`, `run-name: agent <target> issue-<N>` | `work/.github/workflows/agent.yml`, `work/scripts/run_chain.py` | OK |
-| CV22 | Prompt содержит точные ID моделей и реальные verify-команды target,iteration и state | `work/scripts/fetch_issue.py:74-99,125-143` | OK |
-| CV23 | Egress контейнера: iptables + ip6tables default DROP, whitelist легальных ассетов | `work/scripts/egress-allowlist.sh`, `core/docs/security.md:61` | OK |
-| CV24 | Gitleaks ранний скан workspace в `work/agent` и повторный в publish | `work/.github/workflows/agent.yml:148-161`, `core/.github/workflows/publish.yml:130` | OK |
+| CV22 | Prompt содержит точные ID моделей и реальные verify-команды target,iteration и state | `work/scripts/fetch_issue.py:known_models,verify_checks` | OK |
+| CV23 | Egress контейнера: iptables + ip6tables default DROP, whitelist легальных ассетов | `work/scripts/egress-allowlist.sh`, `core/docs/security.md:68-75` | OK |
+| CV24 | Gitleaks ранний скан workspace в `work/agent` и повторный в publish | `work/.github/workflows/agent.yml:204-221`, `core/.github/workflows/publish.yml:135-141` | OK |
 | CV25 | Патч собирается из workspace с исключением сгенерированных каталогов; rejected patch удаляется | `work/scripts/make_patch.sh`, `core/publish/apply.py` | OK |
-| CV26 | `work / notify` dispatch'ит publish только при успехе агента; при провале комментирует issue и ставит `harness:failed` | `work/scripts/notify.py:142-199` | OK |
+| CV26 | `work / notify` dispatch'ит publish только при успехе агента; при провале комментирует issue и ставит `harness:failed` | `work/scripts/notify.py:_main` | OK |
 | CV27 | Smoke-gate считает отсутствующий результат провалом; убран жёсткий 120-секундный preflight | `work/scripts/publish_smoke.py`, `work/README.md` | OK |
 
 ## 4. Guard и безопасность
@@ -60,39 +60,39 @@
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
 | CV28 | Deny путей: `.env`/`.env.*`, ключи, workflows в target, node_modules/dist/build/coverage/.next/.turbo/*.map | `core/guard/rules.yml:2-19` | OK |
-| CV29 | Env-шаблоны `.env.example`/`.env.sample`/`.env.template` разрешены; значения всё равно сканируются на секреты | `core/guard/rules.yml:21-26`, `core/guard/check.py:154-155,177-185` | OK |
-| CV30 | Deny client-side secret patterns в добавленных строках (включая строки вида `+++…`) | `core/guard/rules.yml:30-34`, `core/guard/check.py:107-119,227-238` | OK |
-| CV31 | Tests/deps только с `allow-tests`/`allow-deps`; для sandbox `allow-deps`/`allow-assets` из `auto_labels` манифеста | `core/guard/check.py:183-184`, `core/targets/sandbox.yml:5-9` | OK |
-| CV32 | Binary/aссеты: только `assets/*.{png,jpg,jpeg,webp,gif}`, лейбл `allow-assets`, ≤1 МБ; symlink/submodule deny | `core/guard/rules.yml:28-36`, `core/guard/check.py:186-215` | OK |
-| CV33 | Лимиты: 300 файлов / 2 МБ патча / 20k строк / 1 МБ файл | `core/guard/rules.yml:58-62` | OK |
-| CV34 | Rename проверяются по обоим концам | `core/guard/check.py:44-62,73-84` | OK |
-| CV35 | `redact_secrets()` вырезает значения секретов из публичных комментариев; проверки получают минимальный env | `core/scripts/common.py:584`, `core/verify/run.py` | OK |
-| CV36 | Отказ только из-за отсутствующих лейблов — мягкий: `harness:needs-labels`, без счётчика ошибок и pause | `core/publish/run.py:160-215,453-465` | OK |
-| CV37 | Guard kernel-путей core → `requires_approval`, PR без auto-merge | `core/guard/check.py:180-182,224`, `core/publish/run.py:715-724` | OK |
+| CV29 | Env-шаблоны `.env.example`/`.env.sample`/`.env.template` разрешены; значения всё равно сканируются на секреты | `core/guard/rules.yml:21-26`, `core/guard/check.py:154-155,172-184` | OK |
+| CV30 | Deny client-side secret patterns в добавленных строках (включая строки вида `+++…`) | `core/guard/rules.yml:38-41`, `core/guard/check.py:107-119,214-225` | OK |
+| CV31 | Tests/deps только с `allow-tests`/`allow-deps`; для sandbox `allow-deps`/`allow-assets` из `auto_labels` манифеста | `core/guard/check.py:183-184`, `core/targets/sandbox.yml:10-15` | OK |
+| CV32 | Binary/aссеты: только `assets/*.{png,jpg,jpeg,webp,gif}`, лейбл `allow-assets`, ≤1 МБ; symlink/submodule deny | `core/guard/rules.yml:28-35`, `core/guard/check.py:186-212` | OK |
+| CV33 | Лимиты: 300 файлов / 2 МБ патча / 20k строк / 1 МБ файл | `core/guard/rules.yml:66-70` | OK |
+| CV34 | Rename проверяются по обоим концам | `core/guard/check.py:44-62,73-83` | OK |
+| CV35 | `redact_secrets()` вырезает значения секретов из публичных комментариев; проверки получают минимальный env | `core/scripts/common.py:955`, `core/verify/run.py` | OK |
+| CV36 | Отказ только из-за отсутствующих лейблов — мягкий: `harness:needs-labels`, без счётчика ошибок и pause | `core/publish/run.py:label_only_violations,record_needs_labels` | OK |
+| CV37 | Guard kernel-путей core → `requires_approval`, PR без auto-merge | `core/guard/check.py:211-212,224`, `core/publish/run.py:record_approval` | OK |
 
 ## 5. Publish / verify / merge
 
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
-| CV38 | `core / publish`: prepare → clone на base_sha → apply → guard → verify → PR → status → merge → post-merge verify → close | `core/publish/run.py:282-…` | OK |
-| CV39 | Verify работает с уже собранным `patch.diff`, а не с rsync workspace (иначе `.gitignore`-файлы не попадали в PR) | `core/publish/run.py:262-280` | OK |
-| CV40 | В PR body: Model, Attempts, Base SHA, report verify комментарием | `core/publish/run.py:582-620` | OK |
-| CV41 | Внешний `external / verify`: `repository_dispatch` `verify-patch` и `verify-ref` (`--skip-patch`), статус выставляется всегда | `core/publish/run.py:640-651`, `core/publish/revert.py:60-70`, `verify/.github/workflows/verify.yml` | OK |
-| CV42 | Патч применяется к `base_sha` из `artifact/meta.json`, не к head | `core/publish/run.py:391,417-418` | OK |
-| CV43 | post-merge verify провалился → auto-revert PR + `verify-ref` на revert | `core/publish/run.py:752-780`, `core/publish/revert.py` | OK |
-| CV44 | `HARNESS_DRY_RUN` → PR без merge; `force_merge=true` обходит; `core / resume` сбрасывает переменную | `core/publish/run.py:696-716`, `core/scripts/resume.py:28` | OK |
-| CV45 | Checks: `wait_for_checks` требует native CI и `external/verify` по манифесту | `core/publish/pr.py`, `core/publish/run.py:726-735` | OK |
+| CV38 | `core / publish`: prepare → clone на base_sha → apply → guard → verify → PR → status → merge → post-merge verify → close | `core/publish/run.py:publish` | OK |
+| CV39 | Verify работает с уже собранным `patch.diff`, а не с rsync workspace (иначе `.gitignore`-файлы не попадали в PR) | `core/publish/run.py:verify_in_copy` | OK |
+| CV40 | В PR body: Model, Attempts, Base SHA, report verify комментарием | `core/publish/pr.py:pr_body` | OK |
+| CV41 | Внешний `external / verify`: `repository_dispatch` `verify-patch` и `verify-ref` (`--skip-patch`), статус выставляется всегда | `core/publish/run.py:1070-1104`, `core/publish/revert.py:54-73`, `verify/.github/workflows/verify.yml` | OK |
+| CV42 | Патч применяется к `base_sha` из `artifact/meta.json`, не к head | `core/publish/run.py:publish` | OK |
+| CV43 | post-merge verify провалился → auto-revert PR + `verify-ref` на revert | `core/publish/run.py:publish`, `core/publish/revert.py` | OK |
+| CV44 | `HARNESS_DRY_RUN` → PR без merge; `force_merge=true` обходит; `core / resume` сбрасывает переменную | `core/publish/run.py:publish`, `core/scripts/resume.py:main` | OK |
+| CV45 | Checks: `wait_for_checks` требует native CI и `external/verify` по манифесту | `core/publish/pr.py`, `core/publish/run.py:1212-1220` | OK |
 
 ## 6. Observability
 
 | ID | Возможность | Где | Статус |
 |---|---|---|---|
-| CV46 | Один редактируемый комментарий `<!-- harness-progress v1 -->` с 9 этапами; состояния pending/running/done/failed/skipped | `core/scripts/common.py:70-139` | OK |
-| CV47 | Все этапы кликабельны: issue, core/dispatch, work/agent, publish, PR, external verify workflow | `core/scripts/common.py:180-235`, `core/publish/run.py:296-345`, `work/scripts/notify.py` | OK |
-| CV48 | Архив предыдущего прогона — внутри того же комментария в `<details>`; отдельные старые комментарии удаляются health/dispatch | `core/scripts/common.py:120-137`, `core/scripts/dispatch.py:230-252`, `core/scripts/health.py:36-45` | OK |
+| CV46 | Один редактируемый комментарий `<!-- harness-progress v1 -->` с 9 этапами; состояния pending/running/done/failed/skipped | `core/scripts/common.py:render_progress,upsert_progress` | OK |
+| CV47 | Все этапы кликабельны: issue, core/dispatch, work/agent, publish, PR, external verify workflow | `core/scripts/common.py:render_progress`, `core/publish/run.py:record_success`, `work/scripts/notify.py` | OK |
+| CV48 | Архив предыдущего прогона — внутри того же комментария в `<details>`; отдельные старые комментарии удаляются health/dispatch | `core/scripts/common.py:render_progress`, `core/scripts/dispatch.py:main`, `core/scripts/health.py:heartbeat` | OK |
 | CV49 | Heartbeat активного прогона от `core / health` каждые 10 минут | `core/scripts/health.py`, `core/.github/workflows/health.yml` | OK |
-| CV50 | `$GITHUB_STEP_SUMMARY` в agent/publish/verify | `work/.github/workflows/agent.yml`, `core/.github/workflows/publish.yml:158`, `verify/.github/workflows/verify.yml` | OK |
-| CV51 | App installation token не вызывает `GET /user`; логин бота фиксирован через `HARNESS_BOT_LOGIN` | `work/scripts/fetch_issue.py:118-120`, `core/scripts/common.py:203` | OK |
+| CV50 | `$GITHUB_STEP_SUMMARY` в agent/publish/verify | `work/.github/workflows/agent.yml`, `core/.github/workflows/publish.yml:183`, `verify/.github/workflows/verify.yml` | OK |
+| CV51 | App installation token не вызывает `GET /user`; логин бота фиксирован через `HARNESS_BOT_LOGIN` | `work/scripts/fetch_issue.py:271`, `core/scripts/common.py:26` | OK |
 
 ## 7. Конфигурация и документация
 
