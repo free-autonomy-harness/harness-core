@@ -9,10 +9,14 @@
 P-H2.1 (парная группировка): опциональный `--pairs FILE` (JSON `run -> pair_id`)
 или конвенция имён подкаталогов `pair<N>-<что-то>` → pair=`pair<N>`. Внутри пары
 режимы сравниваются напрямую (один и тот же issue). Тело issue берётся из
-`meta.json:issue_body` (sha256 первых 4096 символов); расхождение хэшей внутри
-пары — `body_mismatch: true` у пары. `baseline_prompt_check` проверяет, что все
-baseline-прогоны пакета имеют побайтово идентичный `prompt.txt` и выключенные
-флаги памяти (`enabled=false, playbook=false`).
+`meta.json:issue_body` (sha256 полного тела); расхождение хэшей внутри пары —
+`body_mismatch: true` у пары; если тел нет ни у одного прогона пары —
+`body_unverified: true` (идентичность не проверялась, в markdown «n/a»).
+Повторный прогон того же режима не затирает первый: попадает в
+`duplicates` и в таблицу с пометкой `(dup)`, а хэши считаются по всем строкам
+пары. `baseline_prompt_check` проверяет, что baseline-прогоны **одной пары**
+имеют побайтово идентичный `prompt.txt` (у разных задач промпты и обязаны
+различаться) и выключенные флаги памяти (`enabled=false, playbook=false`).
 
 Скрипт ничего не решает: он строит таблицу и агрегаты. Вердикт по совокупности
 метрик (verified PR rate, revert rate, iterations, wall-time, cost) принимает
@@ -47,9 +51,6 @@ MODES = ("baseline", "shadow", "playbook", "retrieved")
 # Конвенция имён подкаталогов артефактов: `pair<N>-<суффикс>` → пара `pair<N>`.
 PAIR_NAME_RE = re.compile(r"^(pair\d+)-")
 
-# Сколько символов тела issue участвует в хэше идентичности пары.
-ISSUE_BODY_HASH_CHARS = 4096
-
 
 def derive_mode(memory: dict[str, Any]) -> str:
     enabled = bool(memory.get("enabled"))
@@ -75,14 +76,14 @@ def load_json(path: Path) -> dict[str, Any]:
 
 
 def issue_body_sha256(meta: dict[str, Any]) -> str:
-    """sha256 первых ISSUE_BODY_HASH_CHARS символов `issue_body` из meta.json.
+    """sha256 полного тела `issue_body` из meta.json.
 
     Поле опционально: если его нет — пустая строка (пара не участвует в
-    сверке тел).
+    сверке тел: идентичность не подтверждена, а не «ok»).
     """
     if "issue_body" not in meta:
         return ""
-    body = str(meta.get("issue_body") or "")[:ISSUE_BODY_HASH_CHARS]
+    body = str(meta.get("issue_body") or "")
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
@@ -100,15 +101,30 @@ def mode_from_name(name: str) -> str | None:
     return None
 
 
-def load_pairs(path: Path | None) -> dict[str, str]:
-    """JSON `run -> pair_id` из `--pairs FILE`; пустой словарь, если файла нет."""
-    if not path or not path.exists():
+def load_pairs(path: Path | None, strict: bool = False) -> dict[str, str]:
+    """JSON `run -> pair_id` из `--pairs FILE`; пустой словарь, если файла нет.
+
+    strict=True (CLI): явно переданный, но нечитаемый/некорректный файл —
+    ошибка ввода (ValueError), а не молчаливый пустой словарь.
+    """
+    if not path:
+        return {}
+    if not path.exists():
+        if strict:
+            raise ValueError(f"--pairs: файл не найден: {path}")
         return {}
     try:
         raw = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, json.JSONDecodeError) as exc:
+        if strict:
+            raise ValueError(f"--pairs: не читается JSON ({path}): {exc}") from exc
         return {}
     if not isinstance(raw, dict):
+        if strict:
+            raise ValueError(
+                f"--pairs: ожидается JSON-объект run->pair_id, получено "
+                f"{type(raw).__name__}: {path}"
+            )
         return {}
     return {str(k): str(v) for k, v in raw.items() if isinstance(v, (str, int))}
 
@@ -121,7 +137,11 @@ def group_pairs(
     `pairs` — отображение `run -> pair_id` (из `--pairs`); для прогонов без
     записи там действует fallback по имени подкаталога `pair<N>-...`.
     В строку добавляется `pair`; у пары выставляется `body_mismatch: true`,
-    если sha256 тел issue внутри пары расходятся.
+    если sha256 тел issue внутри пары расходятся; если тел нет ни у одного
+    прогона пары — `body_unverified: true` (сверка не проводилась).
+    Повторный прогон того же режима не затирает первый: первая строка остаётся
+    в `entry[mode]`, повторные — в `entry["duplicates"][mode]` (список), а хэши
+    тел считаются по всем строкам пары, включая дубли.
     """
     by_pair: dict[str, dict[str, Any]] = {}
     for row in rows:
@@ -130,33 +150,49 @@ def group_pairs(
         if not pair_id:
             continue
         row["pair"] = pair_id
-        by_pair.setdefault(pair_id, {})[str(row["mode"])] = row
+        entry = by_pair.setdefault(pair_id, {})
+        mode = str(row["mode"])
+        if mode in entry:
+            entry.setdefault("duplicates", {}).setdefault(mode, []).append(row)
+        else:
+            entry[mode] = row
     for entry in by_pair.values():
+        all_rows = [
+            r for r in entry.values() if isinstance(r, dict)
+        ] + [
+            d
+            for dups in (entry.get("duplicates") or {}).values()
+            for d in dups
+        ]
         hashes = {
-            str(r.get("issue_sha256"))
-            for r in entry.values()
-            if isinstance(r, dict) and r.get("issue_sha256")
+            str(r.get("issue_sha256")) for r in all_rows if r.get("issue_sha256")
         }
         entry["body_mismatch"] = len(hashes) > 1
+        entry["body_unverified"] = not hashes
     return by_pair
 
 
-def baseline_prompt_check(artifact_dir: Path) -> list[str]:
+def baseline_prompt_check(
+    artifact_dir: Path, pairs: dict[str, str] | None = None
+) -> list[str]:
     """Проверка baseline-прогонов пакета; возвращает список нарушений.
 
     Baseline-прогон — подкаталог с суффиксом `-baseline` в имени либо (без
     суффикса режима) с `derive_mode(memory) == "baseline"`. Для каждого такого
     прогона:
-    - `prompt.txt` обязан существовать, и sha256 всех baseline-промптов пакета
-      обязаны совпадать (побайтовая идентичность — защита от смещения базы);
     - в `memory.json` обязаны быть `enabled=false, playbook=false` (или файла
-      нет вообще).
+      нет вообще);
+    - `prompt.txt` обязан существовать, и внутри **каждой пары** baseline-
+      промпты обязаны совпадать побайтово. Промпты baseline-прогонов РАЗНЫХ
+      пар закономерно различаются (номер/тело issue подставляются в шаблон),
+      поэтому межпарное сравнение — ложный сигнал и не делается. Пары берутся
+      из `pairs` (run -> pair_id) либо по имени `pair<N>-...`; baseline-прогон
+      без пары промпт-сверке не подлежит (нет эталона).
     Нарушения — строки с именем прогона.
     """
     violations: list[str] = []
-    hashes: dict[str, str] = {}
-    ref_digest: str | None = None
-    ref_run: str | None = None
+    pairs = pairs or {}
+    pair_prompts: dict[str, dict[str, str]] = {}  # pair_id -> {run: digest}
     for run_dir in sorted(p for p in artifact_dir.iterdir() if p.is_dir()):
         if not (run_dir / "meta.json").exists():
             continue  # не прогон — пропускаем, как и summarize_run
@@ -179,16 +215,22 @@ def baseline_prompt_check(artifact_dir: Path) -> list[str]:
         if not prompt.is_file():
             violations.append(f"{name}: prompt.txt missing in artifact")
             continue
+        pair_id = pairs.get(name) or pair_from_name(name)
+        if not pair_id:
+            continue  # baseline без пары: сверять не с чем
         digest = hashlib.sha256(prompt.read_bytes()).hexdigest()
-        hashes[name] = digest
-        if ref_digest is None:
-            ref_digest, ref_run = digest, name
-    for name, digest in hashes.items():
-        if digest != ref_digest:
-            violations.append(
-                f"{name}: baseline prompt sha256 {digest[:12]}… "
-                f"differs from {ref_run} {ref_digest[:12]}…"
-            )
+        pair_prompts.setdefault(pair_id, {})[name] = digest
+    for pair_id, runs in sorted(pair_prompts.items()):
+        ref_digest = None
+        ref_run = None
+        for name, digest in sorted(runs.items()):
+            if ref_digest is None:
+                ref_digest, ref_run = digest, name
+            elif digest != ref_digest:
+                violations.append(
+                    f"{name}: baseline prompt sha256 {digest[:12]}… differs "
+                    f"from {ref_run} {ref_digest[:12]}… (пара {pair_id})"
+                )
     return violations
 
 
@@ -200,6 +242,12 @@ def summarize_run(run_dir: Path, outcomes: dict[str, Any]) -> dict[str, Any] | N
     usage = aggregate(run_dir)
     filtered = memory.get("filtered") or {}
     skipped = filtered.get("skipped") or {}
+    attempts = meta.get("attempts")
+    if not isinstance(attempts, list):
+        attempts = []
+    oc = outcomes.get(run_dir.name)
+    if not isinstance(oc, dict):
+        oc = {}
     row = {
         "run": run_dir.name,
         "pair": None,
@@ -207,9 +255,9 @@ def summarize_run(run_dir: Path, outcomes: dict[str, Any]) -> dict[str, Any] | N
         "status": meta.get("status"),
         "route": meta.get("route"),
         "model": meta.get("model"),
-        "attempts": len([a for a in (meta.get("attempts") or []) if a.get("kind") == "route"]),
+        "attempts": len([a for a in attempts if isinstance(a, dict) and a.get("kind") == "route"]),
         "wall_time_s": round(
-            sum(number(a.get("duration_s")) for a in (meta.get("attempts") or [])), 1
+            sum(number(a.get("duration_s")) for a in attempts if isinstance(a, dict)), 1
         ),
         "api_calls": usage["totals"]["api_calls"],
         "tokens": usage["totals"]["input_tokens"] + usage["totals"]["output_tokens"],
@@ -219,9 +267,9 @@ def summarize_run(run_dir: Path, outcomes: dict[str, Any]) -> dict[str, Any] | N
         "playbook": bool(memory.get("playbook")),
         "playbook_sha256": str(memory.get("playbook_sha256") or ""),
         "issue_sha256": issue_body_sha256(meta),
-        "merged": outcomes.get(run_dir.name, {}).get("merged"),
-        "reverted": outcomes.get(run_dir.name, {}).get("reverted"),
-        "pr_iterations": outcomes.get(run_dir.name, {}).get("iterations"),
+        "merged": oc.get("merged"),
+        "reverted": oc.get("reverted"),
+        "pr_iterations": oc.get("iterations"),
         "memory_error": memory.get("error"),
     }
     return row
@@ -231,12 +279,30 @@ def build_report(
     artifact_dir: Path,
     outcomes_path: Path | None,
     pairs_path: Path | None = None,
+    strict: bool = False,
 ) -> dict[str, Any]:
     outcomes: dict[str, Any] = {}
-    if outcomes_path and outcomes_path.exists():
-        raw = load_json(outcomes_path)
-        if isinstance(raw, dict):
-            outcomes = raw
+    if outcomes_path:
+        if not outcomes_path.exists():
+            if strict:
+                raise ValueError(f"--outcomes: файл не найден: {outcomes_path}")
+        else:
+            try:
+                raw = json.loads(outcomes_path.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as exc:
+                if strict:
+                    raise ValueError(
+                        f"--outcomes: не читается JSON ({outcomes_path}): {exc}"
+                    ) from exc
+                raw = {}
+            if isinstance(raw, dict):
+                outcomes = raw
+            elif strict:
+                raise ValueError(
+                    f"--outcomes: ожидается JSON-объект run->{{merged,reverted,"
+                    f"iterations}}, получено {type(raw).__name__}: {outcomes_path}"
+                )
+    pairs = load_pairs(pairs_path, strict=strict)
     rows: list[dict[str, Any]] = []
     for run_dir in sorted(p for p in artifact_dir.iterdir() if p.is_dir()):
         row = summarize_run(run_dir, outcomes)
@@ -276,12 +342,12 @@ def build_report(
             "total_cost_usd": round(sum(number(i.get("cost_usd")) for i in items), 4),
             "avg_lessons_selected": avg(items, "lessons_selected"),
         }
-    by_pair = group_pairs(rows, load_pairs(pairs_path))
+    by_pair = group_pairs(rows, pairs)
     return {
         "rows": rows,
         "by_mode": summary,
         "by_pair": by_pair,
-        "baseline_check": baseline_prompt_check(artifact_dir),
+        "baseline_check": baseline_prompt_check(artifact_dir, pairs),
     }
 
 
@@ -322,6 +388,8 @@ def render_markdown(report: dict[str, Any]) -> str:
         for pair_id in sorted(by_pair):
             entry = by_pair[pair_id]
             mismatch = bool(entry.get("body_mismatch"))
+            unverified = bool(entry.get("body_unverified"))
+            body_cell = "⚠ MISMATCH" if mismatch else ("n/a" if unverified else "ok")
             first = True
             for mode in MODES:
                 row = entry.get(mode)
@@ -335,13 +403,28 @@ def render_markdown(report: dict[str, Any]) -> str:
                     f"| {row.get('wall_time_s')} "
                     f"| {row.get('cost_usd')} "
                     f"| {'—' if pr is None else pr} "
-                    f"| {'⚠ MISMATCH' if (first and mismatch) else ('ok' if first else '')} |"
+                    f"| {body_cell if first else ''} |"
                 )
                 first = False
+            # Повторные прогоны того же режима — отдельными строками (dup):
+            # они не должны исчезать из отчёта и участвуют в сверке тел.
+            for mode, dups in sorted((entry.get("duplicates") or {}).items()):
+                for dup in dups:
+                    pr = dup.get("pr_iterations")
+                    lines.append(
+                        f"| {pair_id if first else ''} | {mode} (dup) | {dup['run']} "
+                        f"| {_fmt_merged(dup.get('merged'))} "
+                        f"| {dup.get('attempts')} "
+                        f"| {dup.get('wall_time_s')} "
+                        f"| {dup.get('cost_usd')} "
+                        f"| {'—' if pr is None else pr} "
+                        f"| {body_cell if first else ''} |"
+                    )
+                    first = False
             if first:  # пара без распознанных режимов — всё равно видна
                 lines.append(
                     f"| {pair_id} | — | нет строк | — | — | — | — | — "
-                    f"| {'⚠ MISMATCH' if mismatch else 'ok'} |"
+                    f"| {body_cell} |"
                 )
 
     baseline = report.get("baseline_check")
@@ -352,8 +435,8 @@ def render_markdown(report: dict[str, Any]) -> str:
             lines += [f"- {v}" for v in baseline]
         else:
             lines.append(
-                "Нарушений нет: baseline-промпты побайтово идентичны, "
-                "флаги памяти (enabled/playbook) выключены."
+                "Нарушений нет: baseline-промпты побайтово идентичны внутри "
+                "каждой пары, флаги памяти (enabled/playbook) выключены."
             )
     return "\n".join(lines) + "\n"
 
@@ -376,7 +459,11 @@ def main(argv: list[str] | None = None) -> int:
     if not args.artifacts.is_dir():
         print(f"error: {args.artifacts} is not a directory", file=sys.stderr)
         return 1
-    report = build_report(args.artifacts, args.outcomes, args.pairs)
+    try:
+        report = build_report(args.artifacts, args.outcomes, args.pairs, strict=True)
+    except ValueError as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
     if args.report:
         args.report.parent.mkdir(parents=True, exist_ok=True)
         args.report.write_text(

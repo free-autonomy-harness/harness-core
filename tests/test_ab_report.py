@@ -58,7 +58,7 @@ def make_run(
 
 
 def body_hash(body: str) -> str:
-    return hashlib.sha256(body[:4096].encode("utf-8")).hexdigest()
+    return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 
 class AbReportTest(unittest.TestCase):
@@ -196,7 +196,9 @@ class AbPairGroupingTest(unittest.TestCase):
         for pair_id, names in runs.items():
             entry = report["by_pair"][pair_id]
             self.assertEqual(
-                {k for k in entry if k != "body_mismatch"}, set(modes)
+                {k for k in entry
+                 if k not in ("body_mismatch", "body_unverified", "duplicates")},
+                set(modes),
             )
             for name, mode in zip(names, modes):
                 self.assertEqual(entry[mode]["run"], name)
@@ -252,32 +254,130 @@ class AbPairGroupingTest(unittest.TestCase):
         make_run(self.dir, "pair3-retrieved", status="success",
                  memory={"enabled": True}, issue_body=long_body + "tail")
         report = build_report(self.dir, None)
-        # обрезка до 4096 символов: тела различаются только после 4096-го → хэши равны
+        # хэш полного тела: различие после 4096-го символа тоже mismatch
+        # (регрессия: раньше хэшировались первые 4096 символов — ложноотрицательный ok)
         self.assertEqual(by_hash(report, "pair3-baseline"),
                          body_hash(long_body))
-        self.assertIs(report["by_pair"]["pair3"]["body_mismatch"], False)
+        self.assertIs(report["by_pair"]["pair3"]["body_mismatch"], True)
+
+    def test_pair_without_bodies_is_unverified(self) -> None:
+        """Нет issue_body ни у одного прогона пары — «n/a», а не ложное «ok»."""
+        make_run(self.dir, "pair1-baseline", status="success", memory={})
+        make_run(self.dir, "pair1-retrieved", status="success",
+                 memory={"enabled": True})
+        report = build_report(self.dir, None)
+        entry = report["by_pair"]["pair1"]
+        self.assertIs(entry["body_mismatch"], False)
+        self.assertIs(entry["body_unverified"], True)
+        text = render_markdown(report)
+        self.assertIn("| n/a |", text)
+        self.assertNotIn("| ok |", text)
+
+    def test_duplicate_mode_run_kept_and_counted(self) -> None:
+        """Повторный прогон режима не затирает первый и участвует в сверке тел.
+
+        Регрессия: раньше by_pair[pair][mode] перезаписывался, и retry с другим
+        телом молча скрывал body_mismatch.
+        """
+        make_run(self.dir, "pair1-baseline", status="success", memory={},
+                 issue_body="A")
+        make_run(self.dir, "pair1-retrieved", status="success",
+                 memory={"enabled": True}, issue_body="B")
+        make_run(self.dir, "pair1-retrieved-retry", status="success",
+                 memory={"enabled": True}, issue_body="A")
+        report = build_report(self.dir, None)
+        self.assertEqual(len(report["rows"]), 3)
+        entry = report["by_pair"]["pair1"]
+        self.assertEqual(entry["retrieved"]["run"], "pair1-retrieved")
+        self.assertEqual([d["run"] for d in entry["duplicates"]["retrieved"]],
+                         ["pair1-retrieved-retry"])
+        # хэши по всем строкам пары: A vs B vs A → mismatch не потерялся
+        self.assertIs(entry["body_mismatch"], True)
+        text = render_markdown(report)
+        self.assertIn("pair1-retrieved-retry", text)
+        self.assertIn("(dup)", text)
+
+    def test_outcomes_with_non_dict_entries_no_crash(self) -> None:
+        """outcomes `{"run": null}` и attempts не-список не роняют отчёт."""
+        make_run(self.dir, "pair1-baseline", status="success", memory={},
+                 issue_body="A")
+        meta_path = self.dir / "pair1-broken" / "meta.json"
+        meta_path.parent.mkdir()
+        meta_path.write_text(json.dumps(
+            {"status": "success", "attempts": "garbage"}), encoding="utf-8")
+        outcomes_path = self.dir.parent / "outcomes.json"
+        outcomes_path.write_text(json.dumps({"pair1-baseline": None}), encoding="utf-8")
+        report = build_report(self.dir, outcomes_path)
+        self.assertIsNone(report["rows"][0]["merged"])
+        self.assertEqual(report["rows"][1]["attempts"], 0)
+        self.assertEqual(report["rows"][1]["wall_time_s"], 0.0)
+
+    def test_strict_rejects_bad_pairs_and_outcomes(self) -> None:
+        make_run(self.dir, "pair1-baseline", status="success", memory={})
+        bad_pairs = self.dir.parent / "pairs.json"
+        bad_pairs.write_text("[]", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            build_report(self.dir, None, bad_pairs, strict=True)
+        bad_outcomes = self.dir.parent / "outcomes.json"
+        bad_outcomes.write_text("[1, 2]", encoding="utf-8")
+        with self.assertRaises(ValueError):
+            build_report(self.dir, bad_outcomes, None, strict=True)
+        missing = self.dir.parent / "nope.json"
+        with self.assertRaises(ValueError):
+            build_report(self.dir, None, missing, strict=True)
+        # не-strict (библиотечный вызов) остаётся мягким
+        self.assertEqual(build_report(self.dir, None, bad_pairs)["by_pair"], {})
 
     def test_baseline_prompt_identical_across_runs_passes(self) -> None:
+        """Промпты baseline РАЗНЫХ пар закономерно различаются (issue в шаблоне).
+
+        Регрессия: раньше все baseline пакета сравнивались с одним эталоном —
+        корректный пакет с разными задачами браковался.
+        """
         make_run(self.dir, "pair1-baseline", status="success", memory={},
-                 prompt="IDENTICAL PROMPT")
+                 prompt="PROMPT for issue 101")
         make_run(self.dir, "pair2-baseline", status="success", memory=None,
-                 prompt="IDENTICAL PROMPT")
+                 prompt="PROMPT for issue 102")
         make_run(self.dir, "pair1-retrieved", status="success",
-                 memory={"enabled": True}, prompt="PROMPT + memory section")
+                 memory={"enabled": True}, prompt="PROMPT for issue 101 + memory")
         self.assertEqual(baseline_prompt_check(self.dir), [])
         report = build_report(self.dir, None)
         self.assertEqual(report["baseline_check"], [])
 
     def test_baseline_prompt_divergence_is_reported(self) -> None:
-        make_run(self.dir, "pair1-baseline", status="success", memory={},
+        """Два baseline одной пары с разными промптами — нарушение (смещение базы)."""
+        make_run(self.dir, "pair1-a-baseline", status="success", memory={},
                  prompt="PROMPT-A")
-        make_run(self.dir, "pair2-baseline", status="success", memory={},
-                 prompt="PROMPT-B (подменён)")
+        make_run(self.dir, "pair1-b-baseline", status="success", memory={},
+                 prompt="PROMPT-A (подменён)")
         violations = baseline_prompt_check(self.dir)
         self.assertTrue(violations)
-        self.assertTrue(any("pair2-baseline" in v for v in violations))
+        self.assertTrue(any("pair1-b-baseline" in v for v in violations))
         report = build_report(self.dir, None)
         self.assertEqual(report["baseline_check"], violations)
+
+    def test_baseline_prompt_divergence_needs_pairs_map_for_custom_names(self) -> None:
+        """Имена без `pair<N>-` связываются через --pairs (JSON run->pair):
+        с картой — сверка внутри пары идёт (идентичные промпты проходят),
+        без карты у baseline нет эталона и промпт-сверки не происходит."""
+        make_run(self.dir, "exp1-base", status="success", memory={},
+                 prompt="P-1")
+        make_run(self.dir, "exp1-again", status="success", memory=None,
+                 prompt="P-1")
+        make_run(self.dir, "exp1-other", status="success", memory=None,
+                 prompt="P-1")
+        pairs = {"exp1-base": "p1", "exp1-again": "p1", "exp1-other": "p1"}
+        self.assertEqual(baseline_prompt_check(self.dir, pairs), [])
+        self.assertEqual(baseline_prompt_check(self.dir), [])
+        # связка реально работает: подменённый промпт в паре ловится
+        (self.dir / "exp1-other" / "prompt.txt").write_text("P-2", encoding="utf-8")
+        self.assertTrue(any("exp1-other" in v
+                            for v in baseline_prompt_check(self.dir, pairs)))
+        # и через build_report: --pairs передаётся в baseline_check
+        pairs_path = self.dir.parent / "pairs.json"
+        pairs_path.write_text(json.dumps(pairs), encoding="utf-8")
+        report = build_report(self.dir, None, pairs_path)
+        self.assertTrue(report["baseline_check"])
 
     def test_baseline_memory_flags_must_be_off(self) -> None:
         # Имя говорит baseline, а memory.json включил память — нарушение.
