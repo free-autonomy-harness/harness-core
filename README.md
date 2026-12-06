@@ -25,6 +25,9 @@
   `manage / repo-new`; первая задача должна создаваться в `harness-core`.
 - `scripts/ab_report.py` — сравнение режимов памяти baseline / shadow /
   playbook / retrieved по артефактам прогонов.
+- `scripts/harness_edit.py` — PR-only мета-редактор harness-work: ровно один
+  allow-list компонент (`prompt.md`/`playbook.md`) по уроку из
+  `published.json`; merge выполняет отдельный доверенный процесс.
 - `scripts/resume.py` — снять pause и вернуть failed/blocked в очередь.
 - `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
   конвейер пишет state сам.

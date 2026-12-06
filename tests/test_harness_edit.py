@@ -1,0 +1,236 @@
+from __future__ import annotations
+
+import json
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import HarnessError  # noqa: E402
+from scripts.harness_edit import (  # noqa: E402
+    COMPONENT_FILES,
+    PR_LABEL,
+    build_pr_payload,
+    run_edit,
+    validate_patch_text,
+)
+
+
+class FakeGitHub:
+    def __init__(self) -> None:
+        self.labels: list[tuple[str, str]] = []
+        self.created: list[dict[str, Any]] = []
+        self.pr_labels: list[tuple[int, list[str]]] = []
+
+    def ensure_label(self, repo: str, name: str, **kwargs: Any) -> None:
+        self.labels.append((repo, name))
+
+    def create_pull(
+        self, repo: str, title: str, head: str, base: str, body: str
+    ) -> dict[str, Any]:
+        self.created.append(
+            {
+                "repo": repo,
+                "title": title,
+                "head": head,
+                "base": base,
+                "body": body,
+            }
+        )
+        return {"number": 7, "html_url": "https://example.invalid/harness-work/pull/7"}
+
+    def add_labels(self, repo: str, number: int, names: list[str]) -> None:
+        self.pr_labels.append((number, names))
+
+
+class HarnessEditTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        root = Path(self.tmp.name)
+        self.work = root / "work"
+        self.remote = root / "remote.git"
+        self.work.mkdir()
+        self._git(self.work, ["init", "-q"])
+        self._git(root, ["init", "-q", "--bare", str(self.remote)])
+        self._git(self.work, ["checkout", "-q", "-b", "main"])
+        self._git(self.work, ["config", "user.name", "test"])
+        self._git(self.work, ["config", "user.email", "test@example.invalid"])
+
+        (self.work / "scripts").mkdir(parents=True)
+        (self.work / "memory").mkdir(parents=True)
+        (self.work / ".github" / "workflows").mkdir(parents=True)
+        (self.work / "scripts" / "prompt.md").write_text(
+            "# Prompt\n\nKeep the task focused.\n", encoding="utf-8"
+        )
+        (self.work / "scripts" / "model_chain.json").write_text(
+            '{"routes": ["model-a"]}\n', encoding="utf-8"
+        )
+        (self.work / "memory" / "playbook.md").write_text(
+            "# Rules\n\n- Verify before merge.\n", encoding="utf-8"
+        )
+        (self.work / "memory" / "EXPERIENCE.md").write_text(
+            "# Experience\n\n- lesson-one → action\n", encoding="utf-8"
+        )
+        (self.work / "memory" / "published.json").write_text(
+            json.dumps(
+                {
+                    "version": "test.1",
+                    "lessons": [
+                        {
+                            "id": "lesson-one",
+                            "source_run": "run-123",
+                            "status": "published",
+                        }
+                    ],
+                }
+            ),
+            encoding="utf-8",
+        )
+        (self.work / ".github" / "workflows" / "agent.yml").write_text(
+            "name: agent\n", encoding="utf-8"
+        )
+        self._git(self.work, ["add", "."])
+        self._git(self.work, ["commit", "-qm", "base"])
+        self._git(self.work, ["remote", "add", "origin", str(self.remote)])
+        self._git(self.work, ["push", "-q", "-u", "origin", "main"])
+        self.gh = FakeGitHub()
+
+    def _git(self, cwd: Path, args: list[str], *, input_text: str | None = None):
+        return subprocess.run(
+            ["git", *args],
+            cwd=cwd,
+            input=input_text,
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+
+    def _change(self, relative: str, text: str) -> None:
+        path = self.work / relative
+        path.write_text(text, encoding="utf-8")
+
+    def _patch(self, *paths: str) -> str:
+        result = self._git(self.work, ["diff", "--", *paths])
+        return result.stdout
+
+    def _reset(self) -> None:
+        self._git(self.work, ["reset", "-q", "--hard", "HEAD"])
+
+    def _run(self, patch: str, component: str = "prompt") -> dict[str, Any]:
+        return run_edit(
+            work_repo="owner/harness-work",
+            work_checkout=self.work,
+            patch=patch,
+            component=component,
+            lesson_id="lesson-one",
+            gh=self.gh,  # type: ignore[arg-type]
+            token="test-token",
+            remote_url=str(self.remote),
+        )
+
+    def test_allowlist_rejects_experience_md(self) -> None:
+        self._change("memory/EXPERIENCE.md", "# Experience\n\n- changed\n")
+        patch = self._patch("memory/EXPERIENCE.md")
+        with self.assertRaisesRegex(HarnessError, "outside the meta-edit allow-list"):
+            self._run(patch, component="prompt")
+        self.assertEqual(self.gh.created, [])
+
+    def test_allowlist_rejects_snapshot_and_chain(self) -> None:
+        cases = (
+            (
+                "memory/published.json",
+                json.dumps({"version": "test.2", "lessons": []}) + "\n",
+            ),
+            ("scripts/model_chain.json", '{"routes": ["changed"]}\n'),
+        )
+        for relative, content in cases:
+            with self.subTest(relative=relative):
+                self._reset()
+                self._change(relative, content)
+                patch = self._patch(relative)
+                with self.assertRaisesRegex(HarnessError, "outside the meta-edit allow-list"):
+                    self._run(patch, component="prompt")
+                self.assertEqual(self.gh.created, [])
+
+    def test_allowlist_rejects_workflow(self) -> None:
+        self._change(".github/workflows/agent.yml", "name: changed\n")
+        patch = self._patch(".github/workflows/agent.yml")
+        with self.assertRaisesRegex(HarnessError, "outside the meta-edit allow-list"):
+            self._run(patch, component="prompt")
+        self.assertEqual(self.gh.created, [])
+
+    def test_multi_file_diff_rejected(self) -> None:
+        self._change("scripts/prompt.md", "# Prompt\n\nChanged once.\n")
+        self._change("memory/playbook.md", "# Rules\n\n- Changed too.\n")
+        patch = self._patch("scripts/prompt.md", "memory/playbook.md")
+        with self.assertRaisesRegex(HarnessError, "exactly one file"):
+            self._run(patch, component="prompt")
+        self.assertEqual(self.gh.created, [])
+
+    def test_single_allowed_file_creates_pr(self) -> None:
+        self._change("scripts/prompt.md", "# Prompt\n\nOne allowed change.\n")
+        patch = self._patch("scripts/prompt.md")
+        self._reset()
+
+        report = self._run(patch, component="prompt")
+
+        self.assertEqual(report["file"], "work/scripts/prompt.md")
+        self.assertEqual(report["labels"], [PR_LABEL])
+        self.assertEqual(report["merged"], False)
+        self.assertEqual(len(self.gh.created), 1)
+        self.assertEqual(self.gh.labels, [("owner/harness-work", PR_LABEL)])
+        self.assertEqual(self.gh.pr_labels, [(7, [PR_LABEL])])
+        created = self.gh.created[0]
+        self.assertEqual(created["base"], "main")
+        self.assertIn(report["branch"], created["head"])
+        self.assertEqual(
+            set(COMPONENT_FILES.values()),
+            {"work/scripts/prompt.md", "work/memory/playbook.md"},
+        )
+
+        remote_branches = self._git(
+            self.remote.parent, ["--git-dir", str(self.remote), "branch", "--list"]
+        ).stdout
+        self.assertIn(report["branch"], remote_branches)
+
+    def test_pr_body_references_lesson(self) -> None:
+        payload = build_pr_payload(
+            lesson_id="lesson-one",
+            source_run="run-123",
+            component="prompt",
+            branch="harness/meta-edit/example",
+            base="main",
+        )
+        self.assertIn("lesson-one", payload["body"])
+        self.assertIn("run-123", payload["body"])
+        self.assertEqual(payload["labels"], [PR_LABEL])
+        self.assertFalse(payload["merge"])
+
+    def test_patch_applies_cleanly(self) -> None:
+        self._change("scripts/prompt.md", "# Prompt\n\nApplies cleanly.\n")
+        patch = self._patch("scripts/prompt.md")
+        self._reset()
+
+        check = subprocess.run(
+            ["git", "apply", "--check", "-"],
+            cwd=self.work,
+            input=patch,
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        self.assertEqual(check.returncode, 0, check.stderr)
+        self.assertEqual(
+            validate_patch_text(patch, "prompt"), "work/scripts/prompt.md"
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

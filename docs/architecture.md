@@ -186,6 +186,39 @@ State-комментарий `<!-- harness-state v1 -->` по-прежнему �
 HARNESS2_RECURSION_PLAN.md. Скрипт — гейт отчётности рядом с `ab_report`: он
 не трогает и не блокирует ядро dispatch.
 
+## Мета-редактор харнеса
+
+`core / harness-edit` — доверенный PR-only процесс для точечной правки
+компонента по опубликованному уроку (`core/scripts/harness_edit.py`). Workflow
+запускается вручную (`workflow_dispatch`) или доверенным
+`repository_dispatch` (`event_type=harness-edit`). Он читает `harness-work` из
+repo variable `HARNESS_WORK_REPO`; вход — `lesson_id`, `component` и либо
+`patch_file`, либо inline unified diff.
+
+Урок-источник берётся только из `work/memory/published.json`: PR body содержит
+его `id` и `source_run`. Diff проходит fail-closed guard до push/PR:
+
+- изменяется ровно один файл;
+- файл обязан совпадать с выбранным компонентом;
+- файл уже существует и является обычным tracked text-файлом;
+- `git apply --check --index` и последующая проверка индекса должны пройти.
+
+Компонентная карта P-H2.5 (`COMPONENT_FILES` в `harness_edit.py`):
+
+| Компонент | Файл в workspace | Мета-редактор | Кто владеет изменением |
+|---|---|---:|---|
+| system prompt + subagent protocol | `work/scripts/prompt.md` | да | `core / harness-edit`, PR-only |
+| rules/playbook | `work/memory/playbook.md` | да | `core / harness-edit`, PR-only |
+| memory snapshot | `work/memory/published.json` | нет | только `core / lessons` publish |
+| experience index | `work/memory/EXPERIENCE.md` | нет | только `core / lessons` publish |
+| model chain | `work/scripts/model_chain.json` | нет | только оператор |
+| guard/publish/targets/workflows | `core/guard/**`, `core/publish/**`, `core/targets/**`, `core/.github/**` | нет | вне досягаемости редактора |
+
+На успешном guard создаётся ветка и PR в `harness-work` с label
+`harness:meta-edit`. Этот компонент **не merge'ит PR**: независимый ревьюер и
+доверенный merger живут вне `core`; merge выполняется только отдельным
+процессом после ревью и всех его гейтов.
+
 ## Границы
 
 - Патч применяется в чистый clone на base SHA; рабочее дерево агента копируется

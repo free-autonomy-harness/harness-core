@@ -1,0 +1,141 @@
+name: core / harness-edit
+# P-H2.2/P-H2.5: доверенный мета-редактор harness-work. Этот workflow не
+# запускает агента и не меняет core: он проверяет точечную правку одного
+# allow-list компонента и создаёт PR. Merge выполняет отдельный merger.
+on:
+  workflow_dispatch:
+    inputs:
+      lesson_id:
+        description: "id урока-источника из work/memory/published.json"
+        required: true
+        type: string
+      component:
+        description: "компонент P-H2.5; ровно один файл из allow-list"
+        required: true
+        type: choice
+        options:
+          - prompt
+          - playbook
+      patch_file:
+        description: "путь к unified diff внутри core/work checkout"
+        required: false
+        type: string
+        default: ""
+      inline_diff:
+        description: "unified diff (альтернатива patch_file)"
+        required: false
+        type: string
+        default: ""
+  repository_dispatch:
+    types: [harness-edit]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-harness-edit
+  cancel-in-progress: false
+
+jobs:
+  harness-edit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Resolve work repo
+        id: work
+        env:
+          WORK_REPO: ${{ vars.HARNESS_WORK_REPO }}
+        run: |
+          if [ -z "$WORK_REPO" ]; then
+            echo "HARNESS_WORK_REPO is not set" >&2
+            exit 1
+          fi
+          case "$WORK_REPO" in
+            */*) ;;
+            *) echo "HARNESS_WORK_REPO must be owner/repo" >&2; exit 1 ;;
+          esac
+          echo "repo=$WORK_REPO" >> "$GITHUB_OUTPUT"
+          echo "name=${WORK_REPO##*/}" >> "$GITHUB_OUTPUT"
+
+      # Доверенный App-токен: только harness-work, только branch/PR/label.
+      - name: Work write token
+        id: work-write
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.work.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+          permission-issues: write
+
+      - name: Checkout harness-work
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.work.outputs.repo }}
+          token: ${{ steps.work-write.outputs.token }}
+          path: work-checkout
+          persist-credentials: false
+
+      - name: Validate meta-edit and open PR
+        env:
+          GH_TOKEN: ${{ steps.work-write.outputs.token }}
+          WORK_REPO: ${{ steps.work.outputs.repo }}
+          LESSON_ID: ${{ github.event_name == 'workflow_dispatch' && inputs.lesson_id || github.event.client_payload.lesson_id }}
+          COMPONENT: ${{ github.event_name == 'workflow_dispatch' && inputs.component || github.event.client_payload.component }}
+          PATCH_FILE: ${{ github.event_name == 'workflow_dispatch' && inputs.patch_file || github.event.client_payload.patch_file }}
+          INLINE_DIFF: ${{ github.event_name == 'workflow_dispatch' && inputs.inline_diff || github.event.client_payload.inline_diff }}
+        run: |
+          args=(
+            --work-repo "$WORK_REPO"
+            --work-checkout work-checkout
+            --lesson-id "$LESSON_ID"
+            --component "$COMPONENT"
+            --report harness-edit-report.json
+          )
+          if [ -n "$PATCH_FILE" ]; then
+            args+=(--patch-file "$PATCH_FILE")
+          fi
+          if [ -n "$INLINE_DIFF" ]; then
+            args+=(--inline-diff "$INLINE_DIFF")
+          fi
+          python scripts/harness_edit.py "${args[@]}"
+
+      - name: Job summary
+        if: always()
+        env:
+          REPORT: harness-edit-report.json
+        run: |
+          {
+            echo "## core / harness-edit"
+            if [ -f "$REPORT" ]; then
+              python - <<'PY'
+          import json
+          r = json.load(open("harness-edit-report.json", encoding="utf-8"))
+          print(f"- lesson: `{r['lesson_id']}` (source_run: `{r['source_run']}`)")
+          print(f"- component: `{r['component']}` (`{r['file']}`)")
+          print(f"- PR: {r['pr_url']}")
+          print("- merged by this component: no")
+          PY
+            else
+              echo "- result: rejected or failed before PR"
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload meta-edit report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness-edit-report
+          path: harness-edit-report.json
+          if-no-files-found: ignore
+          retention-days: 30

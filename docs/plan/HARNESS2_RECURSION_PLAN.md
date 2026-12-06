@@ -58,7 +58,14 @@
   таблицу по режимам и парам; baseline-промпт побайтово не изменён
   (проверка `prompt.txt` из артефактов).
 
-### [ ] P-H2.2 Мета-редактор харнеса (доверенный, PR-only, авто-merge через двойной гейт)
+### [~] P-H2.2 Мета-редактор харнеса (доверенный, PR-only, авто-merge через двойной гейт)
+
+> **Прогресс 2026-12-06:** реализована часть «редактор» в `core`: доверенный
+> workflow `core / harness-edit` (`workflow_dispatch` + `repository_dispatch`),
+> `core/scripts/harness_edit.py` (guard ровно одного allow-list файла, lesson
+> lookup в `published.json`, PR-only), тесты allow-list/multi-file/PR payload и
+> `git apply --check`. Живой PR и автоматический merge ещё не подтверждены;
+> независимый ревьюер (P-H2.7b) и merger (P-H2.7c) — отдельные компоненты.
 
 - **Что:** расширение доверенного процесса публикаций памяти: новый mode
   `harness-edit` в workflow `core / lessons` (или отдельный workflow
@@ -67,10 +74,11 @@
   прогонов. Выход: **PR в `harness-work`** с точечной правкой **ровно одного
   компонента** (см. P-H2.5). Агент доступа к процессу не имеет; guard/verify
   и kernel-пути не трогаются.
-- **Границы (жёстко):** allow-list файлов правок — только `work/scripts/prompt.md`,
-  `work/memory/playbook.md`, `work/memory/EXPERIENCE.md`. Никаких
-  `core/guard/**`, `core/publish/**`, `core/targets/**`, workflows,
-  `model_chain.json`, токенов.
+- **Границы (жёстко):** allow-list файлов правок — **ровно**
+  `work/scripts/prompt.md` и `work/memory/playbook.md`. `published.json` и
+  `EXPERIENCE.md` меняет только `core / lessons` publish, мета-редактор их не
+  трогает. Никаких `core/guard/**`, `core/publish/**`, `core/targets/**`,
+  workflows, `model_chain.json`, токенов.
 - **Merge — автоматический, без человека (решение владельца 2026-12-04).**
   Человек убирается из петли везде, кроме генерации идей и описания требований;
   его роль — вето (kill switch) и пост-фактум разбор, а не approve. Двойной
@@ -84,9 +92,10 @@
   останавливает авто-merge; каждый merge — запись в дневник #15 (что, почему,
   урок-источник, вердикт ревьюера); откат — обычный revert PR (сам харнес
   умеет revert).
-- **Где:** редактор — по образцу `core/scripts/publish_lessons.py` + `core /
-  lessons`; ревьюер — в `harness-verify` (P-H2.7); merger — в
-  `manage-settings` (см. P-H2.7: оба места агенту недоступны).
+- **Где:** редактор — отдельный доверенный workflow `core / harness-edit` по
+  образцу `core/scripts/publish_lessons.py` + `core / lessons`; ревьюер — в
+  `harness-verify` (P-H2.7); merger — в `manage-settings` (см. P-H2.7: оба
+  места агенту недоступны).
 - **Критерий приёмки:** ≥1 PR мета-редактора создан и смержен **автоматически
   через двойной гейт**; diff меняет ровно один файл из allow-list; в PR видна
   ссылка на урок-источник (`id` + `source_run`); в дневнике — аудиторская
@@ -132,19 +141,25 @@
   проходит retrieval без ошибок; `EXPERIENCE.md` обновляется в том же PR,
   что и `published.json`.
 
-### [ ] P-H2.5 Компонентная карта харнеса
+### [~] P-H2.5 Компонентная карта харнеса
+
+> **Прогресс 2026-12-06:** карта закреплена константой `COMPONENT_FILES` в
+> `core/scripts/harness_edit.py` и разделом в `core/docs/architecture.md`.
+> Редактору доступны ровно `prompt.md` и `playbook.md`; snapshot/EXPERIENCE
+> принадлежат `core / lessons`, model chain и kernel core — вне allow-list.
+> Регрессии покрывают outside-allow-list, multi-file и ровно один файл.
 
 - **Что:** зафиксировать адресуемые компоненты для точечных правок
   мета-редактором. Фактическая карта:
 
 | Компонент | Файл | Кто может менять |
 |---|---|---|
-| system prompt + subagent protocol | `work/scripts/prompt.md` | мета-редактор (PR, оператор мержит) |
-| rules/playbook | `work/memory/playbook.md` | мета-редактор (PR) |
+| system prompt + subagent protocol | `work/scripts/prompt.md` | мета-редактор (PR; merge — отдельный merger) |
+| rules/playbook | `work/memory/playbook.md` | мета-редактор (PR; merge — отдельный merger) |
 | memory snapshot | `work/memory/published.json` | только `core / lessons` publish |
-| experience index | `work/memory/EXPERIENCE.md` | `core / lessons` (вместе со снапшотом) |
+| experience index | `work/memory/EXPERIENCE.md` | только `core / lessons` (вместе со снапшотом) |
 | model chain | `work/scripts/model_chain.json` | **никто из редактора** — только оператор |
-| guard/publish/targets | `core/guard/**`, `core/publish/**`, `core/targets/**` | **вне досягаемости** мета-редактора |
+| guard/publish/targets/workflows | `core/guard/**`, `core/publish/**`, `core/targets/**`, `core/.github/**` | **вне досягаемости** мета-редактора |
 
 - **Критерий приёмки:** тест мета-редактора падает, если diff затрагивает
   больше одного файла из allow-list или любой файл вне его.
