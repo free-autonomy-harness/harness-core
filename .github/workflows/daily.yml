@@ -1,8 +1,11 @@
 name: core / daily
 # A3: дневной цикл автономии. Раз в сутки:
 #   1) дайджест (очередь/активные/провалы/прогоны) -> дневник (#15 или inputs.diary_issue);
-#   2) тестирующий юзер по каждому живому проекту из core/targets (cap внутри test-user);
-#   3) будим dispatch — очередь продолжает работать 24/7.
+#   2) гигиена дневника (только вручную, инпут archive_days) — старые
+#      однотипные комментарии сворачиваются (minimizeComment, scripts/diary_archive.py);
+#   3) проектный отчёт P2.9 -> дневник (только если текст изменился, scripts/project_report.py);
+#   4) тестирующий юзер по каждому живому проекту из core/targets (cap внутри test-user);
+#   5) будим dispatch — очередь продолжает работать 24/7.
 # Расписание можно менять; workflow также запускается вручную.
 on:
   schedule:
@@ -14,6 +17,11 @@ on:
         required: false
         type: string
         default: "15"
+      archive_days:
+        description: "Гигиена дневника: свернуть записи старше N дней (пусто = не архивировать)"
+        required: false
+        type: string
+        default: ""
       dispatch_test_user:
         description: "Запускать тестирующего юзера по живым проектам"
         required: false
@@ -103,6 +111,38 @@ jobs:
           gh.comment(core_repo, int(os.environ["DIARY_ISSUE"]), markdown)
           print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}, run_sources={len(run_sources)}")
           PY
+
+      # Гигиена дневника: сворачивает старые однотипные комментарии
+      # (дубли дайджестов одного дня, дайджесты/dev/project-отчёты старше
+      # archive_days; вердикты тест-юзера и state/progress не трогаются).
+      # Только вручную: пустой инпут archive_days = не архивировать.
+      - name: Diary archive (вручную, archive_days)
+        if: github.event_name == 'workflow_dispatch' && github.event.inputs.archive_days != ''
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
+          ARCHIVE_DAYS: ${{ github.event.inputs.archive_days }}
+        run: |
+          python scripts/diary_archive.py \
+            --issue-repo "$GITHUB_REPOSITORY" \
+            --issue "$DIARY_ISSUE" \
+            --keep-days "$ARCHIVE_DAYS"
+
+      # P2.9: проектный отчёт (PR -> задача -> merge sha -> вердикт тест-юзера)
+      # отдельным комментарием дневника — только если текст изменился
+      # (сравнение без даты заголовка, иначе комментарии плодились бы впустую).
+      # fail-soft: сбой отчёта не должен ронять остальные шаги цикла.
+      - name: Project report -> дневник (P2.9, только при изменении)
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
+        run: |
+          python scripts/project_report.py \
+            --issue-repo "$GITHUB_REPOSITORY" \
+            --targets targets \
+            --out report.md \
+            --comment-if-changed "$DIARY_ISSUE"
 
       - name: Promote one backlog issue to queue (кап 1/день)
         env:

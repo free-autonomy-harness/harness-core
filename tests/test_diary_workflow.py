@@ -1,0 +1,52 @@
+"""Регрессии wiring гигиены дневника в core/.github/workflows/daily.yml."""
+from __future__ import annotations
+
+import unittest
+from pathlib import Path
+
+import yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+WORKFLOW = ROOT / ".github" / "workflows" / "daily.yml"
+
+
+class DiaryWorkflowTest(unittest.TestCase):
+    def setUp(self) -> None:
+        self.data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
+        self.steps = self.data["jobs"]["daily"]["steps"]
+
+    def test_archive_input_is_empty_and_opt_in(self) -> None:
+        # PyYAML 1.1 превращает ключ `on` в True.
+        triggers = self.data.get("on", self.data.get(True))
+        archive = triggers["workflow_dispatch"]["inputs"]["archive_days"]
+        self.assertEqual(archive["default"], "")
+        self.assertFalse(archive["required"])
+        self.assertEqual(archive["type"], "string")
+
+    def test_archive_step_runs_only_for_nonempty_manual_input(self) -> None:
+        step = next(s for s in self.steps if s.get("name") == "Diary archive (вручную, archive_days)")
+        self.assertEqual(
+            step["if"],
+            "github.event_name == 'workflow_dispatch' && "
+            "github.event.inputs.archive_days != ''",
+        )
+        self.assertIn("python scripts/diary_archive.py", step["run"])
+        self.assertIn('--keep-days "$ARCHIVE_DAYS"', step["run"])
+        self.assertEqual(step["env"]["ARCHIVE_DAYS"], "${{ github.event.inputs.archive_days }}")
+
+    def test_project_report_follows_digest_and_posts_only_if_changed(self) -> None:
+        names = [step.get("name") for step in self.steps]
+        digest_at = names.index("Daily digest -> дневник")
+        report_at = names.index("Project report -> дневник (P2.9, только при изменении)")
+        self.assertGreater(report_at, digest_at)
+        step = self.steps[report_at]
+        self.assertIn("python scripts/project_report.py", step["run"])
+        self.assertIn('--issue-repo "$GITHUB_REPOSITORY"', step["run"])
+        self.assertIn("--targets targets", step["run"])
+        self.assertIn("--out report.md", step["run"])
+        self.assertIn('--comment-if-changed "$DIARY_ISSUE"', step["run"])
+        self.assertIn("GH_TOKEN", step["env"])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -11,12 +11,17 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Any
 
+from scripts import project_report  # noqa: E402
 from scripts.project_report import (
+    PROJECT_REPORT_MARKER,
     collect_merged_prs,
     collect_project_activity,
     collect_recent_commits,
     collect_last_verdict,
+    find_last_report_comment,
     load_projects,
+    normalize_report,
+    post_report_if_changed,
     render_report,
 )
 
@@ -184,6 +189,125 @@ class CollectProjectActivityTest(unittest.TestCase):
         text = render_report([activity], date_iso="2026-12-07T08:00:00Z")
         self.assertIn("Закрытые задачи (9):", text)
         self.assertIn("…и ещё 4", text)
+
+
+class DiaryFakeGH:
+    """Дневник: список комментариев + запись постов (для «только при изменении»)."""
+
+    def __init__(self, comments: list[dict[str, Any]]) -> None:
+        self.comments = comments
+        self.posted: list[tuple[str, int, str]] = []
+
+    def issue_comments(self, repo: str, number: int, per_page: int = 100):
+        return list(self.comments)
+
+    def comment(self, repo: str, number: int, body: str):
+        self.posted.append((repo, number, body))
+        return {"id": 1}
+
+
+def report_text(alias: str, pr_number: int, date_iso: str = "2026-12-07 08:00") -> str:
+    """Минимальный отчёт в реальном формате (маркер + заголовок + суть)."""
+    return (
+        f"{PROJECT_REPORT_MARKER}\n"
+        f"\n"
+        f"# Проектный отчёт — {date_iso}\n"
+        f"\n"
+        f"### {alias} — https://live.example\n"
+        f"**Итог:** всего слито PR: 1; последний — #{pr_number} (#13, 2026-12-06 10:00).\n"
+    )
+
+
+class ReportMarkerTest(unittest.TestCase):
+    def test_rendered_report_starts_with_marker(self) -> None:
+        text = render_report([], date_iso="2026-12-07T08:00:00Z")
+        self.assertTrue(text.startswith(PROJECT_REPORT_MARKER + "\n"))
+
+    def test_normalize_report_strips_floating_date(self) -> None:
+        first = report_text("sandbox", 1, date_iso="2026-12-06 08:00")
+        second = report_text("sandbox", 1, date_iso="2026-12-07 08:00")
+        # Разные даты, один контент: нормализованные тексты равны.
+        self.assertEqual(normalize_report(first), normalize_report(second))
+        self.assertNotEqual(first, second)
+
+    def test_find_last_report_comment_by_marker(self) -> None:
+        comments = [
+            {"body": "обычный комментарий"},
+            {"body": report_text("sandbox", 1)},
+            {"body": "ещё один без маркера"},
+        ]
+        found = find_last_report_comment(comments)
+        self.assertIsNotNone(found)
+        self.assertIn(PROJECT_REPORT_MARKER, found)
+
+
+class PostReportIfChangedTest(unittest.TestCase):
+    """P2.9 в daily: постить отчёт только если текст изменился."""
+
+    def test_posts_when_no_previous_report(self) -> None:
+        gh = DiaryFakeGH([{"body": "обычный комментарий"}])
+        self.assertTrue(post_report_if_changed(gh, "o/core", 15, report_text("sandbox", 1)))
+        self.assertEqual(len(gh.posted), 1)
+        repo, number, body = gh.posted[0]
+        self.assertEqual((repo, number), ("o/core", 15))
+        self.assertIn(PROJECT_REPORT_MARKER, body)
+
+    def test_skips_when_content_unchanged(self) -> None:
+        """Тот же контент другим днём — не постим (иначе дублировали бы сутки)."""
+        previous = report_text("sandbox", 1, date_iso="2026-12-06 08:00")
+        gh = DiaryFakeGH([{"body": "шум"}, {"body": previous}])
+        self.assertFalse(
+            post_report_if_changed(gh, "o/core", 15, report_text("sandbox", 1))
+        )
+        self.assertEqual(gh.posted, [])
+
+    def test_posts_when_content_changed(self) -> None:
+        previous = report_text("sandbox", 1, date_iso="2026-12-06 08:00")
+        gh = DiaryFakeGH([{"body": previous}])
+        changed = report_text("sandbox", 2)  # слился новый PR
+        self.assertTrue(post_report_if_changed(gh, "o/core", 15, changed))
+        self.assertEqual(len(gh.posted), 1)
+        self.assertEqual(gh.posted[0][2], changed)
+
+    def test_comments_api_error_does_not_post_unverified_duplicate(self) -> None:
+        """Нет предыдущего текста — нет доказательства изменения, не постим."""
+
+        class BrokenGH(DiaryFakeGH):
+            def issue_comments(self, repo, number, per_page=100):
+                raise project_report.GitHubError("boom")
+
+        gh = BrokenGH([])
+        with self.assertRaises(project_report.GitHubError):
+            post_report_if_changed(gh, "o/core", 15, report_text("sandbox", 1))
+        self.assertEqual(gh.posted, [])
+
+    def test_last_report_is_found_beyond_first_comments_page(self) -> None:
+        """В длинном дневнике дедуп обязан дойти до последней REST-страницы."""
+        previous = report_text("sandbox", 1, date_iso="2026-12-06 08:00")
+
+        class PaginatedGH(project_report.GitHub):
+            def __init__(self):
+                self.pages_read: list[int] = []
+                self.posted: list[str] = []
+
+            def _request(self, method, path, data=None):
+                if method == "POST":
+                    self.posted.append(str(data))
+                    return {}
+                page = int(path.rsplit("page=", 1)[1])
+                self.pages_read.append(page)
+                if page == 1:
+                    return [{"body": "шум"} for _ in range(100)]
+                if page == 2:
+                    return [{"body": previous}]
+                return []
+
+        gh = PaginatedGH()
+        self.assertFalse(
+            post_report_if_changed(gh, "o/core", 15, report_text("sandbox", 1))
+        )
+        self.assertEqual(gh.pages_read, [1, 2])
+        self.assertEqual(gh.posted, [])
 
 
 class LoadProjectsTest(unittest.TestCase):

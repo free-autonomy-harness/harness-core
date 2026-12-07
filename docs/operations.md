@@ -45,10 +45,12 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 
 ## Ежедневно
 
-- **Автоматически (без человека):** `core / daily` по cron 06:00 UTC — дайджест в
-  дневник (`harness-core#15`), dispatch тестирующего юзера по живым проектам,
-  продвижение одного `harness:backlog` → `harness:task` (кап 1/день/проект).
-  GitHub в этом org будит cron с задержкой 1–2 ч — это норма, не инцидент.
+- **Автоматически (без человека):** `core / daily` по cron 06:00 UTC — компактный
+  дайджест в дневник (`harness-core#15`), затем проектный отчёт P2.9 отдельным
+  комментарием только при изменении содержимого, dispatch тестирующего юзера по
+  живым проектам, продвижение одного `harness:backlog` → `harness:task`
+  (кап 1/день/проект). GitHub в этом org будит cron с задержкой 1–2 ч — это
+  норма, не инцидент.
 - Проверить `harness:blocked` и `HARNESS_PAUSED`.
 - Посмотреть `core / selftest` и `work / check-models`.
 - Проверить usage/стоимость: `python scripts/usage.py --dir <artifact>`.
@@ -65,7 +67,7 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 | `core / dispatch` | запустить очередь вне cron |
 | `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
 | `core / resume` | снять pause, сбросить failures, вернуть открытые failed/blocked в очередь |
-| `core / daily` | дневной цикл вне cron (дайджест, тест-юзер, продвижение backlog, wake dispatch); `diary_issue`, `dispatch_test_user` |
+| `core / daily` | дневной цикл вне cron (дайджест, проектный отчёт, тест-юзер, продвижение backlog, wake dispatch); `diary_issue`, `dispatch_test_user`; ручная гигиена — `archive_days=N` сворачивает старые/повторные отчёты через `minimizeComment` (пусто = не архивировать; вердикты и state/progress не трогаются) |
 | `core / state` | аварийно обновить state/план issue (обычный конвейер пишет state сам) |
 | `core / selftest` | тесты, config check, guard dry-run |
 | `core / scaffold` | доверенная доставка Pages workflow в target (на пустом репо без `package.json` fail-closed) |

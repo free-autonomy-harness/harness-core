@@ -22,7 +22,9 @@ CLI::
     python scripts/project_report.py --issue-repo o/core \
         --targets core/targets --out report.md [--comment-issue N]
 
-При ``--comment-issue`` отчёт публикуется комментарием в дневник.
+При ``--comment-issue`` отчёт публикуется комментарием в дневник; при
+``--comment-if-changed`` — только если текст изменился относительно последнего
+комментария с маркером (сравнение без «плавающей» даты заголовка).
 """
 from __future__ import annotations
 
@@ -43,9 +45,16 @@ ACCEPT = "application/vnd.github+json"
 API_VERSION = "2022-11-28"
 REQUEST_TIMEOUT = 30
 
+# Маркер проектного отчёта в дневнике (P2.9): по нему дневной дайджест и
+# архиватор (`scripts/diary_archive.py`) опознают однотипные комментарии.
+PROJECT_REPORT_MARKER = "<!-- harness-project-report v1 -->"
+
 PRS_LIMIT = 12
 COMMITS_LIMIT = 10
 ISSUES_LIMIT = 30
+# Дневник разрастается: для поиска последнего отчёта первой страницы REST
+# недостаточно (GitHub отдаёт комментарии от старых к новым).
+MAX_COMMENT_PAGES = 20
 # Вердикт тест-юзера: `## ✅ Тестовый пользователь: …` / `## ⚠️ Тестовый
 # пользователь: …` на founding-issue (пишет `work / test-user`).
 VERDICT_OK = "✅"
@@ -92,10 +101,20 @@ class GitHub:
     def issue_comments(
         self, repo: str, number: int, per_page: int = 100
     ) -> list[dict[str, Any]]:
-        data = self._request(
-            "GET", f"/repos/{repo}/issues/{int(number)}/comments?per_page={per_page}"
-        )
-        return data if isinstance(data, list) else []
+        """Все комментарии issue: последний отчёт может быть не на 1-й странице."""
+        comments: list[dict[str, Any]] = []
+        for page in range(1, MAX_COMMENT_PAGES + 1):
+            data = self._request(
+                "GET",
+                f"/repos/{repo}/issues/{int(number)}/comments"
+                f"?per_page={int(per_page)}&page={page}",
+            )
+            if not isinstance(data, list):
+                break
+            comments.extend(item for item in data if isinstance(item, dict))
+            if len(data) < per_page:
+                break
+        return comments
 
     def list_pulls(self, repo: str, state: str = "closed", per_page: int = 100) -> list[dict[str, Any]]:
         data = self._request(
@@ -122,6 +141,12 @@ class GitHub:
             i for i in data
             if isinstance(i, dict) and not i.get("pull_request")
         ]
+
+    def comment(self, repo: str, number: int, body: str) -> Any:
+        """Комментарий в issue: POST /repos/{repo}/issues/{number}/comments."""
+        return self._request(
+            "POST", f"/repos/{repo}/issues/{int(number)}/comments", {"body": body}
+        )
 
 
 def load_projects(targets_dir: Path) -> list[dict[str, Any]]:
@@ -348,6 +373,8 @@ def render_project(project: dict[str, Any]) -> str:
 
 def render_report(report: list[dict[str, Any]], *, date_iso: str) -> str:
     lines = [
+        PROJECT_REPORT_MARKER,
+        "",
         f"# Проектный отчёт — {_fmt_date(date_iso)}",
         "",
         "Собрано скриптом `core/scripts/project_report.py` (P2.9): что слилось "
@@ -360,12 +387,56 @@ def render_report(report: list[dict[str, Any]], *, date_iso: str) -> str:
     return "\n".join(lines) + "\n"
 
 
+REPORT_TITLE_RE = re.compile(r"^\s*#\s+Проектный отчёт\s+—\s+.*$", re.MULTILINE)
+
+
+def normalize_report(text: str) -> str:
+    """Текст отчёта без «плавающей» даты в заголовке — для сравнения.
+
+    Отчёт собирается раз в сутки: если контент не изменился, единственное
+    отличие — дата в заголовке. Без нормализации «постить только при
+    изменении» всегда давало бы «изменился» и плодило комментарии.
+    """
+    return REPORT_TITLE_RE.sub("# Проектный отчёт", str(text or "")).strip()
+
+
+def find_last_report_comment(comments: list[dict[str, Any]]) -> str | None:
+    """Тело последнего комментария с маркером проектного отчёта (или None)."""
+    for comment in reversed(comments or []):
+        body = str((comment or {}).get("body") or "")
+        if PROJECT_REPORT_MARKER in body:
+            return body
+    return None
+
+
+def post_report_if_changed(gh: Any, issue_repo: str, issue: int, text: str) -> bool:
+    """Постить отчёт в дневник только если он отличается от предыдущего.
+
+    Сравнение — по normalize_report (без даты заголовка). Возвращает True,
+    если комментарий опубликован, False — если текст не изменился. Ошибка
+    чтения истории пробрасывается: без предыдущего текста нельзя доказать,
+    что публикация нужна, а fail-open плодил бы дубли.
+    """
+    issue = int(issue)
+    comments = gh.issue_comments(issue_repo, issue)
+    last = find_last_report_comment(comments)
+    if last is not None and normalize_report(last) == normalize_report(text):
+        return False
+    gh.comment(issue_repo, issue, text)
+    return True
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--issue-repo", required=True, help="owner/harness-core")
     parser.add_argument("--targets", type=Path, help="каталог targets/*.yml")
     parser.add_argument("--out", type=Path, help="записать markdown в файл")
     parser.add_argument("--comment-issue", type=int, help="опубликовать отчёт комментарием")
+    parser.add_argument(
+        "--comment-if-changed", type=int, default=None,
+        help="опубликовать отчёт только если он отличается от последнего "
+             "комментария с маркером (для daily workflow)",
+    )
     parser.add_argument("--json", action="store_true", help="печатать JSON вместо markdown")
     args = parser.parse_args(argv)
 
@@ -391,10 +462,13 @@ def main(argv: list[str] | None = None) -> int:
         args.out.parent.mkdir(parents=True, exist_ok=True)
         args.out.write_text(text, encoding="utf-8")
     if args.comment_issue:
-        gh._request(
-            "POST",
-            f"/repos/{args.issue_repo}/issues/{int(args.comment_issue)}/comments",
-            {"body": text},
+        gh.comment(args.issue_repo, args.comment_issue, text)
+    if args.comment_if_changed:
+        posted = post_report_if_changed(gh, args.issue_repo, args.comment_if_changed, text)
+        print(
+            f"report {'posted' if posted else 'skipped (unchanged)'} "
+            f"-> {args.issue_repo}#{args.comment_if_changed}",
+            file=sys.stderr,
         )
     return 0
 

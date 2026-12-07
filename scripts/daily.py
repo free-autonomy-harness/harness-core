@@ -4,11 +4,18 @@
 Скрипт только собирает факты из GitHub и рендерит их в короткий
 markdown-дайджест для оператора (никаких решений он не принимает):
 
-- Очередь: открытые issue с меткой ``harness:backlog`` (количество + titles до 10);
+- Очередь: открытые issue с меткой ``harness:backlog`` (количество + строка
+  на issue «#N title», компактный рендер — до 5 строк);
 - Активные: открытые issue с ``harness:task`` или ``harness:continue``
-  (issue с обеими метками попадает в список один раз);
-- Провалы: открытые issue с ``harness:failed``;
-- Последние прогоны: workflow runs target-репозитория (до 10).
+  (issue с обеими метками попадает в список один раз; до 5 строк);
+- Провалы: открытые issue с ``harness:failed`` (до 5 строк);
+- Итоги дня: закрытые issue, закрытые с вчерашнего дня;
+- Последние прогоны: workflow runs target-репозитория (в рендере до 5).
+
+Компактный рендер (гигиена дневника, 2026-12-07): новые лимиты («максимум 5
++ «…и ещё M»») применяются только при отрисовке. Существующие пределы
+сборки (titles/runs до 10) сохранены; у очереди отдельно хранится полный count,
+поэтому «…и ещё M» согласовано с фактическим количеством.
 
 Модуль самодостаточен: только stdlib (urllib), без scripts.common.
 
@@ -29,7 +36,7 @@ import os
 import urllib.error
 import urllib.parse
 import urllib.request
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +55,12 @@ RUNS_LIMIT = 10
 OUTCOMES_LOOKBACK_HOURS = 36
 OUTCOMES_LIMIT = 10
 OUTCOME_SUMMARY_LIMIT = 160
+# Гигиена дневника (2026-12-07, владелец): дайджест должен читаться за 15
+# секунд. Компактный рендер: максимум 5 строк на секцию очереди/активных/
+# провалов (+ «…и ещё M») и 5 строк таблицы прогонов; новые лимиты — только
+# в рендере, прежние пределы сборщиков не меняются.
+COMPACT_LIMIT = 5
+RUNS_RENDER_LIMIT = 5
 # Маркер сводок тестирующего юзера в дневнике (A3).
 TEST_USER_MARKER = "<!-- test-user:verdict -->"
 TEST_USER_LIMIT = 10
@@ -422,9 +435,12 @@ def collect_digest(
         {
             "issue_repo": "o/core",
             "target_repo": "o/sandbox",
-            "backlog": {"count": 3, "titles": ["...", ...]},  # titles: до 10
+            "backlog": {"count": 3, "titles": ["...", ...],   # titles/items: до 10
+                        "items": [{"number": 7, "title": "..."}]},
             "active": ["задача A", "продолжение B"],  # task/continue, без дублей
+            "active_issues": [{"number": 4, "title": "задача A"}],
             "failed": ["упавшая C"],
+            "failed_issues": [{"number": 5, "title": "упавшая C"}],
             "runs": [{"id": ..., "name": ..., "status": ...,
                       "conclusion": ..., "created_at": ...,
                       "project": "sandbox"}, ...],  # до 10
@@ -454,6 +470,12 @@ def collect_digest(
             if number and number not in active_issues:
                 active_issues[number] = _title(issue)
     failed_issues = gh.list_issues(issue_repo, labels=[FAILED_LABEL], state="open")
+    # Компактный рендер печатает «#N title»: номера идут рядом с заголовками
+    # (titles сохранены для обратной совместимости).
+    backlog_items = [
+        {"number": int(issue.get("number") or 0), "title": _title(issue)}
+        for issue in backlog_issues[:BACKLOG_TITLES_LIMIT]
+    ]
     sources = run_sources if run_sources else [
         {"alias": str(target_repo).rsplit("/", 1)[-1], "repo": target_repo},
     ]
@@ -492,12 +514,19 @@ def collect_digest(
         "target_repo": target_repo,
         "backlog": {
             "count": len(backlog_issues),
-            "titles": [
-                _title(issue) for issue in backlog_issues[:BACKLOG_TITLES_LIMIT]
-            ],
+            "titles": [item["title"] for item in backlog_items],
+            "items": backlog_items,
         },
         "active": list(active_issues.values()),
+        "active_issues": [
+            {"number": number, "title": title}
+            for number, title in active_issues.items()
+        ],
         "failed": [_title(issue) for issue in failed_issues],
+        "failed_issues": [
+            {"number": int(issue.get("number") or 0), "title": _title(issue)}
+            for issue in failed_issues
+        ],
         "runs": runs,
         "outcomes": outcomes,
         "projects": project_status,
@@ -512,33 +541,90 @@ def _cell(value: Any) -> str:
     return text or "—"
 
 
+def _issue_lines(
+    items: list[Any], *, limit: int = COMPACT_LIMIT, total: int | None = None
+) -> list[str]:
+    """Компактные строки «#N title»: максимум limit + «…и ещё M».
+
+    items — словари {number, title}; простые строки (старые ручные данные)
+    рендерятся как есть. total — полное количество записей (у очереди это
+    count, который больше обрезанного списка): «ещё» считается от него,
+    иначе скрытых строк никто бы не увидел.
+    """
+    total = len(items) if total is None else int(total)
+    shown = list(items)[:limit]
+    lines: list[str] = []
+    for item in shown:
+        if isinstance(item, dict):
+            number = int(item.get("number") or 0)
+            title = str(item.get("title") or "").strip()
+            lines.append(f"- #{number} {title}" if number else f"- {title}")
+        else:
+            lines.append(f"- {item}")
+    more = total - len(shown)
+    if more > 0:
+        lines.append(f"- …и ещё {more}")
+    return lines
+
+
+def _recent_outcomes(outcomes: list[dict[str, Any]], *, date_iso: str) -> list[dict[str, Any]]:
+    """«Итоги дня» — только issue, закрытые с вчерашнего дня (включительно).
+
+    Сборщик тянет окно 36 ч (запас на пропуск cron), поэтому без фильтра в
+    дайджест утренним прогоном попадала бы позавчерашняя дата. Записи без
+    closed_at не фильтруются (сборщик их не отдаёт — не наказываем за редкий
+    сбой API).
+    """
+    try:
+        today = date.fromisoformat(str(date_iso)[:10])
+    except ValueError:
+        return list(outcomes)
+    min_closed = (today - timedelta(days=1)).isoformat()
+    return [
+        item for item in outcomes
+        if not str(item.get("closed_at") or "")[:10]
+        or str(item.get("closed_at"))[:10] >= min_closed
+    ]
+
+
 def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     """Собрать markdown дайджеста; пустые секции помечаются «—».
 
-    date_iso (например ``2026-12-03``) подставляется в заголовок и передаётся
-    отдельно, чтобы рендер оставался чистой функцией от данных и даты.
+    Компактный рендер (гигиена дневника): очереди/активные/провалы — строка
+    на issue «#N title», максимум COMPACT_LIMIT строк + «…и ещё M»;
+    «Итоги дня» — только закрытые с вчерашнего дня; «Последние прогоны» —
+    максимум RUNS_RENDER_LIMIT строк. date_iso (например ``2026-12-03``)
+    подставляется в заголовок и задаёт границу «вчера» для итогов дня.
     """
     lines: list[str] = [f"# Дневной дайджест {date_iso}"]
 
     backlog = digest.get("backlog") or {}
-    backlog_titles = [str(title) for title in (backlog.get("titles") or [])]
+    backlog_items = list(backlog.get("items") or [])
+    if not backlog_items:
+        backlog_items = [{"title": str(title)} for title in (backlog.get("titles") or [])]
     count = int(backlog.get("count") or 0)
     lines += ["", "## Очередь"]
-    if count or backlog_titles:
-        lines.append(f"Всего в очереди: {count}")
-        lines.extend(f"- {title}" for title in backlog_titles)
+    if count or backlog_items:
+        total = count or len(backlog_items)
+        lines.append(f"Всего в очереди: {total}")
+        lines.extend(_issue_lines(backlog_items, total=total))
     else:
         lines.append("—")
 
-    for section, key in (("Активные", "active"), ("Провалы", "failed")):
-        items = [str(item) for item in (digest.get(key) or [])]
+    for section, key, items_key in (
+        ("Активные", "active", "active_issues"),
+        ("Провалы", "failed", "failed_issues"),
+    ):
+        items = list(digest.get(items_key) or [])
+        if not items:
+            items = [str(item) for item in (digest.get(key) or [])]
         lines += ["", f"## {section}"]
         if items:
-            lines.extend(f"- {item}" for item in items)
+            lines.extend(_issue_lines(items))
         else:
             lines.append("—")
 
-    outcomes = digest.get("outcomes") or []
+    outcomes = _recent_outcomes(digest.get("outcomes") or [], date_iso=date_iso)
     lines += ["", "## Итоги дня"]
     if outcomes:
         lines += [
@@ -554,7 +640,7 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     else:
         lines.append("—")
 
-    runs = digest.get("runs") or []
+    runs = (digest.get("runs") or [])[:RUNS_RENDER_LIMIT]
     lines += ["", "## Последние прогоны"]
     if runs:
         lines += [

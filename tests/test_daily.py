@@ -14,7 +14,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import daily  # noqa: E402
-from scripts.daily import RUNS_LIMIT, collect_digest, render_digest  # noqa: E402
+from scripts.daily import (  # noqa: E402
+    COMPACT_LIMIT,
+    RUNS_LIMIT,
+    RUNS_RENDER_LIMIT,
+    collect_digest,
+    render_digest,
+)
 
 
 def make_issue(number: int, title: str, label_names: list[str], *, state: str = "open") -> dict:
@@ -228,7 +234,11 @@ class RenderDigestTest(unittest.TestCase):
         self.assertTrue(text.startswith("# Дневной дайджест 2026-12-03"))
         for section in ("## Очередь", "## Активные", "## Провалы", "## Последние прогоны"):
             self.assertIn(section, text)
-        self.assertIn("Починить guard", text)
+        # Компактный рендер: строка на issue «#N title».
+        self.assertIn("- #1 Починить guard", text)
+        self.assertIn("- #3 Задача с двумя метками", text)
+        self.assertIn("- #4 Продолжить итерацию", text)
+        self.assertIn("- #5 Упавший прогон", text)
         # Issue с двумя метками не дублируется и в отрисовке.
         self.assertEqual(text.count("Задача с двумя метками"), 1)
         self.assertIn(
@@ -258,7 +268,109 @@ class RenderDigestTest(unittest.TestCase):
         )
         text = render_digest(digest, date_iso="2026-12-03")
         self.assertIn("Всего в очереди: 1", text)
-        self.assertIn("- Одна в очереди", text)
+        self.assertIn("- #9 Одна в очереди", text)
+
+    def test_collect_carries_issue_numbers_for_compact_render(self) -> None:
+        """Компактный рендер печатает «#N title»: номера должны быть в данных."""
+        digest = collect_digest(
+            MockGitHub(list(FIXTURE_ISSUES), list(FIXTURE_RUNS)), "o/core", "o/sandbox"
+        )
+        self.assertEqual(
+            digest["backlog"]["items"],
+            [{"number": 1, "title": "Починить guard"},
+             {"number": 2, "title": "Добавить тесты дайджеста"}],
+        )
+        self.assertEqual(
+            digest["active_issues"],
+            [{"number": 3, "title": "Задача с двумя метками"},
+             {"number": 4, "title": "Продолжить итерацию"}],
+        )
+        self.assertEqual(
+            digest["failed_issues"], [{"number": 5, "title": "Упавший прогон"}]
+        )
+
+
+class CompactRenderTest(unittest.TestCase):
+    """Гигиена дневника (2026-12-07): лимиты только в рендере + «…и ещё M»."""
+
+    def test_queue_capped_at_five_with_more_line(self) -> None:
+        issues = [
+            make_issue(100 + i, f"Задача {i}", ["harness:backlog"]) for i in range(12)
+        ]
+        digest = collect_digest(MockGitHub(issues), "o/core", "o/sandbox")
+        text = render_digest(digest, date_iso="2026-12-07")
+        self.assertIn("Всего в очереди: 12", text)
+        self.assertIn("- #100 Задача 0", text)
+        self.assertIn("- #104 Задача 4", text)
+        self.assertNotIn("- #105", text)  # шестая строка уже за лимитом
+        self.assertIn("- …и ещё 7", text)
+        # Сбор не урезан: в данных по-прежнему до 10 titles.
+        self.assertEqual(len(digest["backlog"]["titles"]), 10)
+
+    def test_active_and_failed_capped_with_more_line(self) -> None:
+        issues = (
+            [make_issue(30 + i, f"Активная {i}", ["harness:task"]) for i in range(7)]
+            + [make_issue(40 + i, f"Упавшая {i}", ["harness:failed"]) for i in range(6)]
+        )
+        digest = collect_digest(MockGitHub(issues), "o/core", "o/sandbox")
+        text = render_digest(digest, date_iso="2026-12-07")
+        self.assertIn("- #30 Активная 0", text)
+        self.assertIn("- #34 Активная 4", text)
+        self.assertNotIn("- #35", text)
+        self.assertIn("- …и ещё 2", text)
+        self.assertIn("- #40 Упавшая 0", text)
+        self.assertIn("- #44 Упавшая 4", text)
+        self.assertNotIn("- #45 Упавшая 5", text)
+        self.assertIn("- …и ещё 1", text)
+
+    def test_runs_table_capped_at_five_rows(self) -> None:
+        runs = [
+            {"id": i, "name": "daily", "status": "completed", "conclusion": "success",
+             "created_at": f"2026-12-03T00:{i:02d}:00Z"}
+            for i in range(RUNS_LIMIT + 2)
+        ]
+        digest = collect_digest(MockGitHub([], runs), "o/core", "o/sandbox")
+        self.assertEqual(len(digest["runs"]), RUNS_LIMIT)  # сбор не урезан
+        text = render_digest(digest, date_iso="2026-12-07")
+        runs_section = text.split("## Последние прогоны", 1)[1].split(
+            "## Живые проекты", 1
+        )[0]
+        self.assertEqual(runs_section.count("| sandbox | "), RUNS_RENDER_LIMIT)
+        self.assertIn("| sandbox | 11 |", text)
+        self.assertIn("| sandbox | 7 |", text)
+        self.assertNotIn("| sandbox | 6 |", text)  # показаны 5 свежих: 11…7
+
+    def test_outcomes_only_since_yesterday(self) -> None:
+        digest = {"outcomes": [
+            {"number": 21, "status": "done", "title": "Сегодня", "summary": "",
+             "closed_at": "2026-12-07T10:00:00Z"},
+            {"number": 22, "status": "done", "title": "Вчера", "summary": "",
+             "closed_at": "2026-12-06T10:00:00Z"},
+            {"number": 23, "status": "done", "title": "Позавчера", "summary": "",
+             "closed_at": "2026-12-05T10:00:00Z"},
+        ]}
+        text = render_digest(digest, date_iso="2026-12-07")
+        self.assertIn("| 21 |", text)
+        self.assertIn("| 22 |", text)
+        self.assertNotIn("| 23 |", text)
+
+    def test_outcomes_without_closed_at_are_kept(self) -> None:
+        digest = {"outcomes": [
+            {"number": 24, "status": "done", "title": "Без даты", "summary": "",
+             "closed_at": ""},
+        ]}
+        text = render_digest(digest, date_iso="2026-12-07")
+        self.assertIn("| 24 |", text)
+
+    def test_plain_string_items_still_render(self) -> None:
+        """Обратная совместимость: данные со строками без номеров не падают."""
+        text = render_digest(
+            {"backlog": {"count": 1, "titles": ["Старый формат"]},
+             "active": ["Старое активное"], "failed": [], "runs": []},
+            date_iso="2026-12-07",
+        )
+        self.assertIn("- Старый формат", text)
+        self.assertIn("- Старое активное", text)
 
 
 class TestUserVerdictsTest(unittest.TestCase):

@@ -183,3 +183,23 @@ jobs:
             echo "- work run: $RUN_ID"
             echo "- outcome: $OUTCOME"
           } >> "$GITHUB_STEP_SUMMARY"
+
+      # Очередь самоподдерживающаяся: как только publish завершился
+      # (успех/ошибка/dry-run), берём следующую задачу немедленно.
+      # Живой факт 2026-12-07: cron GitHub откладывается на часы, fain#25
+      # ждал >1 часа после закрытия sandbox#24.
+      - name: Kick next queue task
+        if: always()
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          CORE_REPO: ${{ github.repository }}
+        run: |
+          python - <<'PY'
+          import os
+          from scripts.common import GitHub, HarnessError
+          try:
+              GitHub().dispatch_workflow(os.environ["CORE_REPO"], "dispatch.yml", "main", {})
+              print("core / dispatch kicked: next queue task")
+          except HarnessError as exc:
+              print(f"cannot kick dispatch (очередь подхватят cron/events): {exc}")
+          PY
