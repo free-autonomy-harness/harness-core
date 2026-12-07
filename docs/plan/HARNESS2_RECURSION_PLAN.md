@@ -217,6 +217,20 @@
 > должно (PR не существует). Прогон вскрыл, что ревьюеру нужен
 > **`Checks: write`** (ставить check run), а не `read`: токен не выдавался,
 > пока право не выдано в UI. `app-manifest.yml` исправлен на `checks: write`.
+>
+> **Security-review + hardening применены 2026-12-06/07:** два независимых
+> ревью слоя ревьюер+merger (GLM и MiniMax) нашли 4 блокера и 5 major:
+> вердикт не привязан к App-ревьюеру; path-alias/dedup обходят allow-list;
+> rename/delete/symlink проходят; stale verdict после rebase; kill switch
+> fail-open; confused deputy через input `repo`; TOCTOU. Hardening
+> применён (`manage-settings@8903b1e`, `verify@45b4907`): REVIEWER_APP_ID
+> (fail-closed), literal exact paths, проверка статуса файлов + пагинация,
+> свежий verdict после rebase, kill switch fail-closed, actor-гейт
+> `HARNESS_OPERATOR`, `ALLOWED_REPOS` deny-by-default, `check_pr_scope`.
+> Тесты: manage-settings 201 (+50), verify 40 (+5). Оператору: секрет
+> `REVIEWER_APP_ID`, переменная `HARNESS_OPERATOR`. Отложено с
+> обоснованием: полный M-03 (split permissions), M-05 (полная атомарность),
+> tree-based B-03, m-02, m-03. Живой approve/reject по-прежнему впереди.
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого

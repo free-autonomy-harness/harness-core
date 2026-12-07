@@ -138,7 +138,7 @@ cd ../verify && python3 -m unittest discover -s tests -v && python3 -m py_compil
 cd ../manage-settings && python3 -m unittest discover -s tests -v
 ```
 
-## Сделано / осталось (2026-12-06)
+## Сделано / осталось (2026-12-07)
 
 **Сделано:** P0.1–P0.8; P1.1–P1.2; P2.1–P2.5 (coverage-таблица вживую в
 PR `harness-lab#5`/`#6`, CV84/CV96); A1–A5 (A5 закрыт 2026-12-05:
@@ -146,20 +146,29 @@ PR `harness-lab#5`/`#6`, CV84/CV96); A1–A5 (A5 закрыт 2026-12-05:
 verify-live `47560905043`); A3 — дневной цикл работает (оценка
 наблюдения перенесена в A6); P2.6–P2.8 — отчётность для человека
 (финальный merge-блок, «Итоги дня»/«Живые проекты», этот раздел);
-реестр возможностей CV01–CV107.
+первый живой пакет A/B P1.3 (2026-12-06/07: 6 прогонов `work / agent`
+на 3 парах held-out issue 18–23, base `fa49ca0`, dry-run — PR
+sandbox#17–#22 созданы без merge; отчёт `ab_report.py` снят: baseline
+avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
+вердикт P1.4 — за оператором); P-H2.7 — security-review
+ревьюер+merger отработан, hardening применён (`manage-settings@8903b1e`,
+`verify@45b4907`); реестр возможностей CV01–CV110.
 
 **Осталось:**
 
-- **P1.3** — живой A/B на ≥3 held-out задачах (парный пакет; baseline /
-  playbook / retrieved) → решение P1.4 (`HARNESS_MEMORY_ENABLED`).
-  Инструментарий готов (парная группировка в `ab_report.py`,
-  `core@a713705` + ревью-фиксы).
+- **P1.4** — вердикт по собранному живому A/B-пакету P1.3: решение по
+  `HARNESS_MEMORY_ENABLED` — за оператором, по совокупности метрик, не по
+  одному прогону (пакет: 3 пары held-out issue 18–23, baseline avg wall
+  964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0, retrieved
+  получал 2 урока; артефакты — внешний архив `.harness-state/ab_live/`,
+  вне git).
 - **P-H2.1–P-H2.7** (Harness², `HARNESS2_RECURSION_PLAN.md`) — код применён
   целиком (ревьюер в `harness-verify`, merger в `manage-settings` —
-  P-H2.7b/c, `verify@7c75b28` / `manage-settings@6c5c9a1`), живой проверки
-  нет: нужны `REVIEW_API_KEY`, App-права `pull_requests: write` +
-  `checks: write`, живой PR мета-редактора (approve и reject) и общий с P1.3
-  пакет A/B; иммунитет (P-H2.7a) закрыт.
+  P-H2.7b/c, `verify@7c75b28` / `manage-settings@6c5c9a1`;
+  security-review отработан, hardening применён — `verify@45b4907`,
+  `manage-settings@8903b1e`), живой проверки нет: живой PR мета-редактора
+  (approve и reject); оператору — секрет `REVIEWER_APP_ID` и переменная
+  `HARNESS_OPERATOR`; иммунитет (P-H2.7a) закрыт.
 - **A6** — формальный 7-дневный аудит; дневник #15 заполняется автоматически,
   оценка по накопленным записям «до/после» — после Harness².
 - **P3.1, P3.2** — отложены до доказанной пользы BM25 (A/B даёт выигрыш).

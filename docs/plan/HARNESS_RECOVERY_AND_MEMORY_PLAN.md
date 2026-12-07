@@ -23,6 +23,12 @@
 > (отчётность для человека: финальный блок при merge, «Итоги дня» в
 > дайджесте, README «Как читать статус») — они не заблокированы и идут
 > первыми в очереди.
+>
+> **Обновление 2026-12-07:** P1.3 — живой пакет A/B проведён (6 прогонов,
+> 3 пары held-out issue 18–23, dry-run, отчёт снят), вердикт P1.4 ждёт
+> оператора. P-H2.7: security-review merger/ревьюера отработан, hardening
+> применён (`manage-settings@8903b1e`, `verify@45b4907`); живой
+> approve/reject — впереди. A4-хвост и A6 — без изменений.
 
 **Автономный дневной цикл подтверждён вживую и остаётся замкнутым.** Сегодня
 день состоял из живых прогонов, а не из деклараций:
@@ -72,16 +78,20 @@
   дайджест/задачи/cost), основа A4 (саб-ишью + FSM), A5-смок и живое создание
   репо.
 
-**Итог по изначальному плану — осталось (в порядке работ, обновлено 2026-12-06):**
+**Итог по изначальному плану — осталось (в порядке работ, обновлено 2026-12-07):**
 
 1. ~~A5~~ — **закрыт 2026-12-05**: `harness-lab` — первый зелёный PR
    (`lab#7`, merge `5711c924af`), Pages scaffold (#8/#9/#10), live URL +
    verify-live `47560905043`, core#16 закрыт (`harness:done`, run `47555323710`).
-2. P1.3: живой A/B на ≥3 held-out задачах (baseline / playbook / retrieved)
-   → решение по `HARNESS_MEMORY_ENABLED` (P1.4). **Ожидает живой пакет**;
-   инструментарий готов (парная группировка в `ab_report.py`,
-   `core@a713705` + ревью-фиксы `core@3019e70`/`core@7a4b228`). Эти же
-   данные — вход для Harness²-плана (P-H2.1/P-H2.3).
+2. P1.3 — **живой пакет собран 2026-12-06/07** (6 прогонов на 3 парах
+   held-out issue 18–23, base `fa49ca0`, dry-run, PR sandbox#17–#22 без
+   merge; отчёт снят: baseline avg wall 964.6 с vs retrieved 910.4 с,
+   attempts 1.33/1.33, cost 0.0, retrieved получал 2 урока; артефакты —
+   внешний архив `.harness-state/ab_live/`). **Осталось решение P1.4** по
+   `HARNESS_MEMORY_ENABLED` — за оператором, по совокупности метрик, не по
+   одному прогону. Эти же данные — вход для Harness²-плана
+   (P-H2.1/P-H2.3); инструментарий готов (`core@a713705` +
+   ревью-фиксы `core@3019e70`/`core@7a4b228`).
 3. ~~P2.5~~ — **закрыт**: живая публикация с coverage-таблицей подтверждена
    в PR `harness-lab#5`/`#6` (оба пункта покрыты; CV84/CV96); no-PR evidence
    тоже вживую (CV89: core#16, run `47555323710`).
@@ -476,6 +486,27 @@ quarantine отрабатывает на заведомо мусорном ур�
 
 ### [~] P1.3 A/B-обвязка: baseline vs static playbook vs retrieved
 
+> **Живой факт 2026-12-06/07: живой пакет A/B P1.3 проведён — первый в
+> истории.** 6 прогонов `work / agent` на 3 парах held-out issue 18–23 в
+> `harness-core` (пары: 18/19 truncate, 20/21 formatDuration, 22/23
+> useDebouncedValue; тела внутри пары идентичны, маркер
+> `<!-- ab-pair:pairN -->`), base SHA `fa49ca0`, dry-run
+> (`HARNESS_DRY_RUN=true`, merge запрещён, `HARNESS_PAUSED=true`). Все 6
+> прогонов success; publish dry-run создал PR sandbox#17–#22 без merge.
+> Отчёт `core/scripts/ab_report.py`: baseline (3 прогона) avg wall
+> 964.6 с, retrieved (3 прогона) avg wall 910.4 с, attempts 1.33/1.33,
+> cost 0.0 (бесплатный ключ), retrieved получал 2 урока в промпт;
+> baseline-промпты внутри пар побайтово идентичны. **Вердикт НЕ записан** —
+> решение по `HARNESS_MEMORY_ENABLED` остаётся за оператором (P1.4), по
+> совокупности метрик, не по одному прогону. Артефакты и отчёт — внешний
+> архив `.harness-state/ab_live/` в workspace (вне git). Попутно закрыты
+> живые баги пакета: scope токена агента (`work@87e2583`, CV107), publish
+> мёртв с 42073fb из-за дублирующегося `env:` — startup_failure на каждом
+> push (`core@b0a349b`, строгий `check_config.check_workflow_yaml`), сверка
+> тел A/B-пар игнорирует run-сводку `<!-- harness-summary v1 -->` и dry-run
+> publish снимает `harness:failed` (`core@90dae86`). Статус остаётся `[~]`
+> до вердикта P1.4.
+>
 > **2026-12-06:** инструментарий готов к живому пакету — `ab_report.py`
 > умеет парную группировку (`--pairs`, fallback `pair<N>-*`, `by_pair`,
 > `baseline_prompt_check`, strict-валидация `--pairs`/`--outcomes`;
@@ -1192,11 +1223,10 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
                         →  P3
 ```
 
-- **Очередь работ (2026-12-06, после core#17):** A5 и P2.5 закрыты;
-  P1.3 ждёт живой пакет (NVIDIA-провайдер перегружен — прогоны падают по
-  idle-watchdog, ретраи только после восстановления); поэтому первыми
-  выполняются разблокированные пункты отчётности **P2.6 → P2.7 → P2.8**,
-  затем P1.3/P1.4, затем Harness² (P-H2.x) и A6.
+- **Очередь работ (обновлено 2026-12-07):** A5, P2.5 и P2.7/P2.8 закрыты;
+  P1.3 — живой пакет A/B проведён 2026-12-06/07 (dry-run, отчёт снят),
+  вердикт P1.4 ждёт оператора; P2.6 ждёт живого merge-прогона. Далее:
+  Harness² (P-H2.x) и A6.
 
 - P0.3 не зависит от прогона #13 — его можно делать первым, параллельно.
 - P0.1/P0.2 — единственные пункты, которые блокируют прогон #13; их стоит
@@ -1233,7 +1263,7 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | Pages source = GitHub Actions | `manage-settings/scripts/apply.py` | `[x]` | sandbox — через manage run; lab — сайт создан самим workflow (enablement), build_type выставлен разовым PAT (App/GITHUB_TOKEN на /pages для такого сайта — 403), далее держит manage / settings |
 | shadow memory retrieval | `work/scripts/structured_memory.py` | `[x]` | A/B-решение по ENABLED (P1.3→P1.4) |
 | публикатор lessons | `core/scripts/lessons.py` + workflow | `[x]` | — |
-| A/B обвязка | `core/scripts/ab_report.py`, `work / agent memory_mode`, `work/memory/playbook.md` | `[~]` | живой пакет ≥3 пар (парная группировка готова, `core@a713705`) |
+| A/B обвязка | `core/scripts/ab_report.py`, `work / agent memory_mode`, `work/memory/playbook.md` | `[~]` | живой пакет 3 пары проведён 2026-12-06/07 (dry-run, отчёт снят); вердикт P1.4 — за оператором |
 | per-issue failures | `core/scripts/failures.py` | `[x]` | — |
 | per-issue concurrency | `work-agent-<target>-<issue>`, `core-publish-<target>-<issue>` | `[x]` | — |
 | cost/usage отчёт | `work/scripts/cost_report.py`, `work/scripts/attach_cost.py` | `[x]` | реальная цена NVIDIA остаётся «неизвестно» — needs-provider-данные |
