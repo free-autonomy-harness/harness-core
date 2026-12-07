@@ -422,9 +422,17 @@ def upsert_issue_summary(api: "GitHub", repo: str, issue: int, state: dict[str, 
         current = str((api.get_issue(repo, issue) or {}).get("body") or "")
         block = render_issue_summary(state)
         start = current.find(SUMMARY_START)
-        end = current.find(SUMMARY_END, start)
-        if start >= 0 and end > start:
-            body = current[:start] + block + current[end + len(SUMMARY_END) :]
+        if start >= 0:
+            end = current.find(SUMMARY_END, start)
+            if end > start:
+                body = current[:start] + block + current[end + len(SUMMARY_END) :]
+            else:
+                # Незакрытый блок — обрыв прошлого прогона между записью
+                # маркеров: хвост после START это мусор сводки, а не задача.
+                # Раньше сюда дописывался второй блок, и в теле навсегда
+                # оставался висячий START (обнаружено ревью MiniMax,
+                # 2026-12-07; читатели тела вырезают от START до конца).
+                body = current[:start].rstrip() + "\n\n" + block + "\n"
         else:
             body = current.rstrip() + "\n\n" + block + "\n"
         api.update_issue(repo, issue, body=body)
