@@ -270,26 +270,63 @@ def _fmt_date(value: str) -> str:
     return (value or "").replace("T", " ")[:16] or "—"
 
 
+def _closed_issues_line(closed_issues: list[dict[str, Any]]) -> str:
+    """Согласованная строка «Закрытые задачи (N): …» с «…и ещё M»."""
+    shown = closed_issues[:5]
+    rendered = ", ".join(f"#{i['number']} {i['title']}" for i in shown)
+    more = len(closed_issues) - len(shown)
+    return (
+        f"Закрытые задачи ({len(closed_issues)}): {rendered}"
+        + (f" …и ещё {more}" if more > 0 else "")
+    )
+
+
 def render_project(project: dict[str, Any]) -> str:
     alias = project["alias"]
-    lines = [f"### {alias} — `{project['repo']}`"]
-    if project.get("url"):
-        lines.append(f"Живой URL: {project['url']}")
+    open_issues = project.get("open_issues") or []
+    closed_issues = project.get("closed_issues") or []
+    prs = project.get("prs") or []
     verdict = project.get("verdict")
-    if verdict:
-        mark = "✅ соответствует" if verdict.get("ok") else "⚠️ есть расхождения"
-        founding = project.get("founding_issue")
-        lines.append(
-            f"Тест-юзер (founding issue #{founding}): **{mark}** "
-            f"— {_fmt_date(verdict.get('at', ''))}"
+
+    # Суть одной строкой, человеческим языком.
+    summary_parts: list[str] = []
+    if prs:
+        last = prs[0]
+        task = f"#{last['issue']}" if last.get("issue") else "без привязанной задачи"
+        summary_parts.append(
+            f"всего слито PR: {len(prs)}; последний — #{last['number']} "
+            f"({task}, {_fmt_date(last['merged_at'])})"
         )
+    else:
+        summary_parts.append("PR пока не сливались")
+    if verdict:
+        mark = "тест-юзер подтвердил результат ✅" if verdict.get("ok") \
+            else "тест-юзер нашёл расхождения ⚠️"
+        summary_parts.append(f"{mark} ({_fmt_date(verdict.get('at', ''))})")
+    if open_issues:
+        summary_parts.append(f"в работе задач: {len(open_issues)}")
+    else:
+        summary_parts.append("в работе задач нет")
+    lines = [
+        f"### {alias} — {project.get('url') or f'`{project['repo']}`'}",
+        f"**Итог:** {'; '.join(summary_parts)}.",
+    ]
+
+    if verdict:
         lines.append(f"> {verdict.get('excerpt', '')}")
 
-    prs = project.get("prs") or []
+    if open_issues:
+        lines.append("")
+        lines.append("Сейчас в работе:")
+        for item in open_issues[:5]:
+            lines.append(f"- [#{item['number']}]({item['url']}) — {item['title']}")
+        if len(open_issues) > 5:
+            lines.append(f"- …и ещё {len(open_issues) - 5} (см. репо задач)")
+
     if prs:
         lines.append("")
-        lines.append("Слито PR (новые сверху):")
-        lines.append("| дата | PR | задача | merge sha |")
+        lines.append("Что слито (новые сверху; sha — коммит в проекте):")
+        lines.append("| дата | PR | задача | sha |")
         lines.append("|---|---|---|---|")
         for pr in prs:
             issue = pr.get("issue") or 0
@@ -298,29 +335,14 @@ def render_project(project: dict[str, Any]) -> str:
                 f"| {_fmt_date(pr['merged_at'])} | [#{pr['number']}]({pr['url']}) "
                 f"| {task} | `{(pr['merge_sha'] or '')[:10]}` |"
             )
-    else:
-        lines.append("Слитых PR не найдено.")
-
-    commits = project.get("commits") or []
-    if commits:
+        if closed_issues:
+            lines.append("")
+            lines.append(_closed_issues_line(closed_issues))
+    elif closed_issues:
+        # Без PR список закрытых задач всё равно должен быть виден — иначе
+        # «закрыто 9», а в отчёте пусто (живой повод от владельца).
         lines.append("")
-        lines.append("Свежие коммиты main:")
-        lines.append("| дата | sha | автор | сообщение |")
-        lines.append("|---|---|---|---|")
-        for c in commits:
-            lines.append(
-                f"| {_fmt_date(c['date'])} | `{c['sha']}` | {c['author']} | {c['message']} |"
-            )
-
-    open_issues = project.get("open_issues") or []
-    closed_issues = project.get("closed_issues") or []
-    lines.append("")
-    lines.append(
-        f"Задачи: открыто {len(open_issues)}, закрыто {len(closed_issues)}."
-    )
-    if open_issues:
-        for item in open_issues[:5]:
-            lines.append(f"- [ ] [#{item['number']}]({item['url']}) {item['title']}")
+        lines.append(_closed_issues_line(closed_issues))
     return "\n".join(lines)
 
 

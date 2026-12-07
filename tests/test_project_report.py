@@ -156,13 +156,34 @@ class CollectProjectActivityTest(unittest.TestCase):
             })
         ]
         text = render_report(report, date_iso="2026-12-07T08:00:00Z")
-        self.assertIn("### sandbox — `o/sandbox`", text)
-        self.assertIn("https://live.example", text)
-        self.assertIn("✅ соответствует", text)
+        # Человекочитаемая суть одной строкой:
+        self.assertIn("### sandbox — https://live.example", text)
+        self.assertIn("**Итог:** всего слито PR: 1", text)
+        self.assertIn("тест-юзер подтвердил результат ✅", text)
+        self.assertIn("в работе задач нет", text)
         self.assertIn("[#1](https://github.com/o/sandbox/pull/1)", text)
         self.assertIn("#13 task", text)
         self.assertIn("`abc1234567`", text)
-        self.assertIn("Задачи: открыто 0, закрыто 1", text)
+        self.assertIn("Закрытые задачи (1): #13 task", text)
+
+    def test_counts_never_exceed_shown_lists(self) -> None:
+        """Счётчики согласованы со списком: «и ещё N» вместо тихой обрезки.
+
+        Живой повод (владелец): «создано 6 закрыто 9, в списке 5 — что?».
+        """
+        gh = FakeGitHub(
+            issues=[
+                {"number": i, "title": f"task {i}", "state": "closed",
+                 "html_url": f"u{i}", "closed_at": "2026-12-05T12:00:00Z"}
+                for i in range(1, 10)
+            ],
+        )
+        activity = collect_project_activity(gh, "o/core", {
+            "alias": "sandbox", "repo": "o/sandbox", "founding_issue": 0, "url": "",
+        }, issues_limit=30)
+        text = render_report([activity], date_iso="2026-12-07T08:00:00Z")
+        self.assertIn("Закрытые задачи (9):", text)
+        self.assertIn("…и ещё 4", text)
 
 
 class LoadProjectsTest(unittest.TestCase):
