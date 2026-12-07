@@ -1251,10 +1251,15 @@ held-out задачах; вывод зафиксирован в этом пла�
 > source main `/`) → **живой сайт
 > https://free-autonomy-harness.github.io/harness-fain/** отвечает 200,
 > `data/news.json` отдаёт валидный сид, `js/main.js` читает `./data/news.json`,
-> ссылок на `workers.dev` нет (проверено curl). Часовой workflow
-> `news-update.yml` добавлен оператором после первого merge (cron `17 * * * *`,
-> workflow_dispatch), первый запуск — сразу после merge. Guard-лейбл
+> ссылок на `workers.dev` нет (проверено curl). Guard-лейбл
 > `allow-deps` — штатное поведение (package.json/lock), не дефект модели.
+>
+> **Правило владельца 2026-12-07:** в target-репо (`sandbox`, `lab`, `fain`)
+> ничего не писать напрямую. Часовой `news-update.yml` был добавлен туда
+> оператором после merge и в тот же день **удалён** (коммит `8fe14a44c6`) как
+> нарушение: работа с target — только issue → агент → PR. Значит, автообновление
+> ленты — отдельная задача через issue/PR (например, workflow в `core`,
+> обновляющий `data/news.json` PR-ом), а не файл в target.
 
 > **Нововведения Harness² (рекурсия улучшения харнеса)** — не часть P3:
 > у них отдельный план [`HARNESS2_RECURSION_PLAN.md`](HARNESS2_RECURSION_PLAN.md)
