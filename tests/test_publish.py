@@ -426,3 +426,29 @@ class PublishTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class DryRunLabelsTest(unittest.TestCase):
+    """Dry-run publish: PR создан — terminal-failed больше не описывает задачу.
+
+    Живой факт 2026-12-07: issues 18–23 после повторного publish остались
+    с harness:failed рядом с harness:dry-run.
+    """
+
+    def test_dry_run_labels_add_dry_run_remove_active_and_failed(self) -> None:
+        calls: list[tuple[str, int, str]] = []
+
+        class FakeCore:
+            def add_labels(self, repo: str, number: int, names: list[str]) -> None:
+                for name in names:
+                    calls.append(("add", number, name))
+
+            def remove_label(self, repo: str, number: int, name: str) -> None:
+                calls.append(("remove", number, name))
+
+        from publish.run import apply_dry_run_labels
+
+        apply_dry_run_labels(FakeCore(), "o/core", 18)
+        self.assertIn(("add", 18, "harness:dry-run"), calls)
+        self.assertIn(("remove", 18, "harness:active"), calls)
+        self.assertIn(("remove", 18, "harness:failed"), calls)

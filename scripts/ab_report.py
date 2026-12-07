@@ -45,6 +45,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.usage import aggregate, number  # noqa: E402
+from scripts.common import SUMMARY_END, SUMMARY_START  # noqa: E402
 
 MODES = ("baseline", "shadow", "playbook", "retrieved")
 
@@ -75,15 +76,36 @@ def load_json(path: Path) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def strip_run_summary(body: str) -> str:
+    """Убрать блок `<!-- harness-summary v1 -->…<!-- /harness-summary -->`.
+
+    Сводку текущего прогона (итерация, план, «Следующий шаг») дописывает в
+    тело issue сам харнес — у baseline и retrieved прогонов одной пары она
+    разная по построению. Сверять надо постановку задачи, а не состояние
+    прогона (живой факт 2026-12-06: пары issues 18/19, 20/21, 22/23 давали
+    body_mismatch только из-за этого хвоста).
+    """
+    text = str(body or "")
+    while True:
+        start = text.find(SUMMARY_START)
+        if start < 0:
+            return text
+        end = text.find(SUMMARY_END, start)
+        if end < 0:
+            # Незакрытый блок: считаем телом всё до него (хвост — сводка).
+            return text[:start].rstrip()
+        text = (text[:start].rstrip() + "\n" + text[end + len(SUMMARY_END):].lstrip("\n")).rstrip() + "\n"
+
+
 def issue_body_sha256(meta: dict[str, Any]) -> str:
-    """sha256 полного тела `issue_body` из meta.json.
+    """sha256 постановки задачи (`issue_body` без run-сводки) из meta.json.
 
     Поле опционально: если его нет — пустая строка (пара не участвует в
     сверке тел: идентичность не подтверждена, а не «ok»).
     """
     if "issue_body" not in meta:
         return ""
-    body = str(meta.get("issue_body") or "")
+    body = strip_run_summary(str(meta.get("issue_body") or ""))
     return hashlib.sha256(body.encode("utf-8")).hexdigest()
 
 

@@ -348,6 +348,20 @@ def merge_summary_block(
     return "\n".join(lines)
 
 
+def apply_dry_run_labels(core: GitHub, issue_repo: str, issue_number: int) -> None:
+    """Метки issue после dry-run publish (PR создан, merge отложен).
+
+    PR создан и проверен — прежний terminal-failed (например, после
+    упавшего dispatch) больше не описывает состояние задачи.
+    Живой факт 2026-12-07: issues 18–23 после повторного publish остались
+    с `harness:failed` рядом с `harness:dry-run`, и очередь выглядела
+    как «упавшие, ждут retry».
+    """
+    core.add_labels(issue_repo, issue_number, ["harness:dry-run"])
+    core.remove_label(issue_repo, issue_number, "harness:active")
+    core.remove_label(issue_repo, issue_number, "harness:failed")
+
+
 def record_success(
     core: GitHub,
     issue_repo: str,
@@ -1274,8 +1288,7 @@ def publish(args: argparse.Namespace) -> int:
             or truthy(core.get_variable(issue_repo, "HARNESS_DRY_RUN"))
         )
         if dry_run:
-            core.add_labels(issue_repo, args.issue, ["harness:dry-run"])
-            core.remove_label(issue_repo, args.issue, "harness:active")
+            apply_dry_run_labels(core, issue_repo, args.issue)
             upsert_progress(
                 core, issue_repo, args.issue,
                 external={"state": "done", "detail": "диспатч внешней проверки"},

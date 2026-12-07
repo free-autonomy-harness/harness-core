@@ -260,6 +260,43 @@ class AbPairGroupingTest(unittest.TestCase):
                          body_hash(long_body))
         self.assertIs(report["by_pair"]["pair3"]["body_mismatch"], True)
 
+    def test_run_summary_block_ignored_in_body_hash(self) -> None:
+        """Run-сводка (`harness-summary`) не участвует в сверке тел пары.
+
+        Живой факт 2026-12-06: у baseline/retrieved прогонов пар сводка в
+        теле issue разная по построению («Следующий шаг», «План»), и пары
+        18/19, 20/21, 22/23 давали body_mismatch при одинаковой постановке
+        задачи. Сверяется задача — тело без блока сводки.
+        """
+        task = "<!-- ab-pair:pair1 -->\n\n## Задача\n\nСделай truncate.\n"
+        make_run(self.dir, "pair1-baseline", status="success", memory={},
+                 issue_body=task + "<!-- harness-summary v1 -->\n"
+                          "## Harness: текущее состояние\n"
+                          "- Следующий шаг: Задача выполнена.\n"
+                          "<!-- /harness-summary -->\n")
+        make_run(self.dir, "pair1-retrieved", status="success",
+                 memory={"enabled": True},
+                 issue_body=task + "<!-- harness-summary v1 -->\n"
+                          "## Harness: текущее состояние\n"
+                          "- Следующий шаг: Критерии выполнены, шагов нет.\n"
+                          "<!-- /harness-summary -->\n")
+        report = build_report(self.dir, None)
+        pair = report["by_pair"]["pair1"]
+        self.assertIs(pair["body_mismatch"], False)
+        self.assertIs(pair["body_unverified"], False)
+        by_run = {r["run"]: r for r in report["rows"]}
+        self.assertEqual(by_run["pair1-baseline"]["issue_sha256"],
+                         by_run["pair1-retrieved"]["issue_sha256"])
+
+    def test_unclosed_summary_block_stripped_to_end(self) -> None:
+        make_run(self.dir, "pair1-baseline", status="success", memory={},
+                 issue_body="task\n<!-- harness-summary v1 -->\nобрыв прогона A")
+        make_run(self.dir, "pair1-retrieved", status="success",
+                 memory={"enabled": True},
+                 issue_body="task\n<!-- harness-summary v1 -->\nобрыв прогона B")
+        report = build_report(self.dir, None)
+        self.assertIs(report["by_pair"]["pair1"]["body_mismatch"], False)
+
     def test_pair_without_bodies_is_unverified(self) -> None:
         """Нет issue_body ни у одного прогона пары — «n/a», а не ложное «ok»."""
         make_run(self.dir, "pair1-baseline", status="success", memory={})
