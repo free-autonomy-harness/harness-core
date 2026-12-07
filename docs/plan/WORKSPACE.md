@@ -181,6 +181,7 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
 
 - [`core/docs/architecture.md`](core/docs/architecture.md)
 - [`core/docs/operations.md`](core/docs/operations.md)
+- [`core/docs/operator-runbook.md`](core/docs/operator-runbook.md) — руководство оператора: дневник и лейблы, краны (переменные), секреты оператора, живой A/B P1.3, разбор упавшего прогона, начало дня
 - [`core/docs/security.md`](core/docs/security.md)
 - [`core/docs/bootstrap.md`](core/docs/bootstrap.md)
 - [`core/docs/CAPABILITIES.md`](core/docs/CAPABILITIES.md) — реестр возможностей (append-only)

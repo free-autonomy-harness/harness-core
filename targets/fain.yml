@@ -1,0 +1,67 @@
+alias: fain
+repo: free-autonomy-harness/harness-fain
+branch: main
+# Учредительное ишью проекта fain (перенос lqsaf/fain, P3.3):
+# лента новостей ИИ без Cloudflare Worker — часовой JSON в репо + Pages.
+founding_issue: 25
+auto_labels:
+  # logo.jpg/logo.svg и прочие статические ассеты ≤1 МБ.
+  - allow-assets
+  # Агенту можно добавлять unit-тесты (node --test, без зависимостей).
+  - allow-tests
+require_native_ci: false
+require_external_verify: true
+# Статический сайт на чистом JS: node-vite-профиль не нужен. package.json
+# и lockfile нужны только для build в dist (scaffold Pages npm-центричен).
+profiles: []
+deployment:
+  kind: github-pages
+  url: https://free-autonomy-harness.github.io/harness-fain/
+  workflow_name: Deploy to GitHub Pages
+  artifact_dir: dist
+  node_version: "22"
+  base_path: /harness-fain/
+  workflow_names:
+    - pages build and deployment
+    - Deploy to GitHub Pages
+verify:
+  - name: readme-exists
+    run: test -s README.md
+    timeout_seconds: 60
+  - name: static-site-files
+    run: |
+      test -s index.html
+      test -s settings.html
+      test -d css
+      test -d js
+    timeout_seconds: 60
+  - name: news-json-valid
+    run: |
+      test -s data/news.json
+      python3 -c "import json; d=json.load(open('data/news.json')); assert isinstance(d.get('items'), list), 'news.json: items must be a list'"
+    timeout_seconds: 60
+  - name: no-cloudflare-worker-dependency
+    # Суть переноса: лента не должна зависеть от внешнего runtime
+    # (Cloudflare Worker недоступен без VPN). Сам worker.js можно оставить
+    # как референс, но фронтенд его не вызывает.
+    run: |
+      if grep -RIn "workers.dev\|fain-worker" --include='*.js' --include='*.html' js/ index.html settings.html; then
+        echo "frontend still depends on Cloudflare Worker"
+        exit 1
+      fi
+    timeout_seconds: 60
+  - name: no-generated-artifacts
+    run: |
+      test ! -d node_modules
+      test ! -d dist
+      test ! -d coverage
+    timeout_seconds: 60
+  - name: no-client-secrets
+    run: |
+      if grep -RInE '(GEMINI|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*KEY[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_-]{16,}' \
+        --include='*.js' --include='*.html' --include='*.json' \
+        --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist . ; then
+        echo "client-side secret found"
+        exit 1
+      fi
+    timeout_seconds: 60
