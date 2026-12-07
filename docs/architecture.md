@@ -117,15 +117,18 @@
 ## Модели и watchdog
 
 Актуальные ID и порядок chain находятся в `work/scripts/model_chain.json`. Для
-расчёта core watchdog используются пять маршрутов (MiniMax — между GLM и Nemotron):
+расчёта core watchdog используются шесть маршрутов (chain v2, решение
+владельца 2026-12-07 — по убыванию способностей в кодинге; Inkling 2 Small —
+между MiniMax и Mistral):
 
 | Маршрут | Model call timeout |
 |---|---:|
-| Kimi K3.1 Pro | 3900 с |
-| Mistral Large 4 | 3900 с |
-| GLM 5.3 Flash | 3900 с |
-| MiniMax M3.1 Flash | 3900 с |
-| Nemotron Super VL 120B A12B | 3900 с |
+| Kimi K3.1 Pro | 3300 с |
+| GLM 5.3 Flash | 3300 с |
+| MiniMax M3.1 Flash | 3300 с |
+| Inkling 2 Small | 3300 с |
+| Mistral Large 4 | 3300 с |
+| Nemotron Super VL 120B A12B | 3300 с |
 
 Перед каждым основным вызовом выполняется отдельный `2+2` preflight с жёстким
 лимитом 300 секунд; failed/empty/timeout пропускает модель без запуска Hermes.
@@ -134,9 +137,9 @@
 читают тот же `model_chain.json` и идут в том же порядке fallback, но используют
 таймаут конкретного subagent-запроса, а не многочасовой main timeout.
 
-Сумма model calls — **325 минут** (5 × 65); пять preflight по 300 секунд
-добавляют до 25 минут, итого **350 минут до setup/verify**. Общий мягкий бюджет
-`HARNESS_CHAIN_BUDGET_SECONDS=20400` (340 мин) останавливает цепочку до
+Сумма model calls — **330 минут** (6 × 55); шесть preflight по 300 секунд
+добавляют до 30 минут, итого **360 минут до setup/verify**. Общий мягкий бюджет
+`HARNESS_CHAIN_BUDGET_SECONDS=19800` (330 мин) останавливает цепочку до
 следующего маршрута, сохраняя partial. GitHub-hosted job принудительно ограничен
 360 минутами, поэтому `work/notify` обязан очистить `harness:active` и при таком
 принудительном завершении. Core watchdog по умолчанию равен **450 минутам** и

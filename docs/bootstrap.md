@@ -167,9 +167,10 @@ base SHA из target.
 ## 7. Smoke моделей
 
 В `harness-work` запустите `work / check-models` (workflow_dispatch). Должны
-пройти пять маршрутов в порядке `model_chain.json`: Kimi K3.1 Pro, Mistral Large 4,
-GLM 5.3 Flash, MiniMax M3.1 Flash, Nemotron Super VL 120B A12B. У каждого
-маршрута timeout 3900 с; расчёт общего бюджета цепочки и резервного core
+пройти шесть маршрутов в порядке `model_chain.json` (chain v2, 2026-12-07):
+Kimi K3.1 Pro, GLM 5.3 Flash, MiniMax M3.1 Flash, Inkling 2 Small,
+Mistral Large 4, Nemotron Super VL 120B A12B. У каждого
+маршрута timeout 3300 с; расчёт общего бюджета цепочки и резервного core
 watchdog описан в `docs/architecture.md`.
 
 ## 8. Phase 0: dry-run

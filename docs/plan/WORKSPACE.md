@@ -27,11 +27,13 @@
    очередь. Target-репозитории содержат код/PR/SPEC, но не harness-issues.
 2. `core/dispatch` выбирает старейшую задачу и запускает `work/agent`; для
    продолжения берёт base из ветки `harness/issue-N-continue`.
-3. Hermes работает в Docker по chain из пяти маршрутов NVIDIA NIM:
-   `moonshotai/kimi-k3.1-pro`, затем `mistralai/mistral-large-4-1t-a52b`,
-   `z-ai/glm-5.3-flash`, `minimaxai/minimax-m3.1-flash` и
-   `nvidia/nemotron-3.5-super-vl-120b-a12b`. У каждого маршрута timeout 3900 с;
-   общий мягкий бюджет цепочки — 20400 с. Перед каждым основным вызовом
+3. Hermes работает в Docker по chain из шести маршрутов NVIDIA NIM
+   (chain v2, решение владельца 2026-12-07 — по убыванию способностей
+   в кодинге): `moonshotai/kimi-k3.1-pro`, затем `z-ai/glm-5.3-flash`,
+   `minimaxai/minimax-m3.1-flash`, `thinkingmachines/inkling-2-small`,
+   `mistralai/mistral-large-4-1t-a52b` и
+   `nvidia/nemotron-3.5-super-vl-120b-a12b`. У каждого маршрута timeout
+   3300 с; общий мягкий бюджет цепочки — 19800 с. Перед каждым основным вызовом
    выполняется отдельный `2+2` preflight (до 5 минут); при неудаче маршрут пропускается.
    Следующая модель получает накопленные правки и ограниченный redacted handoff.
    Сабагенты используют тот же `model_chain.json` и порядок fallback, но таймаут
@@ -179,7 +181,11 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
   владельца 2026-12-07): топология ядра заморожена до Harness²+A6;
   **P4.1** хроника — отдельный репо по месяцам + сайт (код
   `core/scripts/chronicle.py` в работе), **P4.2** `harness-integrations`
-  (Telegram и др. через `repository_dispatch`) — после разморозки.
+  (Telegram и др. через `repository_dispatch`) — после разморозки,
+  **P4.3** инвентаризация касаний владельца: единый чек-лист «что остаётся
+  руками» в operator-runbook, цель — цикл без «дёрнуть владельца»
+  (анти-откладывание A6: если к 2026-12-21 Harness² не проверен вживую,
+  A6 стартует параллельно).
 - **P3.1, P3.2** — отложены до доказанной пользы BM25 (A/B даёт выигрыш).
 - **P3.4** — Harness² как офлайн-лаборатория для оценки правок харнеса
   (benchmarks, не миграция; решение владельца 2026-12-06).
