@@ -4,8 +4,13 @@ on:
     - cron: "*/15 * * * *"
   workflow_dispatch:
   # Стартовать сразу, как только на issue поставлен harness:task, а не ждать cron.
+  # `closed` — тоже триггер: закрытие активной задачи освобождает слот, и
+  # следующая задача должна стартовать немедленно. Живой факт 2026-12-07:
+  # sandbox#24 закрылся в 14:51 (лейбл done — job был skipped), а fain#25
+  # прождал бы до следующего cron, который GitHub реально откладывает на
+  # часы (последние schedule-запуски: 00:32, 08:59 при cron */15).
   issues:
-    types: [labeled]
+    types: [labeled, closed]
   issue_comment:
     types: [created]
 
@@ -20,6 +25,7 @@ jobs:
   dispatch:
     if: >-
       (github.event_name != 'issues' && github.event_name != 'issue_comment')
+      || (github.event_name == 'issues' && github.event.action == 'closed')
       || (github.event_name == 'issues'
         && (github.event.label.name == 'harness:task'
           || github.event.label.name == 'harness:publish'
