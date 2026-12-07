@@ -593,7 +593,11 @@ class FlowTest(unittest.TestCase):
         path = ROOT / ".github" / "workflows" / "dispatch.yml"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         triggers = data.get("on") or data.get(True)
-        self.assertEqual(triggers["issues"]["types"], ["labeled"])
+        # Никаких edited: правки тела/сводки не должны будить очередь.
+        # closed добавлен 2026-12-07 — освобождение слота после закрытия
+        # активной задачи (см. tests/test_dispatch_triggers.py).
+        self.assertEqual(sorted(triggers["issues"]["types"]), ["closed", "labeled"])
+        self.assertNotIn("edited", triggers["issues"]["types"])
         self.assertEqual(triggers["issue_comment"]["types"], ["created"])
         condition = data["jobs"]["dispatch"]["if"]
         self.assertIn("github.event.comment.user.type != 'Bot'", condition)
