@@ -35,6 +35,10 @@ class FakeGh:
                                "labels": []}
 
     # --- API, используемое subissues -------------------------------------
+    @staticmethod
+    def get_issue_state(issue: dict[str, Any]) -> str:
+        return str(issue.get("state") or "")
+
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         return self.issues[number]
 
