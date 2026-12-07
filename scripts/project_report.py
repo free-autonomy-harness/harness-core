@@ -33,6 +33,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
@@ -360,7 +361,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.json:
         text = json.dumps(report, ensure_ascii=False, indent=1)
     else:
-        text = render_report(report, date_iso=datetime.utcnow().isoformat())
+        text = render_report(
+            report, date_iso=datetime.now(timezone.utc).isoformat()
+        )
     print(text)
     if args.out:
         args.out.parent.mkdir(parents=True, exist_ok=True)
