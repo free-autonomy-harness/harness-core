@@ -2,17 +2,18 @@
 
 Руководство для владельца, который не читает код: где смотреть статус, какие
 «краны» есть и что делает каждый, что нужно завести руками, чем закончился
-живой A/B и что делать утром. Каждое утверждение проверяемо: файл, переменная,
-workflow или план. Техническая версия тех же фактов —
+живой A/B и что делать утром. Техническая версия тех же фактов —
 [`operations.md`](operations.md).
+
+Названия вида `core / dispatch` — это workflow в GitHub Actions. Ручной запуск:
+**Actions → нужный workflow → Run workflow**.
 
 ## 1. Что где смотреть
 
 ### Дневник `harness-core#15`
 
-Первое место, где смотреть «что вообще происходит» (заполняет `core / daily`,
-cron 06:00 UTC; GitHub в этом org будит cron с задержкой 1–2 ч — норма,
-не инцидент):
+Первое место, где смотреть «что вообще происходит». Его заполняет `core / daily`
+(cron 06:00 UTC; задержка GitHub на 1–2 часа здесь — норма, не инцидент):
 
 - **Дневной дайджест** — очередь, активные задачи, провалы;
 - **«Итоги дня»** — закрытые issue: что сделано / что упало (у упавших —
@@ -23,163 +24,210 @@ cron 06:00 UTC; GitHub в этом org будит cron с задержкой 1�
 
 ### Проектный отчёт «Итог:»
 
-`core/scripts/project_report.py` собирает по каждому target-репо картину:
-последний вердикт тестирующего юзера, слитые PR (PR → задача → merge sha),
-свежие коммиты main, открытые и закрытые задачи. Суть — одной строкой
-**«Итог:»**: сколько PR слито, подтвердил ли тест-юзер, сколько задач в
-работе. С `--comment-issue N` отчёт публикуется комментарием в дневник.
+`core/scripts/project_report.py` собирает по каждому target-репо последний
+вердикт тест-юзера, слитые PR (PR → задача → merge sha), свежие коммиты main и
+открытые/закрытые задачи. Суть — одной строкой **«Итог:»**: сколько PR слито,
+подтвердил ли тест-юзер, сколько задач в работе. С `--comment-issue N` отчёт
+публикуется комментарием в дневник.
 
 ### Issue задач (`harness-core`)
 
-Одна issue = одна задача; статус виден по меткам, в логи Actions лезть не
-нужно. Описания лейблов — `core/scripts/bootstrap_labels.py`, таблица —
-WORKSPACE, раздел «Как читать статус»:
+Одна issue = одна задача; статус виден по меткам, в логи Actions лезть не нужно.
+Описания лейблов — `core/scripts/bootstrap_labels.py`, таблица статусов —
+`core/docs/plan/WORKSPACE.md`, раздел «Как читать статус»:
 
 | Лейбл | Что значит |
 |---|---|
 | `harness:task` | в очереди, ждёт свободный dispatch |
 | `harness:active` | взята в работу; второй агент не запустится |
 | `harness:continue` | многошаговая задача, идёт следующая итерация (ветка `harness/issue-N-continue`) |
-| `harness:failed` | пайплайн остановлен, **ничего не смерджено**; вернуть: `/harness retry` (или снять `failed`, поставить `task`) |
-| `harness:blocked` | 2 ошибки подряд в этой задаче; лейблом task не обходится — нужен `core / resume` |
+| `harness:failed` | пайплайн остановлен, **ничего не смерджено**; вернуть: `/harness retry` или добавить `harness:task` — явный retry снимает `failed` |
+| `harness:blocked` | 2 ошибки подряд в этой задаче; лейблом task не обходится — нужен разбор и `core / resume` |
 | `harness:backlog` | идея/находка, не в работе; автоматически продвигается в task по 1/день/проект |
 | `harness:done` | закрыта после merge; финальный «## Harness: готово»: Сделано / Проверено / Осталось |
 | `harness:dry-run` | PR создан без merge (`HARNESS_DRY_RUN`); решение за оператором |
 | `harness:needs-approval` | kernel PR ждёт ручного approve |
 | `harness:needs-labels` | не failure: guard ждёт `allow-deps` / `allow-tests` |
-| `harness:publish` | перезапустить publish для уже созданного PR |
-| `target:<alias>` | какой проект: `sandbox`, `lab`, `core` |
+| `harness:publish` | повтор publish для уже созданного PR; для continue-задачи используйте ручной `core / publish` с run_id |
+| `target:<alias>` | какой проект: например `sandbox`, `lab`, `fain`, `core` |
 
 Прогресс внутри issue — один комментарий «Harness: что происходит»
-(`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у
-каждого состояние `pending / running / done / failed / skipped` и ссылки
-на runs и PR.
+(`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у каждого
+состояние `pending / running / done / failed / skipped` и ссылки на runs и PR.
 
-### PR и check runs (в `sandbox` / `lab` / `core`)
+### PR и check runs (`harness-sandbox` / `harness-lab` / `harness-fain`)
+
+PR живёт в target-репо, а не в `harness-core`. На вкладке PR смотрите diff и
+checks:
 
 - `harness/verify` — внутренняя проверка publish (guard/verify на патче);
-- `external/verify` — внешняя проверка из `harness-verify`
-  (`external / verify`): Node/Vite-профиль — `npm ci`, typecheck, unit
-  tests, production build, trusted Playwright против `vite preview`;
-  post-deploy — `verify-live` по `live_url`.
+- `external/verify` — внешняя проверка из `harness-verify` (`external / verify`).
+  Для Node/Vite-профиля это `npm ci`, typecheck, unit tests, production build и
+  trusted Playwright против `vite preview`; после deploy — `verify-live` по
+  `live_url`. Проверки конкретного target задаются его `core/targets/<alias>.yml`.
+
+Зелёный run сам по себе не всегда означает merge: при dry-run merge намеренно
+пропущен, а при `harness:needs-labels` Actions job может быть зелёным. Итог
+сверяйте с progress-комментарием и лейблами issue (`core/docs/operations.md`).
 
 ## 2. Краны управления
 
-Где менять: GitHub → репо `harness-core` → **Settings → Secrets and
-variables → Actions → вкладка Variables** (если не сказано иное).
+Где менять: GitHub → репо `harness-core` → **Settings → Secrets and variables →
+Actions → Variables** (если ниже не сказано иное).
 
-| Переменная | Если включить (`true`) | Как снять |
+| Переменная | Что делает | Как выключить / вернуть обычный режим |
 |---|---|---|
-| `HARNESS_PAUSED` | dispatch не берёт задачи: `core/scripts/dispatch.py` выходит с `HARNESS_PAUSED=true, skip`, задачи остаются в очереди. Харнес сам ставит паузу на 3-й ошибке в той же issue | `core / resume` (или руками `false`) |
-| `HARNESS_DRY_RUN` | merge запрещён: `core / publish` создаёт PR, ставит `harness:dry-run`, комментарий «## Dry-run», merge skipped (`core/publish/run.py`). Обход одного PR — ручной publish с `force_merge=true` | `core / resume` ставит `false` |
-| `HARNESS_META_EDIT_PAUSE` | kill switch авто-merge мета-редактора: `manage / harness-edit-merge` не сливает PR (fail-closed; merger проверяет переменную и в репо настроек, и в `harness-work`) | переменная не выставлена = выключено (по умолчанию) |
-| `WATCHDOG_MINUTES` (число) | резервный watchdog: `harness:active` завис и notify потерян → после N минут снимается active/task/continue, ставится `harness:failed`. Default 450 | default менять не нужно: бюджеты маршрутов 3900 с × 5 + preflight уже меньше лимита job 360 мин |
-| `HARNESS_PROBE_BUDGET` (число) | максимум probe-прогонов (playbook/retrieved) на пакет A/B; заведена = 50 (2026-12-06). `core/scripts/probe_budget.py`: превышение — exit 1, новые пробы не запускать | fail-closed: нет переменной и `--budget` — exit 2 |
+| `HARNESS_PAUSED=true` | dispatch не берёт задачи: `core/scripts/dispatch.py` выходит с `HARNESS_PAUSED=true, skip`, задачи остаются в очереди. Харнес сам ставит паузу на 3-й ошибке в той же issue | `core / resume` или вручную `false`; предупреждение о resume — ниже |
+| `HARNESS_DRY_RUN=true` | merge запрещён: `core / publish` создаёт PR, ставит `harness:dry-run` и комментарий «## Dry-run», merge = skipped (`core/publish/run.py`). Для одного осознанного merge — ручной publish с `force_merge=true` | вручную `false`; `core / resume` тоже ставит `false` глобально |
+| `HARNESS_META_EDIT_PAUSE=true` | **Задаётся не в core**, а в `manage-settings`; merger дополнительно читает её в `harness-work`. Значение `true` в любом месте запрещает `manage / harness-edit-merge` слить PR мета-редактора | снять `true` во всех заданных местах. Не задана = не на паузе; ошибка чтения или значение кроме `true`/`false` = merge запрещён (fail-closed) |
+| `WATCHDOG_MINUTES` (число) | резервный watchdog: если `harness:active` завис и notify потерян, после N минут снимаются active/task/continue и ставится `harness:failed` (`core/scripts/dispatch.py`) | default **450**; обычно менять не нужно. Удаление переменной возвращает default в `core/.github/workflows/dispatch.yml` |
+| `HARNESS_PROBE_BUDGET` (число) | максимум probe-прогонов (`playbook`/`retrieved`) на пакет A/B; сейчас заведено **50** (2026-12-06). `core/scripts/probe_budget.py`: превышение = exit 1, новые пробы не запускать | это гейт отчёта, **сам dispatch он не останавливает**. Нет переменной и `--budget`, нет доступа или значение не число = exit 2 (fail-closed) |
 
-Для справки: `HARNESS_FAILURES` — агрегат ошибок с последнего `core / resume`
-(только для health; решение о блокировке принимает per-issue счётчик
-в state-комментарии).
+**`core / resume` — не точечная кнопка одной issue.** Он ставит
+`HARNESS_PAUSED=false`, `HARNESS_DRY_RUN=false`, `HARNESS_FAILURES=0`, сбрасывает
+per-issue failures и возвращает в очередь все открытые `failed` / `blocked` /
+`dry-run` (`core/scripts/resume.py`). Для повтора одного failed обычно достаточно
+`/harness retry` в этой issue.
 
-## 3. Секреты, которые нужно завести оператору
+Для справки: `HARNESS_FAILURES` — агрегат ошибок с последнего `core / resume`,
+нужен только для health; решение о блокировке принимает per-issue счётчик в
+state-комментарии.
 
-До живого прогона Harness² (мета-редактор) — три вещи. Всё fail-closed:
-без них процесс не пройдёт, а не пройдёт «тихо».
+## 3. Секреты и права, которые заводит оператор
 
-1. **`REVIEW_API_KEY`** — секрет в `harness-verify`: модельный ключ
-   независимого ревьюера (`verify / meta-review`; модель
-   `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`).
-   Нет ключа → check run `meta-review` = failure с комментарием
-   «reviewer unavailable», merger не сливает.
+### Harness²: ревьюер и merger мета-правок
+
+До живого прогона мета-редактора нужны три настройки. Всё fail-closed: без них
+merge не пройдёт, а не пройдёт «тихо».
+
+1. **`REVIEW_API_KEY`** — секрет в `harness-verify`: отдельный модельный ключ
+   независимого ревьюера (`verify / meta-review`; модель по умолчанию
+   `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`). Нет ключа →
+   check run `meta-review` = failure с «reviewer unavailable», merger не сливает
+   (`verify/README.md`).
 2. **`REVIEWER_APP_ID`** — секрет в `manage-settings`: числовой ID GitHub App
-   ревьюера. Merger аутентифицирует вердикт по App id (чужие и анонимные
-   check runs отклоняются); должен отличаться от `MANAGE_APP_ID`.
-3. **`HARNESS_OPERATOR`** — переменная репозитория или org: ваш логин.
-   Actor-гейт `manage / harness-edit-merge`: запуск разрешён только вам;
+   ревьюера. Merger аутентифицирует вердикт по App id и отклоняет чужие check
+   runs; ID должен отличаться от `MANAGE_APP_ID`
+   (`manage-settings/.github/workflows/harness-edit-merge.yml`).
+3. **`HARNESS_OPERATOR`** — переменная репозитория `manage-settings` или org,
+   доступная этому репозиторию: ваш логин GitHub. Actor-гейт
+   `manage / harness-edit-merge` разрешает ручной запуск только этому логину;
    не задана или не совпала — красный шаг без merge.
 
-Плюс **App-права**: `Pull requests: write` + `Checks: write` (записаны в
-`manage-settings/bootstrap/app-manifest.yml`; выдаются только в UI GitHub
-руками; `Checks: read` недостаточно — выяснено живым прогоном run
-`47694129282`, токен не выдавался).
+Плюс **права Admin App**: `Pull requests: write` + `Checks: write`. Они записаны
+в `manage-settings/bootstrap/app-manifest.yml`, выдаются только в UI GitHub
+руками. `Checks: read` недостаточно: живой run `47694129282` показал, что токен
+с таким правом не выдавался.
 
-Проверка готовности: `manage / app-permissions` (cron 05:17 UTC + ручной
-запуск) сам снимает факт (JWT установки + практические пробы), сравнивает
-с `app-manifest.yml` и пишет отчёт в дневник `harness-core#15`. Если в
-отчёте «не хватает прав» — выдать право в UI GitHub один раз; дёргать
-владельца за каждым новым permission не нужно.
+Проверка прав: `manage / app-permissions` (cron 05:17 UTC + ручной запуск) снимает
+факт через JWT установки и практические пробы, сравнивает с `app-manifest.yml` и
+пишет отчёт в дневник `harness-core#15`. Если в отчёте «не хватает прав» — выдать
+право в UI один раз. Эта проверка смотрит права Admin App; наличие
+`REVIEW_API_KEY`, `REVIEWER_APP_ID` и `HARNESS_OPERATOR` отдельно проверяют
+fail-closed шаги ревьюера и merger'а.
+
+### Fain
+
+Для `harness-fain` **новых обязательных секретов нет**: RSS → JSON работает без
+них, `GITHUB_TOKEN` выдаёт GitHub автоматически. Опционально можно завести секрет
+**`GEMINI_KEYS`** (ключи через запятую) в репо `harness-fain` — только если нужен
+ИИ-анализ новостей, как в Cloudflare Worker.
 
 ## 4. Живой A/B P1.3
 
-Как устроен (факт 2026-12-06/07, план `HARNESS_RECOVERY_AND_MEMORY_PLAN.md`,
-P1.3):
+Как устроен (факт 2026-12-06/07, `HARNESS_RECOVERY_AND_MEMORY_PLAN.md`, P1.3):
 
-- 3 пары held-out issue **18–23** в `harness-core` (18/19 `truncate`,
-  20/21 `formatDuration`, 22/23 `useDebouncedValue`); тела внутри пары
-  идентичны, маркер `<!-- ab-pair:pairN -->`;
-- каждая пара прогонялась в режимах `baseline` и `retrieved` с одного base
-  SHA `fa49ca0` через `work / agent` (input `memory_mode=...`);
-- сухой режим: `HARNESS_DRY_RUN=true` + `HARNESS_PAUSED=true` — merge
-  запрещён; все 6 прогонов success, созданы PR `sandbox#17–#22` без merge.
+- 3 пары held-out issue **18–23** в `harness-core` (18/19 `truncate`, 20/21
+  `formatDuration`, 22/23 `useDebouncedValue`); тела внутри пары идентичны,
+  маркер `<!-- ab-pair:pairN -->`;
+- каждая пара прогонялась в режимах `baseline` и `retrieved` с одного base SHA
+  `fa49ca0` через `work / agent` (input `memory_mode=...`);
+- dry-run: `HARNESS_DRY_RUN=true` + `HARNESS_PAUSED=true`, merge запрещён; все 6
+  прогонов success, созданы PR `sandbox#17–#22` без merge.
 
-Числа отчёта `core/scripts/ab_report.py` (отчёт и артефакты — внешний архив
-`.harness-state/ab_live/` в workspace, вне git):
+Числа `core/scripts/ab_report.py` (отчёт `.harness-state/ab_live/ab_report.md`,
+артефакты там же, вне git):
 
-- wall-time: baseline 964.6 с vs retrieved 910.4 с (avg по 3 прогонам);
-- attempts: 1.33 vs 1.33; cost 0.0 (бесплатный ключ); retrieved получал
-  2 урока в промпт; baseline-промпты внутри пар побайтово идентичны.
+- avg wall-time: **baseline 964.6 с vs retrieved 910.4 с** (по 3 прогонам);
+- attempts: **1.33 / 1.33**; cost 0.0 (бесплатный ключ); retrieved получал 2
+  урока в промпт; baseline-промпты внутри пар побайтово идентичны.
 
-Что решает оператор (P1.4): включать ли `HARNESS_MEMORY_ENABLED` для обычной
-очереди (`work/scripts/fetch_issue.py` читает флаг; в ручном A/B его уже
-выставляет `work / agent` для режима `retrieved`). Решение — по совокупности
-метрик, не по одному прогону; вердикт в план пока не записан. Включение —
-отдельным шагом; без флага очередь работает в shadow (prompt не меняется).
+**Вердикт владельца от 2026-12-07 (P1.4): память и уроки оставляем и улучшаем;
+retrieved по умолчанию НЕ включаем до ≥10 пар.** Retrieved здесь быстрее примерно
+на 6%, но выборка маленькая, attempts одинаковые, а качество merge/verify в
+dry-run не измерялось. Уроки, shadow-отчёты и retrieval продолжают работать;
+следующий шаг — расширенный A/B. Вердикт записан в
+`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`, раздел P1.4.
 
-Как откатить: выключить переменную `HARNESS_MEMORY_ENABLED` — это и есть
-rollback по формулировке P1.4. A/B-задачи с dry-run PR: проверить diff и
-слить вручную (`core / publish`, `force_merge=true`) либо снять эксперимент
-`core / resume` — он снимает лейблы `harness:dry-run` и возвращает задачи
-в обычную очередь.
+Как включить для **одного ручного прогона**: `work / agent` →
+`memory_mode=retrieved`; шаг Build prompt сам экспортирует
+`HARNESS_MEMORY_ENABLED=true`. Обычный режим и откат для ручного прогона —
+`memory_mode=shadow` (default): `HARNESS_MEMORY_ENABLED=false`, prompt не
+меняется (`work/.github/workflows/agent.yml`).
+
+Для **обычной очереди** сейчас ничего не включать. Включение retrieved по
+умолчанию — отдельный шаг на пути запуска `work / agent`, rollback — вернуть
+`HARNESS_MEMORY_ENABLED=false`; так записан P1.4. Это env на пути запуска, **не
+repo variable `harness-core`**: добавление одноимённой переменной в Settings core
+этот режим не переключает.
+
+Dry-run PR сами по себе не доказывают качество merge: смотрите diff и check runs.
+Осознанный merge конкретного PR — `core / publish` с `force_merge=true`.
+`core / resume` PR не мержит: он глобально снимает dry-run и возвращает задачи в
+очередь (см. предупреждение в разделе 2).
 
 ## 5. Разбор упавшего прогона
 
-Упал = лейблы `harness:failed` / `harness:blocked` на issue. Алгоритм:
+Упал = лейблы `harness:failed` / `harness:blocked` на issue. Порядок разбора:
 
 1. Открыть issue в `harness-core` (фильтр по лейблу).
-2. Комментарий «Harness: что происходит» (`harness-progress v1`): какая
-   стадия `failed` (Issue в очереди → Диспетчер → work/agent → Агент и
-   модель → Патч и guard → Проверки target → Pull request → Внешняя
-   проверка → Merge → Итог) + ссылки на runs и PR.
-3. Run в `harness-work` (`work / agent`) → артефакт `harness-output`
-   (хранится 7 дней): `route-*.log`, `route-*.jsonl`, `meta.json`,
-   `patch.diff`.
-4. Причина человеческим языком — в комментарии **«## Harness: ошибка»**
-   (оттуда же её берёт дневной дайджест).
+2. Открыть progress-комментарий «Harness: что происходит»
+   (`harness-progress v1`): какая стадия `failed` и какие есть ссылки на runs/PR.
+3. Перейти в run `harness-work` (`work / agent`) → артефакт `harness-output`
+   (хранится 7 дней): `route-*.log`, `route-*.jsonl`, `meta.json`, `patch.diff`.
+4. Прочитать причину в комментарии issue **«## Harness: ошибка»** — оттуда же её
+   берёт дневной дайджест (`core/scripts/daily.py`).
 
 Типовые случаи:
 
 | Симптом | Что это | Что делать |
 |---|---|---|
-| NIM 429 / таймаут | провайдер моделей, не задача: wrapper идёт по цепочке маршрутов дальше | подождать; проверить `work / check-models`; вернуть задачу лейблом `harness:task` (`/harness retry`) |
-| Guard отклонил | задача нарушает правила: генераты (`node_modules` / `dist`), секрет, tests/deps без лейблов | при необходимости добавить `allow-tests` / `allow-deps` и повторить `core / publish` с тем же `run_id`; иначе переписать задачу |
-| Verify красный | тест в target упал: job `external / verify` в `harness-verify` и логи в артефакте | чинить новой задачей; статус не выставлен — PR остаётся pending |
-| `harness:active` завис | notify потерян; watchdog снимет после `WATCHDOG_MINUTES` (450) | дождаться failed, затем manual retry |
+| NIM **429 / queue-limit / таймаут** | провайдер моделей, не нарушение задачи; wrapper идёт по цепочке маршрутов дальше | если прогон в итоге упал — подождать, проверить `work / check-models`, вернуть задачу лейблом `harness:task` (или `/harness retry`) |
+| Guard отклонил патч | нарушение правил: например `node_modules` / `dist`, клиентский секрет, запрещённый путь | не ослаблять guard; переписать задачу/промпт и повторить прогон |
+| Только `requires label …` / `harness:needs-labels` | guard ждёт явного разрешения на tests/deps; это не failure | если изменение действительно нужно, добавить указанные `allow-tests` / `allow-deps` и повторить `core / publish` с тем же `run_id` |
+| Verify красный | тест/проверка target упала; смотреть `external / verify` в `harness-verify` и логи артефакта | чинить новой задачей с причиной из лога; если статус не выставлен, PR остаётся pending |
+| `harness:active` завис | notify потерян; watchdog снимет active после `WATCHDOG_MINUTES` (default 450) | дождаться `harness:failed`, разобрать run, затем manual retry |
 
-`harness:blocked` снимается только `core / resume` — он же сбрасывает счётчик
-ошибок и возвращает задачи в очередь.
+`harness:blocked` снимается через `core / resume`: сбрасываются счётчики и
+возвращаются в очередь все открытые failed/blocked/dry-run, поэтому перед запуском
+проверьте глобальное действие из раздела 2.
+
+**Если очередь молчит, не ждите cron.** В `core/.github/workflows/dispatch.yml`
+расписание `*/15`, но GitHub реально запускает его с задержкой в часы. Очередь
+будят события issue `labeled` и `closed`: закрытие активной задачи освобождает
+слот сразу (живой фикс `core@bcacf66`, регрессионный тест `core@dc006bd`). Можно
+также вручную запустить `core / dispatch`.
 
 ## 6. С чего начать день
 
-1. **Дневник `harness-core#15`** — свежий «Дневной дайджест»: очередь,
-   активные, провалы (cron 06:00 UTC; задержка 1–2 ч — норма).
-2. **Проекты** — «Живые проекты» и «Итог:» проектного отчёта: слитые PR,
-   вердикт тест-юзера, задачи в работе.
-3. **Провалы** — issue с `harness:failed` / `harness:blocked`: «## Harness:
-   ошибка», разобрать по алгоритму из раздела 5, вернуть в работу
-   (`/harness retry`, `core / resume`).
-4. **Что требует оператора**: dry-run PR (diff → `core / publish` с
-   `force_merge=true` или `core / resume`), `harness:needs-approval`
-   (kernel PR — merge вручную, закрыть issue), `harness:needs-labels`
-   (добавить allow-лейблы, повторить publish с тем же `run_id`).
-5. **Пауза и права** — `HARNESS_PAUSED` не `true`? В дневнике — отчёт
-   `manage / app-permissions`: если «не хватает прав», выдать в UI GitHub
-   (разовый шаг); чек-лист секретов Harness² — раздел 3.
+1. **Дайджест** — открыть `harness-core#15`: очередь, активные, провалы; cron
+   06:00 UTC может опоздать на 1–2 часа.
+2. **Проектный отчёт** — «Живые проекты» и строка «Итог:»: слитые PR, вердикт
+   тест-юзера, задачи в работе.
+3. **Провалы** — issue с `harness:failed` / `harness:blocked`: прочитать «##
+   Harness: ошибка», разобрать по разделу 5, затем `/harness retry` или осознанный
+   `core / resume`.
+4. **Что требует оператора** — dry-run PR (diff и checks → `core / publish` с
+   `force_merge=true`), `harness:needs-approval` (merge kernel PR вручную, закрыть
+   issue), `harness:needs-labels` (allow-лейблы → повтор publish с тем же run_id).
+5. **Пауза и секреты** — проверить `HARNESS_PAUSED`, отчёт `manage /
+   app-permissions` и чек-лист Harness² из раздела 3; для fain обязательных
+   секретов нет.
+
+## Резюме в пяти строках
+
+- Начинайте с `harness-core#15`: дайджест и «Итог:» показывают состояние без чтения кода.
+- Лейбл issue отвечает на «что с задачей», progress-комментарий — «на каком шаге и почему».
+- `HARNESS_PAUSED` останавливает очередь, `HARNESS_DRY_RUN` запрещает merge, а `core / resume` действует глобально.
+- Для Harness² нужны `REVIEW_API_KEY`, `REVIEWER_APP_ID`, `HARNESS_OPERATOR` и права App; для fain секреты необязательны.
+- Память оставляем, но retrieved по умолчанию выключен до расширенного A/B минимум на 10 парах.
