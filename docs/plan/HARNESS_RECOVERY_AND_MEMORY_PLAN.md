@@ -484,7 +484,7 @@ quarantine отрабатывает на заведомо мусорном ур�
 каждый фильтр (просроченный, superseded, outcome=negative, невалидная дата);
 `retrieve` не может вернуть урок с истёкшим TTL.
 
-### [~] P1.3 A/B-обвязка: baseline vs static playbook vs retrieved
+### [x] P1.3 A/B-обвязка: baseline vs static playbook vs retrieved
 
 > **Живой факт 2026-12-06/07: живой пакет A/B P1.3 проведён — первый в
 > истории.** 6 прогонов `work / agent` на 3 парах held-out issue 18–23 в
@@ -504,8 +504,8 @@ quarantine отрабатывает на заведомо мусорном ур�
 > мёртв с 42073fb из-за дублирующегося `env:` — startup_failure на каждом
 > push (`core@b0a349b`, строгий `check_config.check_workflow_yaml`), сверка
 > тел A/B-пар игнорирует run-сводку `<!-- harness-summary v1 -->` и dry-run
-> publish снимает `harness:failed` (`core@90dae86`). Статус остаётся `[~]`
-> до вердикта P1.4.
+> publish снимает `harness:failed` (`core@90dae86`). Статус `[x]`:
+> вердикт зафиксирован в P1.4.
 >
 > **2026-12-06:** инструментарий готов к живому пакету — `ab_report.py`
 > умеет парную группировку (`--pairs`, fallback `pair<N>-*`, `by_pair`,
@@ -643,7 +643,10 @@ held-out задачах; вывод зафиксирован в этом пла�
 > читает SPEC.md target-репо, когда он есть; ишью открыто → от ишью.
 > Модуль живёт в **work** (`scripts/test_user.py`, workflow `work / test-user`).
 > **Осталось:** отказ от счётчика итераций в FSM — счётчик уже запасной (30,
-> override `HARNESS_MAX_CONTINUES_PER_ISSUE`), полная замена на саб-ишью — A4.
+> override `HARNESS_MAX_CONTINUES_PER_ISSUE`). Замена на саб-ишью (A4)
+> **закрыта 2026-12-07**: end-to-end тест `tests/test_subissues_flow.py`
+> доказывает линковку детей, общий publish, `sync_parent_closure` и
+> переоткрытие родителя новым ребёнком.
 
 - Вердикт → действия: `done` (ишью закрывается, требования → `SPEC.md`
   проекта) / `continue` (пробелы текущего ишью: комментарий + задачи) /
@@ -1220,7 +1223,7 @@ held-out задачах; вывод зафиксирован в этом пла�
   дешёвый sanity-чек `harness2-demo --k 2` (без ключей), затем оценка стоимости
   запуска JobBench-подмножества до любых выводов. Заменит только «судью»
   A/B-патча, не наш контур.
-- [~] **P3.3** Перенос разработки владельца на GitHub как новый target харнеса:
+- [x] **P3.3** Перенос разработки владельца на GitHub как новый target харнеса:
   новый репо со всеми правами (Pages-сайт, branch protection, доступ Admin
   App) создаётся проверенным bootstrap (`core/scripts/repo_new.py` +
   `manage-settings/scripts/repo_bootstrap.py` — живой цикл A5 на `harness-lab`,
@@ -1238,8 +1241,20 @@ held-out задачах; вывод зафиксирован в этом пла�
 > лента вместо Cloudflare Worker (без VPN), `data/news.json` в репо,
 > скрипт `scripts/update_news.mjs` для часового workflow (сам
 > cron-workflow добавляет оператор после первого merge — guard), починка
-> настроек, bootstrap под Pages. Живого прогона ещё нет: ждёт очередь
-> после sandbox#24 (P2.6).
+> настроек, bootstrap под Pages.
+>
+> **Живой результат 2026-12-07 (полный цикл):** `work / agent` run
+> `47855353663` (success, 2 итерации, сабагенты explore+review) → publish
+> `47895214928` (success после добавления `allow-deps` — guard корректно
+> остановил первый заход) → PR `harness-fain#1` merge `f19dcb4502`
+> (10 файлов, +848/−49) → Pages build+deploy (run 18:50:31, `status=built`,
+> source main `/`) → **живой сайт
+> https://free-autonomy-harness.github.io/harness-fain/** отвечает 200,
+> `data/news.json` отдаёт валидный сид, `js/main.js` читает `./data/news.json`,
+> ссылок на `workers.dev` нет (проверено curl). Часовой workflow
+> `news-update.yml` добавлен оператором после первого merge (cron `17 * * * *`,
+> workflow_dispatch), первый запуск — сразу после merge. Guard-лейбл
+> `allow-deps` — штатное поведение (package.json/lock), не дефект модели.
 
 > **Нововведения Harness² (рекурсия улучшения харнеса)** — не часть P3:
 > у них отдельный план [`HARNESS2_RECURSION_PLAN.md`](HARNESS2_RECURSION_PLAN.md)
