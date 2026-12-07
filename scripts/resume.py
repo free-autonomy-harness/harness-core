@@ -1,5 +1,11 @@
 #!/usr/bin/env python3
-"""Resume: снять HARNESS_PAUSED/dry-run, сбросить failures, вернуть blocked -> task."""
+"""Resume: снять HARNESS_PAUSED/dry-run, сбросить failures, вернуть blocked -> task.
+
+Про `harness:dry-run` (per-issue лейбл A/B-эксперимента): resume снимает его
+вместе с failed/blocked и возвращает задачу в обычную очередь — снятие лейбла
+оператором вручную делает то же самое (dispatch подхватит задачу по cron или
+по следующему событию queue-label).
+"""
 from __future__ import annotations
 
 import sys
@@ -43,10 +49,14 @@ def main() -> int:
     api.set_variable(repo, "HARNESS_DRY_RUN", "false")
     print("[resume] pause=false failures=0 dry_run=false")
 
-    # И failed, и blocked возвращаются в очередь: state/plan из issue говорит,
-    # продолжать итерацию (harness:continue) или начать задачу заново.
+    # И failed, и blocked, и dry-run возвращаются в очередь: state/plan из
+    # issue говорит, продолжать итерацию (harness:continue) или начать задачу
+    # заново. harness:dry-run — задачи A/B-эксперимента (PR создан, merge ждал
+    # оператора): resume снимает экспериментальный режим целиком
+    # (HARNESS_DRY_RUN=false выше), поэтому per-issue лейбл тоже снимаем —
+    # иначе dispatch снова пропустит задачу как dry-run.
     targets: dict[int, dict] = {}
-    for label_name in ("harness:blocked", "harness:failed"):
+    for label_name in ("harness:blocked", "harness:failed", "harness:dry-run"):
         for issue in api.list_issues(repo, labels=label_name):
             targets[int(issue["number"])] = issue
     requeued = False
@@ -80,7 +90,15 @@ def main() -> int:
             else "harness:task"
         )
         # Resume тоже атомарно завершает старое состояние до queue-label.
-        for label in ("harness:blocked", "harness:failed", "harness:task", "harness:continue"):
+        # harness:dry-run снимается вместе с failed: иначе задача вернётся
+        # в очередь с лейблом эксперимента и dispatch её снова пропустит.
+        for label in (
+            "harness:blocked",
+            "harness:failed",
+            "harness:task",
+            "harness:continue",
+            "harness:dry-run",
+        ):
             if label != resume_label:
                 api.remove_label(repo, number, label)
         api.add_labels(repo, number, [resume_label])

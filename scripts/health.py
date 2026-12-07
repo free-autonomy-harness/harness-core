@@ -72,6 +72,9 @@ def main() -> int:
         "active": api.list_issues(repo, labels="harness:active"),
         "continue": api.list_issues(repo, labels="harness:continue"),
         "task": api.list_issues(repo, labels="harness:task"),
+        # dry-run (A/B-эксперимент): dispatch их не запускает, но оператор
+        # должен видеть их в обзоре, пока PR ждёт merge-решения.
+        "dry-run": api.list_issues(repo, labels="harness:dry-run"),
         # Ниже failed входит в state/plan report: ключ обязан существовать.
         "failed": api.list_issues(repo, labels="harness:failed"),
     }
@@ -90,7 +93,7 @@ def main() -> int:
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
     # State и план должны быть видны и для активной задачи: в issue #10 их не
     #было именно потому, что state создавался только после успешного publish.
-    for group in ("active", "continue", "failed", "blocked"):
+    for group in ("active", "continue", "failed", "blocked", "dry-run"):
         for issue in labels[group]:
             number = int(issue["number"])
             state = None

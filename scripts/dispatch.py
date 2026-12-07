@@ -78,6 +78,16 @@ COMMENT_COMMANDS = {
     "/harness publish": "harness:publish",
 }
 QUEUE_LABELS = ("harness:task", "harness:continue")
+# A/B-эксперимент (живые issues 18–23): publish в dry-run ставит
+# `harness:dry-run` (PR создан, merge ждёт решения оператора) и НЕ снимает
+# `harness:task`, часто рядом остаётся и `harness:failed`. Без отдельной
+# обработки dispatch после снятия HARNESS_PAUSED гнал бы по ним обычный
+# shadow-прогон (task+failed выглядит как ручной retry) и ломал эксперимент.
+# Лейблы при скипе не трогаем: задача остаётся видна в watchdog/health, а
+# снятие `harness:dry-run` (оператором или `core / resume`) возвращает её
+# в обычную очередь.
+DRY_RUN_LABEL = "harness:dry-run"
+DRY_RUN_PENDING_DETAIL = "dry-run: PR ждёт решения оператора"
 
 
 def log(message: str) -> None:
@@ -134,6 +144,18 @@ def apply_comment_command(api: GitHub, repo: str, event: dict[str, Any]) -> bool
     number = int((event.get("issue") or {})["number"])
     issue = api.get_issue(repo, number)
     labels = set(issue_labels(issue))
+    if label in QUEUE_LABELS and DRY_RUN_LABEL in labels:
+        # dry-run задача A/B-эксперимента: команда не должна ни ретраить её
+        # (снимать harness:failed), ни ставить queued=running. Возврат в
+        # очередь — только снятием harness:dry-run оператором или core / resume.
+        upsert_progress(
+            api,
+            repo,
+            number,
+            queued={"state": "pending", "detail": DRY_RUN_PENDING_DETAIL},
+        )
+        log(f"issue #{number}: {label} command ignored in dry-run state")
+        return True
     if label in QUEUE_LABELS and (
         "harness:blocked" in labels or "harness:active" in labels or "harness:done" in labels
     ):
@@ -376,6 +398,18 @@ def main() -> int:
     for queued in issues:
         number = int(queued["number"])
         labels = issue_labels(queued)
+        if DRY_RUN_LABEL in labels:
+            # dry-run — это не «готов к retry» и не «ожидает dispatch»:
+            # PR уже создан, решение за оператором. Проверка стоит ПЕРЕД
+            # веткой failed, иначе dry-run+failed выглядел бы как задача,
+            # ждущая retry.
+            upsert_progress(
+                api,
+                core_repo,
+                number,
+                queued={"state": "pending", "detail": DRY_RUN_PENDING_DETAIL},
+            )
+            continue
         if "harness:blocked" in labels:
             detail = "ожидает core / resume: harness:blocked"
             state = "pending"
@@ -415,6 +449,15 @@ def main() -> int:
     work_ref = api.default_branch(work_repo)
     for issue in issues:
         number = int(issue["number"])
+        labels = issue_labels(issue)
+        if DRY_RUN_LABEL in labels:
+            # Задача A/B-эксперимента: PR существует, обычный прогон создал бы
+            # второй PR и сломал бенчмарк. Скип ДО любых мутаций: автора не
+            # проверяем fail_issue'ем, а task+failed НЕ считаем ручным retry
+            # (acknowledge_manual_retry не вызывается, harness:failed не
+            # снимается) — в health такие issue остаются в группах failed/task.
+            log(f"issue #{number}: harness:dry-run — PR ждёт решения оператора, skip")
+            continue
         # Только доверенные авторы могут запускать агента. crowd-issues
         # с лейблом harness:task от посторонних не допускаем.
         association = str(issue.get("author_association") or "").upper()
@@ -429,7 +472,6 @@ def main() -> int:
             )
             log(f"issue #{number}: author {association} is not allowed, skipped")
             continue
-        labels = issue_labels(issue)
         if "harness:blocked" in labels:
             continue
         # Повторное добавление task — явный ручной retry. Раньше одновременные
