@@ -243,7 +243,6 @@ CV01–CV128.
 - [`docs/spec-flow.md`](../spec-flow.md) — жизненный цикл `SPEC.md` в target-репо
 - [`docs/CAPABILITIES.md`](../CAPABILITIES.md) — реестр возможностей (append-only)
 - [`docs/plan/CHRONICLE.md`](CHRONICLE.md) — детальный план хроники (P4.1)
-- [`AGENTS.md`](../../AGENTS.md) — правила для ИИ-агентов, работающих в этом workspace (субагенты только NVIDIA, doc-hygiene во время ожидания)
 - [`manage-settings/README.md`](https://github.com/free-autonomy-harness/manage-settings/blob/main/README.md) — настройки GitHub, права App, создание репо
 - [`verify/README.md`](https://github.com/free-autonomy-harness/harness-verify/blob/main/README.md)
 - [`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`](HARNESS_RECOVERY_AND_MEMORY_PLAN.md) — план после инцидента Loading AI Chat и критерии его выполнения
