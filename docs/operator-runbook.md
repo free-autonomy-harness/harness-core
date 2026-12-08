@@ -98,18 +98,32 @@ state-комментарии.
 ### Harness²: ревьюер и merger мета-правок
 
 До живого прогона мета-редактора нужны три настройки. Всё fail-closed: без них
-merge не пройдёт, а не пройдёт «тихо».
+merge не пройдёт, а не пройдёт «тихо». **Обновление 2026-12-08:** секреты
+`REVIEW_API_KEY` и `REVIEWER_APP_ID` заводить не нужно — workflow имеют
+fallback на org secrets: `REVIEW_API_KEY` ← `NVIDIA_API_KEY` (org secret,
+selected: harness-work + harness-verify), `REVIEWER_APP_ID` ← `APP_ID`
+(основной бот, org secret). Отдельные секреты при необходимости
+перекрывают fallback.
 
-1. **`REVIEW_API_KEY`** — секрет в `harness-verify`: отдельный модельный ключ
-   независимого ревьюера (`verify / meta-review`; модель по умолчанию
-   `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`). Нет ключа →
-   check run `meta-review` = failure с «reviewer unavailable», merger не сливает
-   (`verify/README.md`).
-2. **`REVIEWER_APP_ID`** — секрет в `manage-settings`: числовой ID GitHub App
-   ревьюера. Merger аутентифицирует вердикт по App id и отклоняет чужие check
+1. **`NVIDIA_API_KEY` как org secret (selected: harness-work + harness-verify)** —
+   ключ модели независимого ревьюера (`verify / meta-review`; модель по
+   умолчанию `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`).
+   Нет ключа → check run `meta-review` = failure с «reviewer unavailable»,
+   merger не сливает (`verify/README.md`).
+2. **`REVIEWER_APP_ID`** — необязательный секрет в `manage-settings`: числовой
+   ID GitHub App ревьюера; по умолчанию берётся из org `APP_ID` (основной
+   бот). Merger аутентифицирует вердикт по App id и отклоняет чужие check
    runs; ID должен отличаться от `MANAGE_APP_ID`
    (`manage-settings/.github/workflows/harness-edit-merge.yml`).
 3. **`HARNESS_OPERATOR`** — переменная репозитория `manage-settings` или org,
+   выставлена 2026-12-08 = `beassaf01`. **Права основного бота
+   `free-autonomy-harness-bot`** (выданы 2026-12-08, установлен на все репо):
+   metadata read; **actions, actions variables, checks, code, commit
+   statuses, issues, pull requests, workflows — read & write**. Без
+   `Checks: write` шаг создания токена ревьюера падает с «The level of
+   access for permissions requested are not granted to this installation»
+   (живой факт 2026-12-08, run `48052221458` — checks был read, поднят до
+   write). Выдача прав — только UI GitHub.
    доступная этому репозиторию: ваш логин GitHub. Actor-гейт
    `manage / harness-edit-merge` разрешает ручной запуск только этому логину;
    не задана или не совпала — красный шаг без merge.
