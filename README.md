@@ -49,15 +49,14 @@
 
 ## Документация
 
-- `docs/plan/HARNESS_RECOVERY_AND_MEMORY_PLAN.md` — **единственный источник
-  истины по статусам и остатку работ**.
-- `docs/plan/WORKSPACE.md` — обзор всех репозиториев (корневой README workspace).
 - `docs/architecture.md`, `docs/operations.md`, `docs/security.md`.
 - `docs/operator-runbook.md` — руководство оператора, incl. чек-лист «что остаётся руками» (P4.3).
 - `docs/spec-flow.md` — жизненный цикл `SPEC.md` в target-репо.
 - `docs/CAPABILITIES.md` — append-only реестр возможностей и живых проверок.
 - `docs/bootstrap.md` — установка с нуля.
-- `docs/plan/CHRONICLE.md` — детальный план хроники (P4.1).
+
+Планы workspace (`docs/plan/*.md`) — **внутренние документы OpenCode-сессии,
+в публичный репо не публикуются** (в git-индексе нет, локально лежат там же).
 
 ## Локальная проверка
 
