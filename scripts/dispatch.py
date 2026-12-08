@@ -372,6 +372,26 @@ def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
     return resumed
 
 
+def promote_subissues(api: GitHub, repo: str) -> list[int]:
+    """P4.8: саб-ишью тест-юзера — немедленно в task (не ждут daily).
+
+    Маркер саб-ишью — строка ``Родитель: owner/repo#N`` в теле (её пишет
+    ``work/scripts/test_user.py:task_body``). Дневной кап 1/день/проект
+    остаётся только для новых идей из daily; находки тест-юзера идут в
+    работу сразу, по порядку (выбор далее — от старейшей по created_at).
+    """
+    promoted: list[int] = []
+    for issue in api.list_issues(repo, labels="harness:backlog"):
+        body = str(issue.get("body") or "")
+        if "Родитель: " not in body:
+            continue
+        number = int(issue["number"])
+        api.post(f"/repos/{repo}/issues/{number}/labels", {"labels": ["harness:task"]})
+        log(f"promote subissue #{number}: backlog -> task (test-user)")
+        promoted.append(number)
+    return promoted
+
+
 def main() -> int:
     core_repo = env("GITHUB_REPOSITORY", required=True)
     owner = core_repo.split("/", 1)[0]
@@ -390,6 +410,7 @@ def main() -> int:
         apply_comment_command(api, core_repo, event)
 
     paused = truthy(api.get_variable(core_repo, "HARNESS_PAUSED"))
+    promote_subissues(api, core_repo)
     issues = api.list_issues(core_repo, labels="harness:task")
     continuing = api.list_issues(core_repo, labels="harness:continue")
     merged = {int(i["number"]): i for i in issues + continuing}
