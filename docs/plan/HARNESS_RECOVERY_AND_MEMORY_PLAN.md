@@ -1415,6 +1415,14 @@ App (`contents: write`, `pull_requests: write`), включить Pages и за�
 `index.html` (или scaffold Pages-workflow) — после этого `core / chronicle`
 (manual dispatch) закрывает критерий приёмки.
 
+> 2026-12-08 (CV121): шаг «создать репо» больше не ручной — `manage / repo-new`
+> с `--template leaf` (инпут `template=leaf`) создаёт служебный лист: public-репо
+> с `auto_init` (default-ветка с README) + Pages «Deploy from a branch»
+> (`main`, `/`). Лист — не target: без первого issue в `harness-core`, без
+> target-лейблов/variables и без манифеста `core/targets/<alias>.yml`; контент
+> публикуется только доверенными PR из core. Живой прогон листа ещё не
+> выполнялся (CV121 = PARTIAL).
+
 ### [ ] P4.2 harness-integrations — коннекторы внешних сервисов
 
 - Репо-лист: по коннектору на директорию (первый — Telegram-уведомления:
@@ -1423,6 +1431,9 @@ App (`contents: write`, `pull_requests: write`), включить Pages и за�
   (retry + отчёт в дневник), ядро не ждёт и не падает.
 - Секреты чатов — secrets нового репо; в core/work добавляется только точка
   dispatch. Создание репо — после живой проверки Harness² (заморозка топологии).
+- Репо-лист создаётся тем же доверенным процессом, что и хроника:
+  `manage / repo-new` с `template=leaf` (public + Pages «Deploy from a branch»,
+  без issue/лейблов/манифеста target'а) — CV121.
 
 **Критерий приёмки:** живой dispatch от publish/daily доставлен в Telegram;
 отключение/поломка интеграции не влияет на прогон задачи.

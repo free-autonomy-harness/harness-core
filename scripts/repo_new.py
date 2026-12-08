@@ -15,6 +15,16 @@ Contents API, заодно создаёт default-ветку.
 Важно: target-репозиторий содержит только код/PR/SPEC, а очередь задач
 живёт в core (`<org>/harness-core`). Поэтому `first_issue` создаётся
 в `issue_repo` (по умолчанию `<org>/harness-core`), а не в новом репо.
+
+Шаблоны плана:
+- `vite` (по умолчанию) — target-репо под задачу: очередь задач в core,
+  target-лейблы, Actions variables, первое issue, манифест
+  `core/targets/<alias>.yml` (его заводит оператор).
+- `leaf` — служебный лист (хроника, интеграции): create_repo (public,
+  auto_init → default-ветка с README) + Pages «Deploy from a branch»
+  (ветка `main`, путь `/`). Без первого issue, без target-лейблов и
+  variables, без манифеста target'а: у листа нет очереди задач, контент
+  попадает в репо только доверенными PR из core.
 """
 from __future__ import annotations
 
@@ -119,21 +129,65 @@ class GitHub:
         description: str = "",
         private: bool = False,
         org: str = "",
+        auto_init: bool = False,
     ) -> dict[str, Any]:
-        """Создать репозиторий: в организации (org) или в аккаунте юзера."""
+        """Создать репозиторий: в организации (org) или в аккаунте юзера.
+
+        `auto_init=True` просит GitHub сразу создать default-ветку с
+        README (нужно leaf-репо: Pages «Deploy from a branch» требует
+        существующей ветки). Без флага тело запроса не меняется — обычное
+        создание репо остаётся байт-в-байт прежним.
+        """
         path = (
             f"/orgs/{urllib.parse.quote(org, safe='')}/repos"
             if org
             else "/user/repos"
         )
-        payload = self.request(
-            "POST", path, {"name": name, "description": description, "private": private}
-        )
+        payload: dict[str, Any] = {
+            "name": name,
+            "description": description,
+            "private": private,
+        }
+        if auto_init:
+            payload["auto_init"] = True
+        payload = self.request("POST", path, payload)
         return payload or {}
 
     def get_repo(self, full_name: str) -> dict[str, Any]:
         """Получить репозиторий по full_name (owner/name)."""
         return self.get(f"/repos/{full_name}") or {}
+
+    # ------------------------------------------------------------------ pages
+    def enable_pages_from_branch(
+        self, full_name: str, branch: str = "main", path: str = "/"
+    ) -> str:
+        """Включить Pages «Deploy from a branch» (ветка, путь).
+
+        POST /repos/{full}/pages с `source` — это legacy-сборка из ветки
+        (в UI: «Deploy from a branch»). 409/422 (Pages уже включены) →
+        смотрим текущие настройки: та же ветка → 'exists'; сайт на
+        workflow-сборке → 'kept' (не понижаем до legacy-ветки); иначе PUT
+        с новым `source` → 'updated'. Прочие ошибки — RepoError
+        (fail-closed).
+        """
+        body = {"source": {"branch": branch, "path": path}}
+        try:
+            self.post(f"/repos/{full_name}/pages", body)
+            return "created"
+        except RepoError as exc:
+            if exc.status not in (409, 422):
+                raise
+        current = self.get(f"/repos/{full_name}/pages") or {}
+        if str(current.get("build_type") or "") == "workflow":
+            return "kept"
+        source = current.get("source") or {}
+        if (
+            str(source.get("branch") or "") == branch
+            and str(source.get("path") or "") == path
+        ):
+            return "exists"
+        self.request("PUT", f"/repos/{full_name}/pages", body)
+        return "updated"
 
     def put_repo_variable(self, full_name: str, name: str, value: str) -> str:
         """Создать Actions variable; 409 (уже есть) → PATCH значения.
@@ -238,6 +292,16 @@ def create_initial_commit(gh: GitHub, full_name: str, step: dict[str, Any]) -> s
 # ----------------------------------------------------------------- plan (pure)
 REPO_DESCRIPTION = "free-autonomy-harness: задача {alias} (template {template})"
 
+# Шаблон служебного листа (хроника, интеграции): не target, у него нет
+# очереди задач — контент публикуется только доверенными PR из core.
+TEMPLATE_LEAF = "leaf"
+LEAF_DESCRIPTION = (
+    "free-autonomy-harness: служебный лист (leaf) — содержимое публикуется "
+    "только доверенными PR"
+)
+LEAF_PAGES_BRANCH = "main"
+LEAF_PAGES_PATH = "/"
+
 LABELS: list[dict[str, str]] = [
     {"name": "harness:task", "color": "1D76DB", "description": "Открытая задача для агента"},
     {"name": "harness:backlog", "color": "D4C5F9", "description": "В очереди, не брать"},
@@ -335,6 +399,58 @@ def _initial_commit(name: str, alias: str) -> dict[str, str]:
     }
 
 
+def _leaf_plan(name: str, *, org: str, alias: str) -> dict[str, Any]:
+    """План служебного листа: create_repo (public, auto_init) + Pages.
+
+    Лист — не target: у него нет очереди задач, поэтому в плане НЕТ
+    первого issue (в `harness-core`), НЕТ target-лейблов и Actions
+    variables, НЕТ шага `settings` с task-настройками и НЕТ обязательного
+    `initial_commit` (default-ветку с README создаёт сам GitHub при
+    `auto_init`). Манифест `core/targets/<alias>.yml` для листа тоже не
+    нужен: диспетчер читает только target'ы.
+
+    `pages_branch` — Pages «Deploy from a branch»: ветка `main`, путь `/`
+    (в API: POST /repos/{full}/pages с `source`).
+    """
+    full_name = f"{org}/{name}" if org else name
+    return {
+        "name": name,
+        "full_name": full_name,
+        "org": org,
+        "alias": alias,
+        "template": TEMPLATE_LEAF,
+        "issue_repo": "",
+        "steps": [
+            {
+                "id": "create_repo",
+                "summary": (
+                    "Создать репозиторий (public, auto_init — default-ветка)"
+                ),
+                "repo": full_name,
+                "description": LEAF_DESCRIPTION,
+                "private": False,
+                "auto_init": True,
+            },
+            {
+                "id": "pages_branch",
+                "summary": (
+                    "Pages: Deploy from a branch "
+                    f"({LEAF_PAGES_BRANCH}, {LEAF_PAGES_PATH})"
+                ),
+                "repo": full_name,
+                "source": {
+                    "branch": LEAF_PAGES_BRANCH,
+                    "path": LEAF_PAGES_PATH,
+                },
+            },
+        ],
+        "labels": [],
+        "variables": [],
+        "first_issue": {},
+        "initial_commit": {},
+    }
+
+
 def plan_repo_bootstrap(
     name: str,
     *,
@@ -345,17 +461,29 @@ def plan_repo_bootstrap(
 ) -> dict[str, Any]:
     """План создания репо под задачу — чистая функция, без сети.
 
-    Шаги строго по порядку: create_repo, settings, initial_commit, labels,
-    variables, first_issue (последний). Имя проверяется validate_repo_name
-    заранее. `initial_commit` обязателен: без него только что созданное
-    репо пустое (без default-ветки) — protection и Pages получают 404
-    «Branch not found».
-
-    `issue_repo` — где живёт очередь задач harness; по умолчанию
-    `<org>/harness-core`. Первое issue создаётся там, а не в новом
-    target-репо (target-репо — только код/PR/SPEC).
+    Шаблоны:
+    - `vite` (по умолчанию) — target-репо под задачу. Шаги строго по
+      порядку: create_repo, settings, initial_commit, labels, variables,
+      first_issue (последний). Имя проверяется validate_repo_name
+      заранее. `initial_commit` обязателен: без него только что созданное
+      репо пустое (без default-ветки) — protection и Pages получают 404
+      «Branch not found». `issue_repo` — где живёт очередь задач harness;
+      по умолчанию `<org>/harness-core`. Первое issue создаётся там, а не
+      в новом target-репо (target-репо — только код/PR/SPEC).
+    - `leaf` — служебный лист (хроника, интеграции): create_repo (public,
+      auto_init → default-ветка с README) + pages_branch (Pages «Deploy
+      from a branch»: main, /). БЕЗ первого issue в `harness-core`, БЕЗ
+      target-лейблов и variables, БЕЗ манифеста `core/targets/<alias>.yml`:
+      у листа нет очереди задач, контент попадает в репо только
+      доверенными PR из core. Alias у листа необязателен (пустой → имя
+      репо), `issue_repo` игнорируется.
     """
     name = validate_repo_name(name)
+    if template == TEMPLATE_LEAF:
+        leaf_alias = str(alias or "").strip()
+        if leaf_alias and not re.fullmatch(r"[a-z0-9_-]+", leaf_alias):
+            raise RepoError(f"invalid target alias {alias!r}")
+        return _leaf_plan(name, org=org, alias=leaf_alias or name)
     if not re.fullmatch(r"[a-z0-9_-]+", str(alias or "")):
         raise RepoError(f"invalid target alias {alias!r}")
     full_name = f"{org}/{name}" if org else name

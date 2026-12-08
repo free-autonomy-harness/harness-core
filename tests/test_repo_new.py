@@ -231,6 +231,107 @@ class PlanRepoBootstrapTest(unittest.TestCase):
             plan_repo_bootstrap("app", org="acme", alias="Bad Alias")
 
 
+class LeafPlanTest(unittest.TestCase):
+    """template=leaf: служебный лист — public + auto_init + Pages из ветки.
+
+    Лист — не target: у него нет очереди задач, поэтому ни первого issue
+    в harness-core, ни target-лейблов/variables, ни манифеста target'а.
+    """
+
+    def plan(self, **kwargs):
+        kwargs.setdefault("org", "acme")
+        kwargs.setdefault("alias", "chronicle")
+        kwargs.setdefault("template", "leaf")
+        return plan_repo_bootstrap("harness-chronicle", **kwargs)
+
+    def step(self, step_id: str, **kwargs):
+        plan = self.plan(**kwargs)
+        return next(s for s in plan["steps"] if s["id"] == step_id)
+
+    def test_steps_are_create_repo_then_pages_branch(self) -> None:
+        ids = [step["id"] for step in self.plan()["steps"]]
+        self.assertEqual(ids, ["create_repo", "pages_branch"])
+
+    def test_no_first_issue_labels_or_variables(self) -> None:
+        plan = self.plan()
+        ids = [step["id"] for step in plan["steps"]]
+        self.assertNotIn("first_issue", ids)
+        self.assertNotIn("labels", ids)
+        self.assertNotIn("variables", ids)
+        self.assertEqual(plan["first_issue"], {})
+        self.assertEqual(plan["labels"], [])
+        self.assertEqual(plan["variables"], [])
+
+    def test_no_target_manifest_and_no_issue_queue(self) -> None:
+        # У листа нет очереди задач: issue_repo пуст, target-манифест не нужен.
+        plan = self.plan()
+        self.assertEqual(plan["issue_repo"], "")
+        self.assertEqual(plan["template"], "leaf")
+
+    def test_create_repo_step_is_public_with_auto_init(self) -> None:
+        step = self.step("create_repo")
+        self.assertIs(step["private"], False)
+        self.assertIs(step["auto_init"], True)
+        self.assertEqual(step["repo"], "acme/harness-chronicle")
+
+    def test_description_is_service_leaf(self) -> None:
+        description = self.step("create_repo")["description"]
+        self.assertIn("leaf", description)
+        self.assertIn("доверенными PR", description)
+
+    def test_pages_branch_step_source_is_main_root(self) -> None:
+        step = self.step("pages_branch")
+        self.assertEqual(step["source"], {"branch": "main", "path": "/"})
+        self.assertEqual(step["repo"], "acme/harness-chronicle")
+
+    def test_alias_is_optional_for_leaf(self) -> None:
+        plan = plan_repo_bootstrap(
+            "harness-chronicle", org="acme", alias="", template="leaf"
+        )
+        self.assertEqual(plan["alias"], "harness-chronicle")
+
+    def test_invalid_alias_still_rejected(self) -> None:
+        with self.assertRaises(RepoError):
+            plan_repo_bootstrap(
+                "harness-chronicle", org="acme", alias="Bad Alias", template="leaf"
+            )
+
+    def test_invalid_name_rejected(self) -> None:
+        with self.assertRaises(RepoError):
+            plan_repo_bootstrap(
+                "Bad Name", org="acme", alias="chronicle", template="leaf"
+            )
+
+    def test_leaf_plan_is_pure_no_network(self) -> None:
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=AssertionError("no network")
+        ):
+            plan = self.plan()
+        self.assertTrue(plan["steps"])
+
+    def test_vite_plan_untouched_by_leaf_support(self) -> None:
+        # Совместимость: template=vite (по умолчанию) — прежний план, шаг
+        # в шаг: create_repo → settings → initial_commit → labels →
+        # variables → first_issue.
+        plan = plan_repo_bootstrap("app-vite", org="acme", alias="vite-app")
+        self.assertEqual(plan["template"], "vite")
+        self.assertEqual(
+            [step["id"] for step in plan["steps"]],
+            [
+                "create_repo",
+                "settings",
+                "initial_commit",
+                "labels",
+                "variables",
+                "first_issue",
+            ],
+        )
+        self.assertTrue(plan["labels"])
+        self.assertTrue(plan["variables"])
+        self.assertTrue(plan["first_issue"])
+        self.assertNotIn("auto_init", plan["steps"][0])
+
+
 class InitialCommitPlanTest(unittest.TestCase):
     """Шаг initial_commit: README.md создаёт default-ветку пустого репо."""
 
@@ -450,6 +551,93 @@ class SyncMethodsTest(unittest.TestCase):
         gh.patch.assert_not_called()
 
 
+class PagesBranchTest(unittest.TestCase):
+    """Pages «Deploy from a branch»: POST /repos/{full}/pages c `source`."""
+
+    def test_posts_source_branch_and_path(self) -> None:
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b'{"build_type": "legacy"}')
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            result = gh.enable_pages_from_branch("o/r", "main", "/")
+        self.assertEqual(result, "created")
+        req = urlopen.call_args.args[0]
+        self.assertEqual(req.get_method(), "POST")
+        self.assertTrue(req.full_url.endswith("/repos/o/r/pages"))
+        self.assertEqual(
+            json.loads(req.data), {"source": {"branch": "main", "path": "/"}}
+        )
+
+    def test_defaults_to_main_root(self) -> None:
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b'{"build_type": "legacy"}')
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            gh.enable_pages_from_branch("o/r")
+        req = urlopen.call_args.args[0]
+        self.assertEqual(
+            json.loads(req.data), {"source": {"branch": "main", "path": "/"}}
+        )
+
+    def test_409_falls_back_to_put(self) -> None:
+        # Pages уже включены с другой веткой → PUT с новым source.
+        gh = GitHub(token="t0k")
+        err = urllib.error.HTTPError(
+            "https://api.github.com/repos/o/r/pages", 409, "Conflict", {}, io.BytesIO(b"{}")
+        )
+        current = _mock_response(
+            b'{"build_type": "legacy", "source": {"branch": "old", "path": "/"}}'
+        )
+        ok = _mock_response(b'{"build_type": "legacy"}')
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=[err, current, ok]
+        ) as urlopen:
+            result = gh.enable_pages_from_branch("o/r")
+        self.assertEqual(result, "updated")
+        put_req = urlopen.call_args_list[2].args[0]
+        self.assertEqual(put_req.get_method(), "PUT")
+        self.assertTrue(put_req.full_url.endswith("/repos/o/r/pages"))
+        self.assertEqual(
+            json.loads(put_req.data), {"source": {"branch": "main", "path": "/"}}
+        )
+
+    def test_409_with_same_source_is_idempotent_no_put(self) -> None:
+        gh = GitHub(token="t0k")
+        err = urllib.error.HTTPError(
+            "https://api.github.com/repos/o/r/pages", 409, "Conflict", {}, io.BytesIO(b"{}")
+        )
+        current = _mock_response(
+            b'{"build_type": "legacy", "source": {"branch": "main", "path": "/"}}'
+        )
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=[err, current]
+        ) as urlopen:
+            result = gh.enable_pages_from_branch("o/r")
+        self.assertEqual(result, "exists")
+        self.assertEqual(len(urlopen.call_args_list), 2)  # POST + GET, без PUT
+
+    def test_409_on_workflow_site_keeps_build_type(self) -> None:
+        # Сайт на workflow-сборке не понижаем до legacy-ветки.
+        gh = GitHub(token="t0k")
+        err = urllib.error.HTTPError(
+            "https://api.github.com/repos/o/r/pages", 409, "Conflict", {}, io.BytesIO(b"{}")
+        )
+        current = _mock_response(b'{"build_type": "workflow"}')
+        with mock.patch(
+            "urllib.request.urlopen", side_effect=[err, current]
+        ) as urlopen:
+            result = gh.enable_pages_from_branch("o/r")
+        self.assertEqual(result, "kept")
+        self.assertEqual(len(urlopen.call_args_list), 2)  # POST + GET, без PUT
+
+    def test_other_error_reraises_fail_closed(self) -> None:
+        gh = GitHub(token="t0k")
+        err = urllib.error.HTTPError(
+            "https://api.github.com/repos/o/r/pages", 404, "Not Found", {}, io.BytesIO(b"{}")
+        )
+        with mock.patch("urllib.request.urlopen", side_effect=err):
+            with self.assertRaises(RepoError):
+                gh.enable_pages_from_branch("o/r")
+
+
 class GitHubHttpTest(unittest.TestCase):
     """Проверка путей/заголовков через подмену urlopen — реальных запросов нет."""
 
@@ -496,6 +684,39 @@ class GitHubHttpTest(unittest.TestCase):
             gh.create_repo("app")
         req = urlopen.call_args.args[0]
         self.assertTrue(req.full_url.endswith("/user/repos"))
+
+    def test_create_repo_auto_init_adds_flag(self) -> None:
+        # Leaf-репо: auto_init создаёт default-ветку с README — Pages
+        # «Deploy from a branch» без ветки не включается.
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b'{"full_name": "acme/app"}')
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            gh.create_repo(
+                "app", description="d", private=False, org="acme", auto_init=True
+            )
+        req = urlopen.call_args.args[0]
+        self.assertEqual(
+            json.loads(req.data),
+            {
+                "name": "app",
+                "description": "d",
+                "private": False,
+                "auto_init": True,
+            },
+        )
+
+    def test_create_repo_without_auto_init_keeps_payload_unchanged(self) -> None:
+        # Совместимость: обычное создание репо — тело запроса байт-в-байт
+        # прежнее (никакого auto_init).
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b'{"full_name": "acme/app"}')
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            gh.create_repo("app", description="d", private=False, org="acme")
+        req = urlopen.call_args.args[0]
+        self.assertEqual(
+            json.loads(req.data),
+            {"name": "app", "description": "d", "private": False},
+        )
 
     def test_create_issue_sends_labels(self) -> None:
         gh = GitHub(token="t0k")

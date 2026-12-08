@@ -21,8 +21,10 @@
   эвристика видимости, не доказательство качества.
 - `scripts/failures.py` — per-issue failures: 2 ошибки блокируют только свою
   issue, глобальная пауза — на 3-й ошибке той же issue.
-- `scripts/repo_new.py` — план создания target-репозитория для
-  `manage / repo-new`; первая задача должна создаваться в `harness-core`.
+- `scripts/repo_new.py` — план создания репозитория для `manage / repo-new`:
+  `template=vite` (по умолчанию) — target-репозиторий, первая задача создаётся
+  в `harness-core`; `template=leaf` — служебный лист (public + `auto_init` +
+  Pages «Deploy from a branch»), без issue, лейблов и target-манифеста.
 - `scripts/ab_report.py` — сравнение режимов памяти baseline / shadow /
   playbook / retrieved по артефактам прогонов.
 - `scripts/harness_edit.py` — PR-only мета-редактор harness-work: ровно один
