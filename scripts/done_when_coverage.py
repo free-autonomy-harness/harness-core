@@ -7,6 +7,11 @@ production/live, считается частично покрытым, если 
 отдельной deploy/live-проверки не было: например, локальный browser-smoke не
 доказывает доступность страницы в production.
 
+Ручной отчёт агента (transcript/answer/summary) — отдельный источник: пункт,
+который агент проверил сам и зафиксировал в отчёте, получает статус
+``manual`` («подтверждено отчётом агента») и не остаётся в «непокрытых».
+Это не машинная проверка, поэтому подтверждение видно отдельной строкой.
+
 Модуль использует только stdlib и не выполняет сетевых вызовов.
 """
 from __future__ import annotations
@@ -31,6 +36,7 @@ STATUS_LABELS = {
     "covered": "покрыто",
     "uncovered": "не покрыто",
     "partial": "частично",
+    "manual": "подтверждено отчётом агента",
 }
 
 _ATX_HEADING_RE = re.compile(r"^[ ]{0,3}#{1,6}[ \t]+(.+?)[ \t]*$")
@@ -142,6 +148,23 @@ _LIVE_SCOPE_RE = re.compile(
 # Флаги исключения путей не являются проверкой: `--exclude-dir=coverage`
 # в secret-scan не делает команду coverage-проверкой.
 _PATH_FLAGS_RE = re.compile(r"--(?:exclude(?:-dir)?|ignore(?:-path)?)=[^\s'\"]+")
+
+# Идентификатор критерия для ручного подтверждения: путь/файл с расширением
+# (public/favicon.svg, dist/index.html). Команды (`npm run typecheck`) — это
+# зона автоматических проверок: по отчёту агента их не подтверждаем.
+_FILE_TOKEN_RE = re.compile(r"(?:[\w.\-]+/)*[\w.\-]+\.[A-Za-z][A-Za-z0-9]{1,9}")
+# Отрицание в строке отчёта: «не создан», «missing». Такая строка критерий
+# не подтверждает — иначе «не сделано» считалось бы «проверено».
+_MANUAL_NEGATION_RE = re.compile(
+    r"(?:не\s+(?:создан|создана|сделано|сделан|выполнен|выполнена|проверен|"
+    r"проверена|работает|готов|заверш[её]н|добавлен|найден|работал|появил)"
+    r"|не\s+удалось|не\s+успел|не\s+заверш|отсутствует|нет\s+файла"
+    r"|\bnot\s+(?:created|done|added|implemented|verified|present|found)\b"
+    r"|\bmissing\b|\bfailed\b|\btodo\b)",
+    re.IGNORECASE,
+)
+# Чем подтверждён пункт, если его закрыл не автоматический verify, а отчёт агента.
+MANUAL_EVIDENCE_LABEL = "отчёт агента (ручная проверка)"
 
 
 def _normalize(text: str) -> str:
@@ -308,18 +331,88 @@ def check_covers(check_kind: str, item_text: str) -> bool:
     return expected is not None and expected in _check_kinds(check_kind)
 
 
-def build_coverage(items: list[dict], performed_checks: list[str]) -> dict:
+def _normalize_signature(token: str) -> str:
+    """Нормализовать идентификатор критерия для поиска в отчёте агента."""
+    return re.sub(r"\s+", " ", _normalize(str(token).strip().strip(".,;:")))
+
+
+def _normalize_line(line: str) -> str:
+    """Нормализовать строку отчёта для поиска идентификатора критерия."""
+    return re.sub(r"\s+", " ", _normalize(str(line)))
+
+
+def manual_signatures(item_text: str) -> list[str]:
+    """Идентификаторы критерия (пути/файлы), по которым его опознаёт отчёт.
+
+    Только файлы с расширением: критерий без конкретного файла («описание
+    релиза обновлено») отчётом агента не подтверждается — эвристика должна
+    быть консервативной.
+    """
+    signatures: list[str] = []
+    for token in _FILE_TOKEN_RE.findall(str(item_text or "")):
+        normalized = _normalize_signature(token)
+        if normalized and normalized not in signatures:
+            signatures.append(normalized)
+    return signatures
+
+
+def manual_evidence_covers(item_text: str, evidence: str) -> bool:
+    """Подтверждает ли ручной отчёт агента этот критерий.
+
+    Критерий подтверждён, если все его идентификаторы (пути/файлы) встречаются
+    в отчёте хотя бы в одной строке и ни одна строка с идентификатором не
+    содержит отрицания («не создан», «missing»): иначе «не сделано» считалось
+    бы «проверено». Пустой отчёт или критерий без идентификаторов не
+    подтверждают ничего.
+    """
+    signatures = manual_signatures(item_text)
+    if not signatures:
+        return False
+    lines = [str(line) for line in str(evidence or "").splitlines()]
+    for signature in signatures:
+        hits = [line for line in lines if signature in _normalize_line(line)]
+        if not hits:
+            return False
+        if any(_MANUAL_NEGATION_RE.search(line) for line in hits):
+            return False
+    return True
+
+
+def _manual_evidence_text(manual_evidence: str | list[str] | None) -> str:
+    """Свести ручной evidence агента (строка или список строк) в один текст."""
+    if manual_evidence is None:
+        return ""
+    parts = (
+        [manual_evidence]
+        if isinstance(manual_evidence, str)
+        else [str(part) for part in manual_evidence]
+    )
+    return "\n".join(part for part in parts if str(part).strip())
+
+
+def build_coverage(
+    items: list[dict],
+    performed_checks: list[str],
+    manual_evidence: str | list[str] | None = None,
+) -> dict:
     """Построить coverage-отчёт по пунктам и фактически выполненным проверкам.
 
     ``covered_by`` содержит исходные строки проверок. Правило partial намеренно
     простое: для критерия с явным «в/на production/live» нужна ещё и проверка
     вида deploy. Одного локального browser-smoke/build недостаточно; при её
     наличии статус partial, а при наличии deploy — covered.
+
+    ``manual_evidence`` — текст ручного отчёта агента (transcript/answer/
+    summary). Пункт, который агент проверил сам и зафиксировал в отчёте,
+    получает статус ``manual`` («подтверждено отчётом агента»): это не
+    машинная проверка, поэтому подтверждение видно отдельно, но пункт не
+    остаётся в «непокрытых».
     """
     performed = [str(check).strip() for check in performed_checks if str(check).strip()]
     deploy_checks = [check for check in performed if "deploy" in _check_kinds(check)]
+    manual_text = _manual_evidence_text(manual_evidence)
     report_items: list[dict[str, Any]] = []
-    summary = {"total": 0, "covered": 0, "uncovered": 0, "partial": 0}
+    summary = {"total": 0, "covered": 0, "uncovered": 0, "partial": 0, "manual": 0}
 
     for item in items:
         text = str(item.get("text") or "").strip()
@@ -331,8 +424,23 @@ def build_coverage(items: list[dict], performed_checks: list[str]) -> dict:
                 covered_by.extend(check for check in deploy_checks if check not in covered_by)
             else:
                 status = "partial"
+        manual = False
+        if (
+            status == "uncovered"
+            and manual_text
+            and manual_evidence_covers(text, manual_text)
+        ):
+            covered_by = [MANUAL_EVIDENCE_LABEL]
+            status = "manual"
+            manual = True
         report_items.append(
-            {"text": text, "kind": kind, "covered_by": covered_by, "status": status}
+            {
+                "text": text,
+                "kind": kind,
+                "covered_by": covered_by,
+                "status": status,
+                "manual": manual,
+            }
         )
         summary[status] += 1
 
@@ -366,7 +474,9 @@ def render_coverage(coverage: dict) -> str:
         )
 
     lines += ["", "## Непокрыто (требует ручной отметки)", ""]
-    manual = [item for item in items if item.get("status") != "covered"]
+    manual = [
+        item for item in items if str(item.get("status")) not in ("covered", "manual")
+    ]
     if manual:
         for item in manual:
             status = str(item.get("status"))
@@ -375,18 +485,37 @@ def render_coverage(coverage: dict) -> str:
                 label += " (нет deploy/live-проверки)"
             lines.append(f"- [ ] {_cell(item.get('text') or '')} — **{label}**")
     elif items:
-        lines.append("Нет — все пункты покрыты.")
+        confirmed = [item for item in items if str(item.get("status")) == "manual"]
+        if confirmed:
+            lines.append("Нет — все пункты покрыты (часть подтверждена отчётом агента).")
+        else:
+            lines.append("Нет — все пункты покрыты.")
     else:
         lines.append("Нет пунктов для сопоставления.")
+
+    confirmed = [item for item in items if str(item.get("status")) == "manual"]
+    if confirmed:
+        lines += ["", "## Подтверждено отчётом агента", ""]
+        for item in confirmed:
+            lines.append(
+                f"- [x] {_cell(item.get('text') or '')} — "
+                f"**{STATUS_LABELS['manual']}**"
+            )
 
     if not items:
         lines += ["", "Секция `Done when` не найдена или в ней нет пунктов."]
     return "\n".join(lines) + "\n"
 
 
-def coverage_comment_body(issue_body: str, performed_checks: list[str]) -> str:
+def coverage_comment_body(
+    issue_body: str,
+    performed_checks: list[str],
+    manual_evidence: str | list[str] | None = None,
+) -> str:
     """Вернуть готовый markdown-блок для существующего комментария issue/PR."""
-    coverage = build_coverage(parse_done_when(issue_body), performed_checks)
+    coverage = build_coverage(
+        parse_done_when(issue_body), performed_checks, manual_evidence=manual_evidence
+    )
     return "## Покрытие Done when\n\n" + render_coverage(coverage)
 
 
@@ -434,15 +563,21 @@ def main(argv: list[str] | None = None) -> int:
 
     summary = coverage["summary"]
     problems = summary["uncovered"] + summary["partial"]
+    manual_note = (
+        f", подтверждено агентом {summary['manual']}" if summary.get("manual") else ""
+    )
     if problems:
         print(
             f"Done when: покрыто {summary['covered']}, не покрыто {summary['uncovered']}, "
-            f"частично {summary['partial']}; требуется ручная отметка.",
+            f"частично {summary['partial']}{manual_note}; требуется ручная отметка.",
             file=sys.stderr,
         )
         return 1
     if summary["total"]:
-        print(f"Done when: все {summary['total']} пунктов покрыты.", file=sys.stderr)
+        print(
+            f"Done when: все {summary['total']} пунктов покрыты{manual_note}.",
+            file=sys.stderr,
+        )
     else:
         print("Done when: пункты не найдены; сопоставлять нечего.", file=sys.stderr)
     return 0

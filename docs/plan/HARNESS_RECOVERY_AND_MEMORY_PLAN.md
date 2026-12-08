@@ -1224,6 +1224,26 @@ held-out задачах; вывод зафиксирован в этом пла�
 > (список файлов не попал в блок) и покрытие «uncovered» для пункта,
 > проверенного агентом вручную — кандидаты на улучшение P2.6, не блокеры.
 
+> **Хвост P2.6 закрыт кодом 2026-12-08 (CV125), живой merge-прогон с новым
+> блоком ещё не выполнялся.** Причины обеих косметик (разбор живых данных
+> core#24 + артефакта прогона `47838978873`):
+> 1. **«Файлы: —»** — на финальной state-only итерации publish переиспользует
+>    PR прошлой итерации, а `meta.base_sha` — это tip накопленной
+>    continue-ветки, то есть тот же PR head (`57a1368…`); `git diff base_sha
+>    HEAD` сравнивал commit с самим собой. Фикс: состав PR — diff против
+>    ветки-базы (`origin/<base>`), с API-списком файлов PR как последним
+>    рубежом; тот же список теперь и в PR-комментарии («Files»), где раньше
+>    был guard-отчёт только текущей итерации (пустой на итерации без
+>    изменений).
+> 2. **«uncovered» для пункта, проверенного агентом вручную** — coverage на
+>    merge-пути строился только по командам `verify_report["checks"]`, а
+>    ручной evidence агента (transcript/`route-*-answer.md`/state summary)
+>    в него не попадал. Фикс: ручной отчёт — второй источник coverage; пункт
+>    получает статус `manual` («подтверждено отчётом агента»), уходит из
+>    «Осталось» и виден отдельной строкой в «Проверено». Подтверждение
+>    консервативное: только по файловым идентификаторам критерия и при
+>    отсутствии отрицаний в строке отчёта.
+
 > **Добавлено 2026-12-06 по живому разбору core#17.** Сейчас `record_success`
 > (`core/publish/run.py`) при merge постит только техническую шапку
 > «## Harness: готово»: PR, маршрут, файлы, verify-чеки. Понять «что реально
@@ -1621,9 +1641,9 @@ P0.1 + P0.2 (блокеры)  →  P0.3 (красный gate на fa5168a)
 | per-issue concurrency | `work-agent-<target>-<issue>`, `core-publish-<target>-<issue>` | `[x]` | — |
 | cost/usage отчёт | `work/scripts/cost_report.py`, `work/scripts/attach_cost.py` | `[x]` | реальная цена NVIDIA остаётся «неизвестно» — needs-provider-данные |
 | `external/verify` на revert PR | `core/publish/revert.py` | `[x]` | — (canary PR sandbox #14, run `47321590439`) |
-| Done when coverage | `core/scripts/done_when_coverage.py` | `[x]` | живая таблица в PR `harness-lab#5`/`#6` (оба пункта покрыты; баг с `--exclude-dir=coverage` закрыт, CV96) |
+| Done when coverage | `core/scripts/done_when_coverage.py` | `[x]` | живая таблица в PR `harness-lab#5`/`#6` (оба пункта покрыты; баг с `--exclude-dir=coverage` закрыт, CV96); ручной отчёт агента как второй источник — CV125 (код+регрессии, живой merge-прогон ещё не выполнялся) |
 | no-PR финал с evidence | `core/publish/run.py` | `[x]` | живой финал core#16 (run `47555323710`, комментарий `7443373453`; CV89); эвристика информационная, не gate |
-| финальный блок при merge (P2.6) | `core/publish/run.py` (`merge_summary_block`, `run_deployment_gate`) | `[~]` | код+тесты (`core@49677ca`, 346 OK); живой merge-прогон после NIM |
+| финальный блок при merge (P2.6) | `core/publish/run.py` (`merge_summary_block`, `run_deployment_gate`, `pr_changed_files`) | `[~]` | живой merge core#24 (PR sandbox#23, `cd0725a0556c`, CV104); хвост косметики («Файлы: —», ручной пункт как uncovered) закрыт кодом+регрессиями — CV125, живой merge-прогон с новым блоком ещё не выполнялся |
 | «Итоги дня» + живые проекты (P2.7) | `core/scripts/daily.py`, `core/.github/workflows/daily.yml` | `[x]` | живой dispatch `47693119304` — секции в #15 (lab+sandbox, live URL); дефект «PR: #12» закрыт тестом |
 | README «Как читать статус» (P2.8) | `core/docs/plan/WORKSPACE.md` (корневой README — симлинк) | `[x]` | таблица «метка → что значит → где смотреть» + дневник/SPEC |
 | саб-ишью и FSM родителя | `core/scripts/subissues.py` | `[~]` | критерий ≥3 независимых детей; авто-merge саб-ишью |

@@ -6,7 +6,9 @@
 """
 from __future__ import annotations
 
+import subprocess
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -97,6 +99,162 @@ class MergeSummaryBlockTest(unittest.TestCase):
         block = self._block(issue_title="", merge_sha="")
         self.assertIn("Задача: —", block)
         self.assertNotIn("```", block)
+
+    def test_manually_verified_item_is_not_left_remaining(self) -> None:
+        # Живой баг core#24: критерий «public/favicon.svg существует и ≤1 КБ»
+        # агент проверил вручную и зафиксировал в отчёте, но финальный блок
+        # показывал его как «uncovered» в разделе «Осталось».
+        block = self._block(
+            issue_body=(
+                "## Done when\n\n"
+                "- [ ] `npm run typecheck` проходит\n"
+                "- [ ] `public/favicon.svg` существует и ≤1 КБ.\n"
+            ),
+            verify_report={
+                "checks": [
+                    {"name": "typecheck", "ok": True, "command": "npm run typecheck"}
+                ]
+            },
+            manual_evidence=(
+                "Готово. Все критерии проверены.\n"
+                "- `public/favicon.svg` — 322 байта (≤ 1 КБ)\n"
+            ),
+        )
+        self.assertNotIn("`public/favicon.svg` существует", block.split("### Осталось")[1])
+        self.assertIn("подтверждено отчётом агента", block)
+        self.assertIn("Ручная проверка агента", block)
+        self.assertIn("Done when: 1/2 покрыто проверками", block)
+
+    def test_item_without_manual_evidence_stays_remaining(self) -> None:
+        block = self._block(
+            issue_body="## Done when\n\n- [ ] `public/favicon.svg` существует и ≤1 КБ.\n",
+            verify_report={"checks": []},
+        )
+        self.assertIn("`public/favicon.svg` существует", block.split("### Осталось")[1])
+        self.assertIn("uncovered", block.split("### Осталось")[1])
+
+    def test_files_line_shows_pr_files(self) -> None:
+        block = self._block(files=["index.html", "public/favicon.svg"])
+        self.assertIn("- Файлы: index.html, public/favicon.svg", block)
+
+
+class PrChangedFilesTest(unittest.TestCase):
+    """Живой баг core#24 (PR sandbox#23): в финальном merge-блоке было
+    «Файлы: —».
+
+    На финальной state-only итерации publish переиспользует PR прошлой
+    итерации, а ``meta.base_sha`` — это tip накопленной continue-ветки, то
+    есть тот же PR head. Поэтому ``git diff base_sha HEAD`` сравнивал commit
+    с самим собой и список файлов был пуст.
+    """
+
+    def _git(self, repo: Path, *args: str) -> str:
+        proc = subprocess.run(
+            ["git", "-C", str(repo), *args],
+            text=True,
+            capture_output=True,
+            check=True,
+        )
+        return proc.stdout.strip()
+
+    def _make_publish_clone(self, root: Path) -> tuple[Path, str]:
+        """Репозиторий как в publish: base + PR-коммит, clone на PR head."""
+        origin = root / "origin.git"
+        subprocess.run(
+            ["git", "init", "-q", "--bare", str(origin)], check=True, capture_output=True
+        )
+        work = root / "work"
+        subprocess.run(
+            ["git", "clone", "-q", str(origin), str(work)], check=True, capture_output=True
+        )
+        self._git(work, "config", "user.name", "test")
+        self._git(work, "config", "user.email", "test@local")
+        (work / "index.html").write_text("base\n", encoding="utf-8")
+        self._git(work, "add", "-A")
+        self._git(work, "commit", "-qm", "base")
+        self._git(work, "push", "-q", "origin", "HEAD:refs/heads/main")
+        (work / "public").mkdir()
+        (work / "public" / "favicon.svg").write_text("<svg/>\n", encoding="utf-8")
+        self._git(work, "add", "-A")
+        self._git(work, "commit", "-qm", "pr")
+        head_sha = self._git(work, "rev-parse", "HEAD")
+        self._git(work, "push", "-q", "origin", "HEAD:refs/heads/harness/issue-24-continue")
+
+        # clone_target: полный clone + shallow fetch + checkout PR head.
+        clone = root / "clone"
+        subprocess.run(
+            ["git", "clone", "-q", "--no-checkout", str(origin), str(clone)],
+            check=True,
+            capture_output=True,
+        )
+        self._git(clone, "fetch", "-q", "--depth=1", "origin", "harness/issue-24-continue")
+        self._git(clone, "checkout", "-q", "--detach", "FETCH_HEAD")
+        return clone, head_sha
+
+    def test_diff_against_base_sha_is_empty_when_base_is_pr_head(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clone, head_sha = self._make_publish_clone(Path(tmp))
+            # Механизм бага: base_sha == PR head → diff пуст.
+            self.assertEqual(publish_run.changed_files(clone, head_sha), [])
+
+    def test_files_are_taken_from_base_branch(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            clone, head_sha = self._make_publish_clone(Path(tmp))
+            files = publish_run.pr_changed_files(clone, head_sha, "origin/main")
+            self.assertEqual(files, ["public/favicon.svg"])
+
+    def test_api_is_the_last_resort(self) -> None:
+        target_api = mock.Mock()
+        target_api.get.return_value = [{"filename": "public/favicon.svg"}]
+        with mock.patch.object(publish_run, "changed_files", return_value=[]):
+            files = publish_run.pr_changed_files(
+                Path("/tmp"),
+                "base-sha",
+                "origin/main",
+                target_api=target_api,
+                target_repo="o/sandbox",
+                pr={"number": 23},
+            )
+        self.assertEqual(files, ["public/favicon.svg"])
+        target_api.get.assert_called_once()
+
+    def test_api_failure_keeps_empty_list(self) -> None:
+        target_api = mock.Mock()
+        target_api.get.side_effect = RuntimeError("boom")
+        with mock.patch.object(publish_run, "changed_files", return_value=[]):
+            files = publish_run.pr_changed_files(
+                Path("/tmp"),
+                "base-sha",
+                "origin/main",
+                target_api=target_api,
+                target_repo="o/sandbox",
+                pr={"number": 23},
+            )
+        self.assertEqual(files, [])
+
+
+class AgentEvidenceTest(unittest.TestCase):
+    def test_evidence_text_collects_transcript_answer_and_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            artifact = Path(tmp)
+            (artifact / "route-mistral-answer.md").write_text(
+                "- `public/favicon.svg` — 322 байта\n", encoding="utf-8"
+            )
+            meta = {
+                "attempts": [
+                    {"kind": "route", "route": "mistral", "exit": 0, "transcript": "проверил"}
+                ]
+            }
+            state = {"summary": "favicon проверен"}
+            text = publish_run.agent_evidence_text(meta, state, artifact)
+        self.assertIn("проверил", text)
+        self.assertIn("public/favicon.svg", text)
+        self.assertIn("favicon проверен", text)
+
+    def test_evidence_text_is_empty_without_artifact(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            text = publish_run.agent_evidence_text({}, None, Path(tmp))
+        self.assertEqual(text, "")
 
 
 class RecordSuccessTest(unittest.TestCase):

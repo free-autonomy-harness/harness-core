@@ -13,10 +13,13 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts.done_when_coverage import (  # noqa: E402
+    MANUAL_EVIDENCE_LABEL,
     build_coverage,
     check_covers,
     coverage_comment_body,
     main,
+    manual_evidence_covers,
+    manual_signatures,
     match_check,
     parse_done_when,
     render_coverage,
@@ -197,7 +200,7 @@ class DoneWhenMatchingTest(unittest.TestCase):
         self.assertEqual(report["items"][0]["covered_by"], ["npm run build"])
         self.assertEqual(
             report["summary"],
-            {"total": 3, "covered": 2, "uncovered": 1, "partial": 0},
+            {"total": 3, "covered": 2, "uncovered": 1, "partial": 0, "manual": 0},
         )
         self.assertEqual(
             report["performed_checks"], ["npm run build", "node-vite:unit-coverage"]
@@ -221,6 +224,97 @@ class DoneWhenMatchingTest(unittest.TestCase):
         self.assertIsNone(item["kind"])
         self.assertEqual(item["covered_by"], [])
         self.assertEqual(item["status"], "uncovered")
+
+
+class ManualEvidenceTest(unittest.TestCase):
+    """Живой баг core#24: пункт, проверенный агентом вручную, оставался
+    «непокрытым», хотя отчёт агента прямо фиксирует проверку."""
+
+    CRITERION = "`public/favicon.svg` существует и ≤1 КБ."
+    EVIDENCE = (
+        "Готово. Все критерии готовности проверены реальными командами.\n"
+        "- `public/favicon.svg` — 322 байта (≤ 1 КБ), простой SVG чат-пузыря\n"
+        "- `public/favicon.svg` = 322 байта ≤ 1024\n"
+    )
+
+    def test_signatures_are_file_tokens_only(self) -> None:
+        self.assertEqual(
+            manual_signatures(self.CRITERION), ["public/favicon.svg"]
+        )
+        # Команда — зона автоматических проверок, не ручного подтверждения.
+        self.assertEqual(manual_signatures("`npm run typecheck` проходит"), [])
+        self.assertEqual(manual_signatures("описание релиза обновлено"), [])
+
+    def test_evidence_covers_criterion_with_matching_file(self) -> None:
+        self.assertTrue(manual_evidence_covers(self.CRITERION, self.EVIDENCE))
+
+    def test_evidence_without_the_file_does_not_cover(self) -> None:
+        self.assertFalse(
+            manual_evidence_covers(self.CRITERION, "Собрал приложение, всё ок.\n")
+        )
+
+    def test_negated_evidence_does_not_cover(self) -> None:
+        self.assertFalse(
+            manual_evidence_covers(
+                self.CRITERION,
+                "- `public/favicon.svg` — не создан, времени не хватило\n",
+            )
+        )
+        self.assertFalse(
+            manual_evidence_covers(
+                self.CRITERION, "- `public/favicon.svg` — missing\n"
+            )
+        )
+
+    def test_build_coverage_marks_manual_status(self) -> None:
+        report = build_coverage(
+            [{"text": self.CRITERION}], [], manual_evidence=self.EVIDENCE
+        )
+        item = report["items"][0]
+        self.assertEqual(item["status"], "manual")
+        self.assertTrue(item["manual"])
+        self.assertEqual(item["covered_by"], [MANUAL_EVIDENCE_LABEL])
+        self.assertEqual(
+            report["summary"],
+            {"total": 1, "covered": 0, "uncovered": 0, "partial": 0, "manual": 1},
+        )
+
+    def test_build_coverage_without_evidence_stays_uncovered(self) -> None:
+        report = build_coverage([{"text": self.CRITERION}], [])
+        self.assertEqual(report["items"][0]["status"], "uncovered")
+        self.assertFalse(report["items"][0]["manual"])
+        self.assertEqual(report["summary"]["uncovered"], 1)
+
+    def test_manual_evidence_does_not_override_machine_coverage(self) -> None:
+        report = build_coverage(
+            [{"text": "npm run build проходит"}],
+            ["npm run build"],
+            manual_evidence=self.EVIDENCE,
+        )
+        self.assertEqual(report["items"][0]["status"], "covered")
+        self.assertEqual(report["items"][0]["covered_by"], ["npm run build"])
+
+    def test_render_keeps_manual_item_out_of_uncovered_list(self) -> None:
+        report = build_coverage(
+            [
+                {"text": "npm run build проходит"},
+                {"text": self.CRITERION},
+            ],
+            ["npm run build"],
+            manual_evidence=self.EVIDENCE,
+        )
+        markdown = render_coverage(report)
+        uncovered_block = markdown.split("## Непокрыто (требует ручной отметки)", 1)[1]
+        self.assertNotIn(self.CRITERION, uncovered_block.split("## Подтверждено", 1)[0])
+        self.assertIn("## Подтверждено отчётом агента", markdown)
+        self.assertIn("подтверждено отчётом агента", markdown)
+
+    def test_coverage_comment_body_accepts_manual_evidence(self) -> None:
+        body = coverage_comment_body(
+            f"## Done when\n- {self.CRITERION}", [], manual_evidence=self.EVIDENCE
+        )
+        self.assertIn("подтверждено отчётом агента", body)
+        self.assertNotIn("**не покрыто**", body)
 
 
 class DoneWhenRenderingTest(unittest.TestCase):

@@ -285,6 +285,61 @@ def sync_parent_after_close(core: GitHub, issue_repo: str, issue_number: int) ->
         log(f"cannot sync parent closure for #{issue_number}: {exc}")
 
 
+def pr_files_for_summary(
+    target_api: GitHub, target_repo: str, pr: dict[str, Any]
+) -> list[str]:
+    """Список файлов PR из API — запасной источник для итогового блока.
+
+    Локальный diff пустеет на финальных state-only/reuse_pr_only итерациях
+    (base_sha — это tip накопленной ветки, то есть сам PR head), и список
+    файлов в блоке выглядел как «—». API отдаёт фактический состав PR.
+    Любой сбой лишь оставляет прежнее «—»: блок вспомогательный.
+    """
+    try:
+        data = target_api.get(
+            f"/repos/{target_repo}/pulls/{int(pr['number'])}/files?per_page=100"
+        )
+        if not isinstance(data, list):
+            return []
+        return [
+            str(item["filename"])
+            for item in data
+            if isinstance(item, dict) and item.get("filename")
+        ]
+    except Exception as exc:  # noqa: BLE001
+        log(f"cannot fetch PR files for merge summary: {exc}")
+        return []
+
+
+def pr_changed_files(
+    target_dir: Path,
+    report_base: str,
+    base_ref: str,
+    target_api: GitHub | None = None,
+    target_repo: str = "",
+    pr: dict[str, Any] | None = None,
+) -> list[str]:
+    """Файлы PR для итогового блока: что реально изменилось в PR.
+
+    Порядок источников:
+    1. diff против ветки-базы (``origin/<base>``) — полный состав PR;
+    2. diff против ``report_base`` (base_sha) — запасной локальный вариант;
+    3. состав PR из API — последний рубеж, когда в shallow-клоне нет нужных
+       ref'ов (финальная state-only итерация переиспользует PR прошлой).
+
+    Живой баг (core#24, PR sandbox#23): в continue-итерации ``base_sha`` — это
+    tip накопленной ветки, то есть сам PR head, поэтому ``git diff base_sha
+    HEAD`` пуст и в блоке было «Файлы: —».
+    """
+    for base in (base_ref, report_base):
+        files = changed_files(target_dir, base)
+        if files:
+            return files
+    if target_api is not None and pr and pr.get("number") and target_repo:
+        return pr_files_for_summary(target_api, target_repo, pr)
+    return []
+
+
 def merge_summary_block(
     *,
     issue_title: str,
@@ -296,6 +351,7 @@ def merge_summary_block(
     external_enabled: bool = True,
     deploy: Any = None,
     merge_sha: str = "",
+    manual_evidence: str = "",
 ) -> str:
     """P2.6: человеческий итог закрытия по PR — «Сделано / Проверено / Осталось».
 
@@ -312,10 +368,20 @@ def merge_summary_block(
         for check in verify_report.get("checks", [])
         if check.get("ok")
     ]
-    coverage = build_coverage(parse_done_when(str(issue_body or "")), performed)
+    coverage = build_coverage(
+        parse_done_when(str(issue_body or "")),
+        performed,
+        manual_evidence=manual_evidence,
+    )
+    # Подтверждённое агентом вручную не является «осталось»: пункт уходит в
+    # «Проверено» с явной пометкой, что подтверждение не автоматическое.
     uncovered = [
         item for item in coverage.get("items", [])
-        if str(item.get("status")) != "covered"
+        if str(item.get("status")) not in ("covered", "manual")
+    ]
+    confirmed = [
+        item for item in coverage.get("items", [])
+        if str(item.get("status")) == "manual"
     ]
     deploy_info = deploy if isinstance(deploy, dict) else {}
     deploy_state = str(deploy_info.get("state") or "не выполнялся")
@@ -326,6 +392,21 @@ def merge_summary_block(
         deploy_line += f" ({deploy_url})"
     external_line = "пройдена" if external_enabled else "выключена (manifest)"
     merge_line = f" (`{merge_sha[:12]}`)" if merge_sha else ""
+    file_names = [str(name) for name in files]
+    if len(file_names) > 20:
+        file_names = file_names[:20] + [f"…и ещё {len(file_names) - 20}"]
+
+    summary = coverage.get("summary") or {}
+    total = int(summary.get("total") or 0)
+    covered_count = int(summary.get("covered") or 0)
+    done_when_line = "- Done when: —"
+    if total:
+        parts = [f"{covered_count}/{total} покрыто проверками"]
+        if confirmed:
+            parts.append(f"{len(confirmed)} подтверждено отчётом агента")
+        if uncovered:
+            parts.append(f"{len(uncovered)} без покрытия")
+        done_when_line = "- Done when: " + ", ".join(parts)
 
     lines = [
         "### Сделано",
@@ -333,17 +414,21 @@ def merge_summary_block(
         f"- Задача: {issue_title or '—'}",
         f"- PR: {pr.get('html_url') or '—'}{merge_line}",
         f"- Маршрут: `{route or 'unknown'}`",
-        f"- Файлы: {', '.join(files) or '—'}",
+        f"- Файлы: {', '.join(file_names) or '—'}",
         "",
         "### Проверено",
         "",
         f"- Verify: {checks or '—'}",
         f"- Внешняя проверка: {external_line}",
         f"- Deploy: {deploy_line}",
-        "",
-        "### Осталось",
-        "",
+        done_when_line,
     ]
+    for item in confirmed:
+        lines.append(
+            f"- Ручная проверка агента: {item.get('text') or '—'} "
+            "(подтверждено отчётом агента)"
+        )
+    lines += ["", "### Осталось", ""]
     if uncovered:
         lines.extend(
             f"- [ ] {item.get('text') or '—'} — {item.get('status')}"
@@ -382,6 +467,7 @@ def record_success(
     issue_body: str = "",
     deploy: Any = None,
     merge_sha: str = "",
+    manual_evidence: str = "",
 ) -> None:
     success_updates: dict[str, Any] = {
         "merge": {"state": "done", "detail": f"PR #{pr['number']} замержен"},
@@ -415,6 +501,7 @@ def record_success(
             external_enabled=external_enabled,
             deploy=deploy,
             merge_sha=merge_sha,
+            manual_evidence=manual_evidence,
         )
     except Exception as exc:  # noqa: BLE001
         # Итог вспомогательный: его сбой не должен отменять закрытие issue.
@@ -618,16 +705,14 @@ def verify_in_copy(target_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]
 AGENT_REPORT_MAX_CHARS = 4000
 
 
-def agent_report_block(
+def agent_evidence_parts(
     meta: dict[str, Any], state: dict[str, Any] | None, artifact_dir: Path
-) -> str:
-    """Блок «Что проверил агент» для финального комментария закрытия без PR.
+) -> tuple[list[str], list[str]]:
+    """Evidence агента из уже загруженного artifact: (тексты, источники).
 
-    Evidence берётся только из уже загруженного artifact (сетевых вызовов
-    нет): ``transcript`` последнего route-attempt в meta.json, финальный
+    Тексты: ``transcript`` последнего route-attempt в meta.json, финальный
     ответ ``route-*-answer.md`` из artifact, ``summary`` из harness-state.json.
-    Если ничего нет — честная заметка об отсутствии отчёта. Текст обрезается
-    до AGENT_REPORT_MAX_CHARS и проходит redact_secrets.
+    Никаких сетевых вызовов. Пустой список — evidence отсутствует.
     """
     parts: list[str] = []
     sources: list[str] = []
@@ -643,23 +728,42 @@ def agent_report_block(
             )
             parts.append(text)
             break
-    answer = ""
-    answer_name = ""
-    candidates: list[Path] = []
     try:
         candidates = sorted(Path(artifact_dir).glob("route-*-answer.md"))
         if candidates:
             answer = candidates[-1].read_text(encoding="utf-8").strip()
-            answer_name = candidates[-1].name
+            if answer:
+                sources.append(f"финальный ответ `{candidates[-1].name}` из artifact")
+                parts.append(answer)
     except OSError:
-        answer = ""
-    if answer:
-        sources.append(f"финальный ответ `{answer_name}` из artifact")
-        parts.append(answer)
+        pass
     summary = str((state or {}).get("summary") or "").strip()
     if summary:
         sources.append("summary из harness-state.json")
         parts.append(summary)
+    return parts, sources
+
+
+def agent_evidence_text(
+    meta: dict[str, Any], state: dict[str, Any] | None, artifact_dir: Path
+) -> str:
+    """Сырой текст ручного evidence агента (для сопоставления с Done when)."""
+    parts, _sources = agent_evidence_parts(meta, state, artifact_dir)
+    return "\n\n---\n\n".join(parts)
+
+
+def agent_report_block(
+    meta: dict[str, Any], state: dict[str, Any] | None, artifact_dir: Path
+) -> str:
+    """Блок «Что проверил агент» для финального комментария закрытия без PR.
+
+    Evidence берётся только из уже загруженного artifact (сетевых вызовов
+    нет): ``transcript`` последнего route-attempt в meta.json, финальный
+    ответ ``route-*-answer.md`` из artifact, ``summary`` из harness-state.json.
+    Если ничего нет — честная заметка об отсутствии отчёта. Текст обрезается
+    до AGENT_REPORT_MAX_CHARS и проходит redact_secrets.
+    """
+    parts, sources = agent_evidence_parts(meta, state, artifact_dir)
     if not parts:
         return (
             "## Что проверил агент\n\n"
@@ -680,15 +784,20 @@ def agent_report_block(
     )
 
 
-def done_when_coverage_block(issue_body: str, verify_report: dict[str, Any]) -> str:
+def done_when_coverage_block(
+    issue_body: str,
+    verify_report: dict[str, Any],
+    manual_evidence: str = "",
+) -> str:
     """Информационный coverage-блок «Done when» для закрытия issue без PR.
 
-    Пункты берутся из тела issue, покрытие — только по фактически пройденным
+    Пункты берутся из тела issue, покрытие — по фактически пройденным
     проверкам ``verify_report["checks"]`` (модуль scripts.done_when_coverage,
-    эвристики не дублируются). Это эвристика для ручной оценки, а не
-    доказательство качества и не повод блокировать закрытие. Без пунктов
-    возвращает пустую строку (обратная совместимость старых задач). Ошибка
-    fail-soft: publish не падает, блок честно пишет, что coverage не построен.
+    эвристики не дублируются) и по ручному отчёту агента (``manual_evidence``,
+    если он есть). Это эвристика для ручной оценки, а не доказательство
+    качества и не повод блокировать закрытие. Без пунктов возвращает пустую
+    строку (обратная совместимость старых задач). Ошибка fail-soft: publish не
+    падает, блок честно пишет, что coverage не построен.
     """
     try:
         performed_checks = [
@@ -696,7 +805,11 @@ def done_when_coverage_block(issue_body: str, verify_report: dict[str, Any]) -> 
             for check in verify_report.get("checks", [])
             if check.get("ok")
         ]
-        coverage = build_coverage(parse_done_when(issue_body), performed_checks)
+        coverage = build_coverage(
+            parse_done_when(issue_body),
+            performed_checks,
+            manual_evidence=manual_evidence,
+        )
         if not coverage.get("items"):
             return ""
         return "## Покрытие Done when\n\n" + render_coverage(coverage)
@@ -1047,7 +1160,9 @@ def publish(args: argparse.Namespace) -> int:
                         # доказательство качества — закрывать по ней не запрещаем).
                         evidence = agent_report_block(meta, state, artifact_dir)
                         coverage_block = done_when_coverage_block(
-                            str(issue.get("body") or ""), verify_report
+                            str(issue.get("body") or ""),
+                            verify_report,
+                            manual_evidence=agent_evidence_text(meta, state, artifact_dir),
                         )
                         if coverage_block:
                             evidence += "\n" + coverage_block
@@ -1144,6 +1259,24 @@ def publish(args: argparse.Namespace) -> int:
             f"{c['name']}={'ok' if c['ok'] else 'fail'}"
             for c in verify_report.get("checks", [])
         )
+        # Состав PR: локальный diff против ветки-базы, иначе (shallow clone на
+        # финальной state-only итерации) — состав PR из API. Раньше здесь был
+        # только guard-отчёт текущей итерации: на итерации без изменений он
+        # пуст, и в PR-комментарии было «Files: —».
+        pr_files = pr_changed_files(
+            target_dir,
+            report_base,
+            f"origin/{branch_name}",
+            target_api=target_api,
+            target_repo=target_repo,
+            pr=pr,
+        )
+        files_line = ", ".join(pr_files) or ", ".join(
+            str(name) for name in guard_report.get("files", [])
+        ) or "—"
+        # Ручной отчёт агента — источник подтверждения пунктов Done when,
+        # которые агент проверил сам (в manifest verify их нет).
+        manual_evidence = agent_evidence_text(meta, state, artifact_dir)
         # verify/run возвращает фактические command + ok; для node-vite это
         # npm run typecheck/test:coverage/build и т.п. Добавляем coverage в уже
         # существующий PR-комментарий: новых сетевых вызовов не требуется.
@@ -1155,7 +1288,9 @@ def publish(args: argparse.Namespace) -> int:
                 if check.get("ok")
             ]
             done_when_block = "\n\n" + coverage_comment_body(
-                str(issue.get("body") or ""), performed_checks
+                str(issue.get("body") or ""),
+                performed_checks,
+                manual_evidence=manual_evidence,
             )
         except Exception as exc:  # noqa: BLE001
             # Отчёт вспомогательный: ни его разбор, ни рендер не должны
@@ -1169,7 +1304,7 @@ def publish(args: argparse.Namespace) -> int:
                         "## Harness verify\n\n"
                         f"- Guard: {'ok' if guard_report['ok'] else 'fail'}\n"
                         f"- Verify: {checks_line or '—'}\n"
-                        f"- Files: {', '.join(guard_report.get('files', [])) or '—'}\n"
+                        f"- Files: {files_line}\n"
                         f"- State: iteration {iteration}, finished={state.get('finished') if state else 'n/a'}\n"
                         f"- Subagents: {int((subagents or {}).get('calls') or 0)}\n"
                         f"- Publish: {publish_url}{done_when_block}"
@@ -1407,13 +1542,14 @@ def publish(args: argparse.Namespace) -> int:
             args.issue,
             pr=pr,
             route=route,
-            files=changed_files(target_dir, report_base),
+            files=pr_files,
             verify_report=verify_report,
             external_enabled=external_enabled,
             issue_title=str(issue.get("title") or ""),
             issue_body=str(issue.get("body") or ""),
             deploy=deploy_info,
             merge_sha=merge_sha,
+            manual_evidence=manual_evidence,
         )
         return 0
     except Exception as exc:  # noqa: BLE001
