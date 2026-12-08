@@ -18,7 +18,7 @@
 | `harness-lab` (GitHub) | вторая target-песочница; учредительная задача — `harness-core#16` |
 | `manage-settings/` | настройки GitHub (ветки, protection, рабочие ветки по задачам), создание репо, **права Admin App** |
 | `verify/` | внешний проверяющий `external / verify`, отдельный репозиторий |
-| `harness-chronicle` (план) | хроника по месяцам + сайт (P4.1, код готов, репо — за оператором) |
+| `harness-chronicle` | хроника по месяцам + сайт (P4.1: PR #1 смержен, файл дня `2026-12-08.md`, Pages жив) |
 | `harness-integrations` (план) | коннекторы внешних сервисов — Telegram и др. (P4.2, после разморозки топологии) |
 
 ## Как это работает
@@ -164,8 +164,9 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
 `verify@45b4907`); P3.3 — fain вживую полным циклом (CV112: PR #1 merge
 `f19dcb4502` → живой сайт `harness-fain`, автообновление ленты — отдельная
 задача, CV115); chain v2 (CV116); хроника P4.1 — код готов
-(`chronicle.py` + workflow, CV117, живая проверка — после создания репо
-оператором); SPEC-аудит (CV118); CI-дыры закрыты (CV119); реестр
+(`chronicle.py` + workflow, CV117) и подтверждена вживую 2026-12-08:
+PR `harness-chronicle#1` merge, файл дня и сайт на Pages; SPEC-аудит (CV118);
+CI-дыры закрыты (CV119); реестр
 возможностей CV01–CV119.
 
 **Осталось:**
@@ -193,9 +194,10 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
   оценка по накопленным записям «до/после» — после Harness².
 - **P4 — модульность «ядро-монолит, периферия — листья»** (решение
   владельца 2026-12-07): топология ядра заморожена до Harness²+A6;
-  **P4.1** хроника — отдельный репо по месяцам + сайт (код готов:
-  `core/scripts/chronicle.py` + workflow `core / chronicle`, живая проверка и
-  репо `harness-chronicle` — за оператором), **P4.2** `harness-integrations`
+  **P4.1** хроника — отдельный репо по месяцам + сайт **закрыт вживую
+  2026-12-08** (`harness-chronicle`, PR #1 merge, `2026-12/2026-12-08.md`,
+  https://free-autonomy-harness.github.io/harness-chronicle/; код —
+  `core/scripts/chronicle.py` + workflow `core / chronicle`), **P4.2** `harness-integrations`
   (Telegram и др. через `repository_dispatch`) — после разморозки,
   **P4.3** инвентаризация касаний владельца: единый чек-лист «что остаётся
   руками» в operator-runbook, цель — цикл без «дёрнуть владельца»
