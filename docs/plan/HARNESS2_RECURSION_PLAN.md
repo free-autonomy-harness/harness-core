@@ -77,7 +77,11 @@
   таблицу по режимам и парам; baseline-промпт побайтово не изменён
   (проверка `prompt.txt` из артефактов).
 
-### [~] P-H2.2 Мета-редактор харнеса (доверенный, PR-only, авто-merge через двойной гейт)
+> **Живой approve 2026-12-08 (CV122):** `core / harness-edit` run
+> `48052174129` → PR `harness-work#2` → `verify / meta-review` = approve
+> → `manage / harness-edit-merge` run `48067435843` → merge.
+
+### [x] P-H2.2 Мета-редактор харнеса (доверенный, PR-only, авто-merge через двойной гейт)
 
 > **Прогресс 2026-12-06:** реализована часть «редактор» в `core`: доверенный
 > workflow `core / harness-edit` (`workflow_dispatch` + `repository_dispatch`),
@@ -206,7 +210,7 @@
 - **Критерий приёмки:** в отчёте A/B видна стоимость всех проб; суммарные
   пробы ≤ бюджета; в плане записано значение бюджета на пакет.
 
-### [~] P-H2.7 Слой проверки, недоступный ворку агента (иммунитет ревьюера и merger'а)
+### [x] P-H2.7 Слой проверки, недоступный ворку агента (иммунитет ревьюера и merger'а)
 
 > **Прогресс 2026-12-06:** шаг 5a (иммунитет-регрессии) применён: core/manage-settings/work тесты фиксируют, что targets/guard/settings не ссылаются на harness-verify и manage-settings, а токен `work / agent` scoped ровно target-репо (`core@8356108`, `manage-settings@d495ea9`, `work@5131c3a`; мутационные проверки падали при добавлении immune-репо). Попутно починена liveness-регрессия в `manage.yml` (CI красный с 2026-12-06 02:30: `test_immunity` требовал checkout verify, которого нет в CI): verify добавлен sibling-checkout'ом (`manage-settings@8c55c7a` + `verify@3a9fe18`), CI зелёный (run 47672066699).
 >
