@@ -47,6 +47,17 @@ class DiaryWorkflowTest(unittest.TestCase):
         self.assertIn('--comment-if-changed "$DIARY_ISSUE"', step["run"])
         self.assertIn("GH_TOKEN", step["env"])
 
+    def test_test_user_dispatch_passes_spec_branch_from_manifest(self) -> None:
+        """SPEC.md читается и пишется в базовой ветке проекта из манифеста.
+
+        Без `spec_branch` test-user работал с веткой `main` по умолчанию —
+        для проекта с другой базой снимок ушёл бы не в ту ветку.
+        """
+        step = next(s for s in self.steps if s.get("name") == "Dispatch test-user per live project")
+        run = step["run"]
+        self.assertIn('"spec_repo": project["repo"]', run)
+        self.assertIn('"spec_branch": project.get("branch") or "main"', run)
+
 
 if __name__ == "__main__":
     unittest.main()

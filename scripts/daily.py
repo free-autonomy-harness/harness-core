@@ -691,10 +691,12 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
 
 
 def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
-    """Живые проекты из core/targets/*.yml: alias, repo, live_url, founding_issue.
+    """Живые проекты из core/targets/*.yml: alias, repo, branch, live_url, founding_issue.
 
     Источник истины — манифесты; тестирующий юзер получает ровно эти данные.
     Проект без deployment.url в daily не попадает (нечего показывать глазами).
+    `branch` — базовая ветка проекта: SPEC.md читается и пишется именно в ней
+    (иначе проект на не-`main` ветке получил бы снимок не туда).
     """
     try:
         import yaml
@@ -716,6 +718,7 @@ def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
             {
                 "alias": str(manifest.get("alias") or path.stem),
                 "repo": str(manifest.get("repo") or ""),
+                "branch": str(manifest.get("branch") or "main"),
                 "live_url": url,
                 "founding_issue": manifest.get("founding_issue"),
             }

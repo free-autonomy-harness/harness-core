@@ -196,6 +196,9 @@ jobs:
                       "issue_repo": os.environ["ISSUE_REPO"],
                       "issue": str(issue),
                       "spec_repo": project["repo"],
+                      # базовая ветка проекта из манифеста: SPEC.md читается
+                      # и пишется именно в ней
+                      "spec_branch": project.get("branch") or "main",
                       # alias проекта: задачи тест-юзера получают target:<alias>,
                       # иначе dispatch не знает, в каком репо работать
                       "target_alias": project["alias"],

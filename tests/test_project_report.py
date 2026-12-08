@@ -191,6 +191,58 @@ class CollectProjectActivityTest(unittest.TestCase):
         self.assertIn("…и ещё 4", text)
 
 
+class BranchIssueMappingTest(unittest.TestCase):
+    """PR → задача: номер issue берётся из имени ветки харнеса.
+
+    Живой баг (2026-12-08): ловили только `harness/spec-N`, поэтому все кодовые
+    PR показывались как «без привязанной задачи» (в живом отчёте sandbox#10 —
+    это задача #13, sandbox#8 — задача #10).
+    """
+
+    def test_harness_branches_map_to_issue(self) -> None:
+        cases = [
+            ("harness/issue-24-continue", 24),
+            ("harness/issue-24", 24),
+            ("harness/issue-1-46162923956", 1),
+            ("harness/spec-13", 13),
+            ("harness/spec-13-20261203-204807", 13),
+        ]
+        for ref, expected in cases:
+            with self.subTest(ref=ref):
+                self.assertEqual(project_report._issue_from_head_ref(ref), expected)
+
+    def test_foreign_branches_have_no_issue(self) -> None:
+        for ref in [
+            "main",
+            "feature/x",
+            "beassaf01-patch-1",
+            # реверт-ветка не является задачей харнеса
+            "revert-2-harness/issue-8-continue",
+            # служебная ветка spec-merge, не снимок требований
+            "harness/spec-merge-live-test",
+        ]:
+            with self.subTest(ref=ref):
+                self.assertEqual(project_report._issue_from_head_ref(ref), 0)
+
+    def test_code_pr_gets_issue_title_in_report(self) -> None:
+        gh = FakeGitHub(
+            pulls=[pr(23, "harness: [sandbox] Favicon", "2026-12-07T14:48:33Z",
+                      "cd0725a055", "harness/issue-24-continue")],
+            issues=[{"number": 24, "title": "[sandbox] Favicon и мета-теги",
+                     "state": "closed", "html_url": "u24",
+                     "closed_at": "2026-12-07T14:48:33Z"}],
+        )
+        activity = collect_project_activity(gh, "o/core", {
+            "alias": "sandbox", "repo": "o/sandbox", "founding_issue": 13,
+            "url": "https://live.example",
+        })
+        self.assertEqual(activity["prs"][0]["issue"], 24)
+        self.assertEqual(activity["prs"][0]["issue_title"], "[sandbox] Favicon и мета-теги")
+        text = render_report([activity], date_iso="2026-12-08T08:00:00Z")
+        self.assertIn("#24 [sandbox] Favicon и мета-теги", text)
+        self.assertNotIn("без привязанной задачи", text)
+
+
 class DiaryFakeGH:
     """Дневник: список комментариев + запись постов (для «только при изменении»)."""
 

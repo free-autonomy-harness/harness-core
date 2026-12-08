@@ -619,6 +619,41 @@ class ProjectStatusTest(unittest.TestCase):
         self.assertEqual(digest["projects"][0]["status"], "success")
 
 
+class EnumerateProjectsTest(unittest.TestCase):
+    """Манифест — источник истины: базовая ветка проекта едет в SPEC-шаг.
+
+    SPEC.md читается и пишется в базовой ветке проекта; если daily не
+    передаёт её из манифеста, test-user работает с веткой `main` по умолчанию
+    (у projects с другой базой ветки снимок ушёл бы не туда).
+    """
+
+    def _manifest(self, root: Path, body: str) -> None:
+        (root / "sandbox.yml").write_text(body, encoding="utf-8")
+
+    def test_branch_is_carried_from_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._manifest(root, (
+                "alias: sandbox\nrepo: o/sandbox\nbranch: release\n"
+                "founding_issue: 13\n"
+                "deployment:\n  url: https://live\n"
+            ))
+            projects = daily.enumerate_projects(root)
+            self.assertEqual(len(projects), 1)
+            self.assertEqual(projects[0]["branch"], "release")
+            self.assertEqual(projects[0]["founding_issue"], 13)
+
+    def test_default_branch_is_main(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._manifest(root, (
+                "alias: sandbox\nrepo: o/sandbox\nfounding_issue: 13\n"
+                "deployment:\n  url: https://live\n"
+            ))
+            projects = daily.enumerate_projects(root)
+            self.assertEqual(projects[0]["branch"], "main")
+
+
 class CliTest(unittest.TestCase):
     def test_cli_prints_writes_file_and_comments_issue(self) -> None:
         gh = MockGitHub(list(FIXTURE_ISSUES), list(FIXTURE_RUNS))

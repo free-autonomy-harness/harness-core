@@ -9,8 +9,8 @@ founding-issue) никто не складывал в одну картинку.
 Скрипт собирает по каждому target-проекту и рендерит короткий markdown:
 
 - последний вердикт тестирующего юзера на founding-issue (✅/⚠️ + дата);
-- слитые PR (новые сверху): PR → задача (issue из ветки `harness/spec-N`)
-  → merge sha;
+- слитые PR (новые сверху): PR → задача (issue из ветки `harness/issue-N`
+  или `harness/spec-N`) → merge sha;
 - свежие коммиты main (в т.ч. вне PR-мержей — scaffold/bot-коммиты);
 - задачи проекта: открытые (очередь) и закрытые (сделано).
 
@@ -61,7 +61,15 @@ VERDICT_OK = "✅"
 VERDICT_WARN = "⚠️"
 VERDICT_TITLE = "Тестовый пользователь"
 EXCERPT_LIMIT = 220
-SPEC_ISSUE_RE = re.compile(r"harness/spec-(\d+)")
+# Ветка PR → задача (issue в репо задач). Харнес называет ветки так:
+#   `harness/issue-<N>` / `harness/issue-<N>-continue` / `harness/issue-<N>-<run_id>`
+#   (ветки кода, publish/publish-retry) и `harness/spec-<N>` (ветка SPEC.md).
+# Живой баг (2026-12-08): ловили только `harness/spec-N`, поэтому все кодовые
+# PR показывались как «без привязанной задачи» (в живом отчёте sandbox#10 —
+# задача #13, sandbox#8 — задача #10). Реверт-ветки (`revert-...-harness/...`)
+# задачей не считаются — якорь `^harness/`.
+BRANCH_ISSUE_RE = re.compile(r"^harness/(?:issue|spec)-(\d+)(?:[-/].*)?$")
+
 
 
 class GitHubError(RuntimeError):
@@ -172,14 +180,15 @@ def load_projects(targets_dir: Path) -> list[dict[str, Any]]:
 
 
 def _issue_from_head_ref(head_ref: str) -> int:
-    match = SPEC_ISSUE_RE.search(str(head_ref or ""))
+    """Номер задачи (issue) из имени ветки PR; 0 — ветка не харнесовская."""
+    match = BRANCH_ISSUE_RE.match(str(head_ref or ""))
     return int(match.group(1)) if match else 0
 
 
 def collect_merged_prs(
     gh: Any, target_repo: str, *, limit: int = PRS_LIMIT
 ) -> list[dict[str, Any]]:
-    """Слитые PR проекта, новые сверху; issue берём из ветки `harness/spec-N`."""
+    """Слитые PR проекта, новые сверху; issue берём из ветки `harness/...`."""
     out: list[dict[str, Any]] = []
     for pr in gh.list_pulls(target_repo, state="closed"):
         if not pr.get("merged_at"):
