@@ -1138,6 +1138,22 @@ def _cmd_sync(args: argparse.Namespace) -> int:
         dry_run=args.dry_run,
         prune=args.prune,
     )
+    if args.merge and result.get("pr_number"):
+        # Автономный режим (решение владельца 2026-12-08: «обновления —
+        # задача харнеса»): PR хроники мержится самим прогоном, без ручного
+        # review. Merge только своего PR, только что созданного/обновлённого
+        # sync'ом. Если merge невозможен (например dirty), PR остаётся
+        # открытым — следующий прогон обновит ветку и смержит.
+        pr_number = int(result["pr_number"])
+        try:
+            gh.put(
+                f"/repos/{repo}/pulls/{pr_number}/merge",
+                {"merge_method": "squash"},
+            )
+            result["merged"] = True
+        except HarnessError as exc:
+            result["merged"] = False
+            print(f"chronicle merge PR #{pr_number} не выполнен: {exc}", file=sys.stderr)
     print(json.dumps(result, ensure_ascii=False, indent=2))
     return 0
 
@@ -1188,6 +1204,8 @@ def build_parser() -> argparse.ArgumentParser:
                            "(по умолчанию sync аддитивен и историю не трогает)")
     sync.add_argument("--dry-run", action="store_true",
                       help="собрать план публикации, ничего не отправляя")
+    sync.add_argument("--merge", action="store_true",
+                      help="автоматически squash-merge своего PR после sync")
     sync.set_defaults(func=_cmd_sync)
     return parser
 

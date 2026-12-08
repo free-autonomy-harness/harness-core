@@ -505,6 +505,45 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(ref_patches[0][1]["sha"], "new-commit-sha")
         self.assertIs(ref_patches[0][1]["force"], True)
 
+    def test_sync_merge_squashes_own_pr(self) -> None:
+        """Автономный режим (2026-12-08): sync --merge мержит свой PR."""
+        class MergeGitHub(FakeGitHub):
+            def __init__(self, **kwargs: Any) -> None:
+                super().__init__(**kwargs)
+                self.puts: list[tuple[str, Any]] = []
+
+            def put(self, path: str, data: Any = None, **kwargs: Any) -> Any:
+                self.puts.append((path, data))
+                return {"merged": True}
+
+        gh = MergeGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            with mock.patch.object(chronicle, "GitHub", return_value=gh):
+                rc = chronicle.main([
+                    "sync", "--out", str(root), "--repo", "o/chronicle", "--merge",
+                ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(gh.puts, [("/repos/o/chronicle/pulls/7/merge", {"merge_method": "squash"})])
+
+    def test_sync_merge_failure_leaves_pr_open(self) -> None:
+        """Merge не прошёл (dirty) — прогон не падает, PR остаётся открытым."""
+        class DirtyGitHub(FakeGitHub):
+            def put(self, path: str, data: Any = None, **kwargs: Any) -> Any:
+                raise GitHubError(405, "Pull Request is not mergeable")
+
+        gh = DirtyGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            with mock.patch.object(chronicle, "GitHub", return_value=gh):
+                rc = chronicle.main([
+                    "sync", "--out", str(root), "--repo", "o/chronicle", "--merge",
+                ])
+        self.assertEqual(rc, 0)
+        self.assertEqual(len(gh.created_pulls), 1)
+
     def test_sync_does_not_publish_unmanaged_files(self) -> None:
         """В репозиторий-хронику идут только месячные md и index.html."""
         gh = FakeGitHub()

@@ -80,12 +80,13 @@ class ChronicleWorkflowTest(unittest.TestCase):
         self.assertIn("cp -r", merge["run"])
         self.assertIn("index.html", merge["run"])
 
-    def test_sync_step_publishes_by_pr_without_merge(self) -> None:
+    def test_sync_step_publishes_and_merges_own_pr(self) -> None:
+        # Автономный режим (решение владельца 2026-12-08): sync мержит свой PR.
         step = self._step("Publish to chronicle repo (branch + PR)")
         self.assertIn("python scripts/chronicle.py sync", step["run"])
         self.assertIn('--repo "$CHRONICLE_REPO"', step["run"])
         self.assertIn('--base "$BASE_BRANCH"', step["run"])
-        self.assertNotIn("merge", step["run"].lower())
+        self.assertIn("--merge", step["run"])
         self.assertIn("GH_TOKEN", step["env"])
 
     def test_app_tokens_have_least_privilege(self) -> None:
