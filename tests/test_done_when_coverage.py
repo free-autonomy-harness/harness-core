@@ -172,6 +172,9 @@ class DoneWhenMatchingTest(unittest.TestCase):
     def test_check_covers_commands_and_combined_profile(self) -> None:
         self.assertTrue(check_covers("npm run build", "Выполнить npm run build"))
         self.assertFalse(check_covers("build", "Запустить npm test"))
+        self.assertTrue(check_covers("node-app:unit-coverage", "Unit tests"))
+        self.assertTrue(check_covers("node-app:unit-coverage", "Покрытие тестами"))
+        # Историческое имя профиля распознаётся так же (старые отчёты).
         self.assertTrue(check_covers("node-vite:unit-coverage", "Unit tests"))
         self.assertTrue(check_covers("node-vite:unit-coverage", "Покрытие тестами"))
         self.assertFalse(check_covers("build", "Обновить описание релиза"))

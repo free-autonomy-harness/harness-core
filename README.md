@@ -13,7 +13,8 @@
   дайджест в `harness-core#15`, запуск тест-юзера по проектам из `targets/`,
   продвижение backlog с капом 1 задача/день/проект.
 - `guard/` — проверка патча до PR (пути, секреты, зависимости, kernel approval).
-- `verify/run.py`, `verify/profiles.py` — проверки target и профиль `node-vite`.
+- `verify/run.py`, `verify/profiles.py` — проверки target и профили
+  `static-site` / `node-app` (исторический синоним `node-vite`).
 - `publish/` — clone/apply/guard/verify/PR/merge/post-deploy/revert.
 - `deploy/scaffold.py` — доверенная доставка Pages workflow в target через PR.
 - `scripts/subissues.py` — GitHub sub-issues и FSM родителя.

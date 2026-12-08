@@ -1277,7 +1277,7 @@ def publish(args: argparse.Namespace) -> int:
         # Ручной отчёт агента — источник подтверждения пунктов Done when,
         # которые агент проверил сам (в manifest verify их нет).
         manual_evidence = agent_evidence_text(meta, state, artifact_dir)
-        # verify/run возвращает фактические command + ok; для node-vite это
+        # verify/run возвращает фактические command + ok; для node-app это
         # npm run typecheck/test:coverage/build и т.п. Добавляем coverage в уже
         # существующий PR-комментарий: новых сетевых вызовов не требуется.
         done_when_block = ""

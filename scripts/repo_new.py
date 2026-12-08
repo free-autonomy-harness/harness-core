@@ -373,7 +373,7 @@ def _first_issue(
         "- [ ] Production HTML в `dist` не ссылается на `/src/main.tsx`, "
         f"пути ассетов учитывают base path `/{name}/`\n"
         "- [ ] В `package.json` есть devDependency `@playwright/test` и "
-        "lockfile закоммичен — иначе внешний профиль node-vite падает "
+        "lockfile закоммичен — иначе внешний профиль node-app падает "
         "(fail-closed)\n"
         "\n"
         f"Live URL после scaffold: {site_url}\n"

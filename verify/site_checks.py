@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+"""Проверки статического сайта для core: структура HTML и локальные ссылки.
+
+Только стандартная библиотека: профиль `static-site` проверяет сайт ДО PR и
+не должен требовать node-зависимостей (`npm ci`).
+
+Логика повторяет `harness-verify/scripts/static_site.py`: слои проверки
+независимы (verify не импортирует core и наоборот), поэтому дублируем
+небольшой помощник, а не тянем чужой код.
+"""
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+from pathlib import Path
+
+HTML_SUFFIXES = (".html", ".htm")
+# Внешние ссылки (http:, mailto:, data:, //host) и ссылки на якоря проверить
+# локально нельзя — они не указывают на файл репозитория.
+_EXTERNAL_RE = re.compile(r"^(?:[a-z][a-z0-9+.\-]*:|//)", re.IGNORECASE)
+_REF_RE = re.compile(r"""(?:href|src)\s*=\s*["']([^"']+)["']""", re.IGNORECASE)
+
+
+def entry_pages(root: Path) -> list[Path]:
+    """HTML-страницы в корне репозитория (входные страницы сайта)."""
+    if not root.is_dir():
+        return []
+    return sorted(
+        path
+        for path in root.iterdir()
+        if path.is_file() and path.suffix.lower() in HTML_SUFFIXES
+    )
+
+
+def _read(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace")
+
+
+def structure_problems(root: Path, *, strict: bool = False) -> list[str]:
+    """Проблемы структуры: нет входной страницы / пустая / без <html>/<body>.
+
+    ``strict`` — профиль объявлен явно в манифесте: тогда отсутствие HTML в
+    корне ошибка. В авто-режиме репозиторий без HTML — не сайт (проверки не
+    добавляются вовсе).
+    """
+    pages = entry_pages(root)
+    if not pages:
+        if strict:
+            return ["no HTML entry page in repo root (expected index.html)"]
+        return []
+    problems: list[str] = []
+    for page in pages:
+        text = _read(page)
+        if not text.strip():
+            problems.append(f"{page.name}: empty file")
+            continue
+        lowered = text.lower()
+        if "<html" not in lowered:
+            problems.append(f"{page.name}: no <html> tag")
+        if "<body" not in lowered:
+            problems.append(f"{page.name}: no <body> tag")
+    return problems
+
+
+def _local_target(page: Path, ref: str, root: Path) -> Path | None:
+    """Локальный путь, на который указывает ссылка; None — проверять нечего."""
+    target = ref.split("#", 1)[0].split("?", 1)[0].strip()
+    if not target or target.startswith("#"):
+        return None
+    if _EXTERNAL_RE.match(target):
+        return None
+    if target.startswith("/"):
+        # Абсолютный путь зависит от base path Pages (/<repo>/) — в репозитории
+        # такого файла может не быть, проверять нечего.
+        return None
+    candidate = (page.parent / target).resolve()
+    try:
+        candidate.relative_to(root)
+    except ValueError:
+        return Path("/\0outside-repository")
+    if candidate.is_dir():
+        candidate = candidate / "index.html"
+    return candidate
+
+
+def link_problems(root: Path) -> list[str]:
+    """Битые локальные ссылки (href/src) на входных страницах."""
+    problems: list[str] = []
+    for page in entry_pages(root):
+        for ref in _REF_RE.findall(_read(page)):
+            target = _local_target(page, ref, root)
+            if target is None:
+                continue
+            if str(target) == "/\0outside-repository":
+                problems.append(f"{page.name}: link leaves the repository: {ref}")
+                continue
+            if not target.exists():
+                problems.append(f"{page.name}: broken local link {ref}")
+    return problems
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--workdir", required=True, help="корень checkout'а target'а")
+    parser.add_argument(
+        "--check",
+        choices=("structure", "links"),
+        default="structure",
+        help="какая проверка статического сайта выполняется",
+    )
+    parser.add_argument(
+        "--strict",
+        action="store_true",
+        help="профиль объявлен явно: отсутствие HTML — ошибка",
+    )
+    args = parser.parse_args(argv)
+
+    root = Path(args.workdir).resolve()
+    if args.check == "structure":
+        problems = structure_problems(root, strict=args.strict)
+    else:
+        problems = link_problems(root)
+
+    for problem in problems:
+        print(f"static-site: {problem}", file=sys.stderr)
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

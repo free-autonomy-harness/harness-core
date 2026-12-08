@@ -39,13 +39,21 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(manifest["repo"], "free-autonomy-harness/harness-sandbox")
         self.assertFalse(manifest["require_native_ci"])
         self.assertTrue(manifest["require_external_verify"])
-        self.assertEqual(manifest["profiles"], ["node-vite"])
+        self.assertEqual(manifest["profile"], "node-app")
+        self.assertEqual(manifest["profiles"], [])
         self.assertEqual(manifest["deployment"]["kind"], "github-pages")
         self.assertIn("Deploy to GitHub Pages", manifest["deployment"]["workflow_names"])
         # Песочница одобряет deps/ассеты без ручного лейбла.
         self.assertIn("allow-deps", manifest["auto_labels"])
         self.assertIn("allow-assets", manifest["auto_labels"])
         self.assertNotIn("auto_labels", load_target("core"))
+
+    def test_static_site_target_declares_profile(self) -> None:
+        # Статический сайт (fain) проверяется без npm ci: профиль static-site.
+        manifest = load_target("fain")
+        self.assertEqual(manifest["profile"], "static-site")
+        self.assertEqual(manifest["profiles"], [])
+        self.assertEqual(load_target("lab")["profile"], "node-app")
 
     def test_core_kernel_paths(self) -> None:
         manifest = load_target("core")

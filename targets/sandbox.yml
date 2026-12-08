@@ -15,9 +15,9 @@ auto_labels:
   - allow-tests
 require_native_ci: false
 require_external_verify: true
-# Один reusable профиль для всех Vite targets; команды генерируются по package.json.
-profiles:
-  - node-vite
+# Один reusable профиль для всех Node-приложений; команды генерируются по
+# package.json (npm ci, typecheck, unit-coverage, production build).
+profile: node-app
 # Regression task должен создать workflow с именем "Deploy to GitHub Pages".
 # Workflow создаёт доверенный scaffold (core/deploy/scaffold.py): агент
 # .github/workflows/** менять не может (guard), scaffold — может.

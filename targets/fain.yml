@@ -11,9 +11,10 @@ auto_labels:
   - allow-tests
 require_native_ci: false
 require_external_verify: true
-# Статический сайт на чистом JS: node-vite-профиль не нужен. package.json
-# и lockfile нужны только для build в dist (scaffold Pages npm-центричен).
-profiles: []
+# Статический сайт на чистом JS: профиль `static-site` — без npm ci/типов/
+# unit-тестов. package.json и lockfile нужны только для build в dist
+# (scaffold Pages npm-центричен), node-зависимостей у сайта нет.
+profile: static-site
 deployment:
   kind: github-pages
   url: https://free-autonomy-harness.github.io/harness-fain/

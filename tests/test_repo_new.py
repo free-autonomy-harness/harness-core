@@ -116,7 +116,7 @@ class PlanRepoBootstrapTest(unittest.TestCase):
 
     def test_first_issue_done_when_requires_playwright_and_lockfile(self) -> None:
         # Без devDependency @playwright/test и закоммиченного lockfile
-        # внешний профиль node-vite падает (fail-closed) — поэтому это
+        # внешний профиль node-app падает (fail-closed) — поэтому это
         # отдельный пункт Done when.
         body = self.plan()["first_issue"]["body"]
         self.assertIn("@playwright/test", body)

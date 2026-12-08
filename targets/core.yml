@@ -4,6 +4,9 @@ branch: main
 require_native_ci: true
 # Внешняя проверка включается только если задан HARNESS_VERIFY_REPO и токен.
 require_external_verify: true
+# Профиль не объявлен: harness-core — не сайт и не Node-приложение, поэтому
+# auto-detect не находит ни того, ни другого и профильные проверки не
+# добавляются (проверки ниже — полный набор для этого target'а).
 kernel_paths:
   - "guard/"
   - "verify/"

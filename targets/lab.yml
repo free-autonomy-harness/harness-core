@@ -11,8 +11,9 @@ auto_labels:
   - allow-tests
 require_native_ci: false
 require_external_verify: true
-profiles:
-  - node-vite
+# Node-приложение: полный node-vite набор проверок (npm ci, typecheck,
+# unit-coverage, production build).
+profile: node-app
 # Доверенный core / scaffold создаёт Pages workflow после появления
 # package.json: пустой target scaffold намеренно отклоняет (fail-closed).
 deployment:

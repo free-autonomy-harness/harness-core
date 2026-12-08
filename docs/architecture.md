@@ -63,9 +63,10 @@
    - guard (пути, сгенерированные каталоги, клиентские секреты, режимы, binary,
      размеры, labels, gitleaks);
    - verify: сначала команды манифеста, затем профили из `verify/profiles.py`
-     (манифест объявляет только `profiles: [node-vite]`, команды генерируются
-     по фактическому содержимому workdir — package.json/lockfile/scripts;
-     fail-closed: неполное окружение падает, а не пропускается);
+     (манифест объявляет только `profile: node-app|static-site`, команды
+     генерируются по фактическому содержимому workdir — package.json/lockfile/
+     scripts либо HTML-структура сайта; fail-closed: неполное окружение падает,
+     а не пропускается);
    - commit + push ветки (`-continue` для итераций), PR, status `harness/verify`.
      Body PR единый (`publish/pr.py::pr_body`): cross-repo `Closes <issue URL>`
      + route/model/attempts/base/head; при reused PR body обновляется на каждой
@@ -99,14 +100,21 @@
 
 Манифест `targets/<alias>.yml` объявляет только намерение, не команды:
 
-- `profiles: [node-vite]` — переиспользуемый набор проверок; команды генерирует
-  `verify/profiles.py` по фактическому содержимому workdir (package.json,
-  lockfile, scripts): `npm ci`, typecheck, unit/coverage, production build.
-  Fail-closed: нет lockfile или обязательных scripts — падающая проверка с
-  понятным сообщением, а не silent skip. Внешний verifier (`harness-verify`)
-  auto-detect'ит тот же профиль и добавляет trusted Playwright smoke против
-  production `vite preview` (Chromium ставится явно, артефакт
+- `profile: static-site|node-app` — профиль target'а; команды генерирует
+  `verify/profiles.py` по фактическому содержимому workdir. Если поле не
+  объявлено, профиль определяется автоматически (`package.json` с
+  зависимостями или vite-конфигом → `node-app`, иначе `static-site`).
+  Исторический список `profiles:` и имя `node-vite` (синоним `node-app`)
+  поддерживаются для совместимости.
+- `node-app` — полный node-vite набор: `npm ci`, typecheck, unit/coverage,
+  production build. Fail-closed: нет lockfile или обязательных scripts —
+  падающая проверка с понятным сообщением, а не silent skip. Внешний verifier
+  (`harness-verify`) добавляет trusted Playwright smoke против production
+  `vite preview` (Chromium ставится явно, артефакт
   `browser-diagnostics-<sha>` со скриншотом/console/network).
+- `static-site` — статический сайт: структура HTML и локальные ссылки, без
+  `npm ci` (node-зависимостей у сайта нет). Неизвестное имя профиля —
+  ошибка загрузки манифеста (fail-closed), а не «всё зелёное».
 - `deployment: {kind: github-pages, url: ..., workflow_names: [...]}` —
   включает post-deploy gate после squash merge: ожидание Actions deployment
   именно на `merge_sha` (имена workflow из манифеста), затем dispatch

@@ -325,7 +325,8 @@ def check_covers(check_kind: str, item_text: str) -> bool:
     """Проверить, относится ли выполненная проверка к виду критерия.
 
     ``check_kind`` может быть как каноническим именем (``build``), так и именем
-    стадии/командой (``node-vite:unit-coverage``, ``npm run build``).
+    стадии/командой (``node-app:unit-coverage``, ``npm run build``). Историческое
+    имя ``node-vite:unit-coverage`` распознаётся так же.
     """
     expected = match_check(item_text)
     return expected is not None and expected in _check_kinds(check_kind)

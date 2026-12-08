@@ -1058,6 +1058,7 @@ def load_target(alias: str) -> dict[str, Any]:
     data.setdefault("require_external_verify", False)
     data.setdefault("profiles", [])
     data.setdefault("profile_options", {})
+    data.setdefault("profile", "")
     for check in data["verify"]:
         if not isinstance(check, dict) or not check.get("name") or not check.get("run"):
             raise HarnessError(f"target {alias}: each verify entry needs name and run")
@@ -1079,6 +1080,21 @@ def load_target(alias: str) -> dict[str, Any]:
         )
     if not isinstance(data["profile_options"], dict):
         raise HarnessError(f"target {alias}: profile_options must be a mapping")
+
+    # Явный профиль target'а: static-site|node-app (синоним node-vite).
+    # Неизвестное имя — ошибка загрузки манифеста (fail-closed), а не
+    # «профиль не применился, всё зелёное».
+    profile = str(data.get("profile") or "").strip()
+    if profile:
+        from verify.profiles import normalize_profile  # noqa: E402
+
+        try:
+            normalize_profile(profile)
+        except HarnessError as exc:
+            raise HarnessError(f"target {alias}: {exc}") from exc
+        data["profile"] = profile
+    else:
+        data["profile"] = ""
 
     # Опциональный post-deploy gate после merge (deployment на merge_sha +
     # live smoke до record_success/close issue).

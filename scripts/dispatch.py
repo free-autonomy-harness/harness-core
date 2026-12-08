@@ -97,17 +97,23 @@ def log(message: str) -> None:
 def verify_payload(manifest: dict[str, Any]) -> str:
     """JSON для work/agent: явные проверки манифеста + заявленные профили.
 
-    Профили нужны агенту ЗАРАНЕЕ: core-профиль node-vite гоняет unit-тесты с
+    Профили нужны агенту ЗАРАНЕЕ: core-профиль node-app гоняет unit-тесты с
     --coverage (нужен vitest coverage provider), а внешний verifier требует
     @playwright/test и trusted browser smoke. Живой баг lab issue-16
     (run 47394058130): агент сделал корректное приложение по манифестным
-    проверкам, но publish упал на node-vite:unit-coverage — в промпте этих
+    проверкам, но publish упал на node-app:unit-coverage — в промпте этих
     требований не было.
+
+    Профиль берётся из поля `profile:` (static-site|node-app) и/или списка
+    `profiles:`; если не объявлен — профиль определится по содержимому
+    checkout'а, и подсказки по нему заранее неизвестны.
     """
+    from verify.profiles import manifest_profiles  # noqa: E402
+
     return json.dumps(
         {
             "checks": manifest.get("verify", []),
-            "profiles": manifest.get("profiles", []),
+            "profiles": manifest_profiles(manifest),
         }
     )
 

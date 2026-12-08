@@ -73,9 +73,10 @@ def verify(workdir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     }
     # Сначала статические проверки манифеста (они должны видеть дерево до
     # npm ci: no-generated-artifacts падает на node_modules/dist), затем
-    # проверки, сгенерированные профилями (profiles: [node-vite]) по
-    # package.json/lockfile/scripts. Профиль fail-closed: без lockfile/scripts
-    # его проверки падают с понятным сообщением.
+    # проверки, сгенерированные профилями (profile: node-app | static-site) по
+    # package.json/lockfile/scripts или по HTML-структуре сайта. Профиль
+    # fail-closed: без lockfile/scripts его проверки падают с понятным
+    # сообщением.
     checks = [dict(check) for check in manifest.get("verify", [])]
     checks.extend(expand_profiles(workdir, manifest))
     results = [run_check(workdir, check, env) for check in checks]
