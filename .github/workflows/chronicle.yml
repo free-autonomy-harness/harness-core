@@ -1,0 +1,184 @@
+name: core / chronicle
+# P4.1 «Хроника»: помесячный архив «что сделал харнес» + статический сайт.
+#
+# Шаги:
+#   0) restore — вернуть уже опубликованное дерево хроники (иначе сайт
+#      знал бы только сегодняшний день; репозитория может ещё не быть —
+#      шаг необязательный);
+#   1) day  — собрать факты дня из harness-core (закрытые harness:done с их
+#      финальным блоком «Сделано/Проверено/Осталось», провалы, вердикты
+#      тест-юзера, прогоны, комментарии дневника #15) → YYYY-MM/YYYY-MM-DD.md;
+#   2) site — собрать единый index.html по дереву месячных md (без внешних
+#      зависимостей, поиск по тексту встроен в страницу);
+#   3) sync — положить дерево в репозиторий-хронику через ветку+PR
+#      (merge не выполняется: оператор смотрит diff; sync аддитивен —
+#      опубликованные дни не стираются).
+#
+# Расписание — по желанию владельца (после дневного цикла `core / daily`,
+# который стартует в 06:00 UTC). Репозиторий-хронику создаёт оператор
+# (`manage / repo-new`), App должен быть на нём установлен.
+#
+# Security: inputs идут только через `env:` (CV103) — в run-скриптах нет
+# прямой интерполяции `${{ inputs.* }}`.
+on:
+  schedule:
+    - cron: "37 6 * * *"
+  workflow_dispatch:
+    inputs:
+      date:
+        description: "День в формате YYYY-MM-DD (пусто = сегодня, UTC)"
+        required: false
+        type: string
+        default: ""
+      issue_repo:
+        description: "owner/harness-core (источник фактов)"
+        required: false
+        type: string
+        default: "free-autonomy-harness/harness-core"
+      diary_issue:
+        description: "issue-дневник в harness-core"
+        required: false
+        type: string
+        default: "15"
+      chronicle_repo:
+        description: "owner/harness-chronicle (куда публикуем)"
+        required: false
+        type: string
+        default: "free-autonomy-harness/harness-chronicle"
+      base_branch:
+        description: "base-ветка репозитория-хроники"
+        required: false
+        type: string
+        default: "main"
+      publish:
+        description: "Открыть PR с деревом хроники"
+        required: false
+        type: boolean
+        default: true
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-chronicle
+  cancel-in-progress: false
+
+jobs:
+  chronicle:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      # Имена репозиториев — из env (не из интерполяции в run:).
+      - name: Resolve repo names
+        id: repos
+        env:
+          CHRONICLE_REPO: ${{ github.event.inputs.chronicle_repo || 'free-autonomy-harness/harness-chronicle' }}
+        run: |
+          echo "name=${CHRONICLE_REPO##*/}" >> "$GITHUB_OUTPUT"
+          echo "full=$CHRONICLE_REPO" >> "$GITHUB_OUTPUT"
+
+      # Чтение фактов: дневник, issues и прогоны harness-core
+      # (issues: read + actions: read).
+      - name: Core read token
+        id: core-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-issues: read
+          permission-actions: read
+
+      # Запись в репозиторий-хронику: ветка + PR (contents: write,
+      # pull_requests: write). Merge не делается — это делает оператор.
+      - name: Chronicle write token
+        id: chronicle-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.repos.outputs.name }}
+          permission-contents: write
+          permission-pull-requests: write
+
+      # Уже опубликованное дерево — в локальный вид: без этого сайт знал бы
+      # только про сегодняшний день, а sync (аддитивный) всё равно сохранил бы
+      # старые дни в репозитории. Репозитория может ещё не быть — шаг
+      # необязательный, тогда дерево собирается с нуля.
+      - name: Restore published chronicle tree
+        id: restore
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          repository: ${{ steps.repos.outputs.full }}
+          ref: ${{ github.event.inputs.base_branch || 'main' }}
+          path: chronicle-remote
+          token: ${{ steps.chronicle-token.outputs.token }}
+          persist-credentials: false
+
+      - name: Merge restored tree into local chronicle
+        if: steps.restore.outcome == 'success'
+        run: |
+          mkdir -p chronicle
+          for month in chronicle-remote/[0-9][0-9][0-9][0-9]-[0-9][0-9]; do
+            if [ -d "$month" ]; then
+              cp -r "$month" chronicle/
+            fi
+          done
+          if [ -f chronicle-remote/index.html ]; then
+            cp chronicle-remote/index.html chronicle/index.html
+          fi
+          rm -rf chronicle-remote
+
+      - name: Collect day (harness-core → YYYY-MM/YYYY-MM-DD.md)
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          ISSUE_REPO: ${{ github.event.inputs.issue_repo || 'free-autonomy-harness/harness-core' }}
+          DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
+          DAY: ${{ github.event.inputs.date || '' }}
+          OUT: chronicle
+        run: |
+          python scripts/chronicle.py day \
+            --issue-repo "$ISSUE_REPO" \
+            --diary-issue "$DIARY_ISSUE" \
+            --date "$DAY" \
+            --out "$OUT"
+
+      - name: Build site (index.html по дереву месячных md)
+        env:
+          OUT: chronicle
+        run: |
+          python scripts/chronicle.py site --out "$OUT"
+
+      - name: Publish to chronicle repo (branch + PR)
+        if: steps.chronicle-token.outcome == 'success' && github.event.inputs.publish != 'false'
+        env:
+          GH_TOKEN: ${{ steps.chronicle-token.outputs.token }}
+          CHRONICLE_REPO: ${{ steps.repos.outputs.full }}
+          BASE_BRANCH: ${{ github.event.inputs.base_branch || 'main' }}
+          OUT: chronicle
+        run: |
+          python scripts/chronicle.py sync \
+            --out "$OUT" \
+            --repo "$CHRONICLE_REPO" \
+            --base "$BASE_BRANCH"
+
+      - name: Upload chronicle tree
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: chronicle-tree
+          path: chronicle/
+          if-no-files-found: ignore
+          retention-days: 90
