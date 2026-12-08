@@ -26,18 +26,20 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
   - Pull requests: Read and write
   - Issues: Read and write
   - Commit statuses: Read and write
-  - Checks: Read-only (нужно для чтения нативного CI)
+  - Checks: Read and write (write нужен ревьюеру мета-редактора — check run
+    `meta-review`; живой факт 2026-12-08: с read токен ревьюера не создавался)
   - Actions: Read and write
   - Secrets: Read and write
   - Variables: Read and write (отдельное право `actions_variables`; именно оно
     даёт доступ к `HARNESS_PAUSED`, `HARNESS_DRY_RUN`, `HARNESS_FAILURES`)
   - Workflows: Read and write (нужно для kernel PR, меняющих `.github/workflows`)
   - Metadata: Read-only
-- Install App на `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`.
+- Install App на все репозитории организации (2026-12-08 — App установлен на
+  все репо, включая новые `harness-fain`, `harness-chronicle`).
 
 Сгенерируйте private key. `APP_ID` и `APP_PRIVATE_KEY` удобнее сделать
 организационными secrets с видимостью **All repositories** — тогда их видят
-все четыре репозитория, включая `harness-verify`. Если secrets локальные,
+все репозитории организации, включая `harness-verify`. Если secrets локальные,
 добавьте их минимум в `harness-core`, `harness-work` и `harness-verify`:
 
 - `APP_ID`

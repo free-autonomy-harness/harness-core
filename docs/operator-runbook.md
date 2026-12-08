@@ -248,3 +248,145 @@ Dry-run PR сами по себе не доказывают качество mer
 - `HARNESS_PAUSED` останавливает очередь, `HARNESS_DRY_RUN` запрещает merge, а `core / resume` действует глобально.
 - Для Harness² нужны `REVIEW_API_KEY`, `REVIEWER_APP_ID`, `HARNESS_OPERATOR` и права App; для fain секреты необязательны.
 - Память оставляем, но retrieved по умолчанию выключен до расширенного A/B минимум на 10 парах.
+
+
+---
+
+# Что остаётся руками (инвентарь P4.3)
+
+> Факты — на 2026-12-08 (вечер), по коду, планам и журналу
+> `core/docs/CAPABILITIES.md`.
+>
+> Правило раздела: в регулярном цикле
+> **daily → dispatch → agent → publish → verify → done** оператор не нужен.
+> Всё, что ниже, — либо разовые настройки, либо реакция на сбой, либо
+> сознательное «право вето».
+
+В регулярном цикле харнеса оператор не нужен: задачи берутся, код пишется,
+проверяется и сливается без человека. Ниже — перечень того, что GitHub не
+даёт через API (права App, установка App, PAT, ключи провайдера), что пока не
+автоматизировано, и что уже сделано. Пункты размечены: **API-невозможно**
+(навсегда руками), **не автоматизировано** (технически можно, но доверенного
+шага нет), **сделано** (больше не требуется). Один и тот же пункт бывает
+«API-невозможно» только для текущего способа (например, `build_type=workflow`
+ставится PAT'ом, но не App-токеном). После каждого живого прогона статусы
+пересматриваются.
+
+## Инвентарь
+
+| Действие | Когда | Почему руками (API-невозможно / не автоматизировано) | Инструкция | Статус |
+|---|---|---|---|---|
+| Права Admin App `free-autonomy-harness-settings` в UI: `Pull requests: write`, `Checks: write` | перед любым живым прогоном, где нужен Admin App (merger мета-правок, `manage / spec-merge`), и после любой ротации ключа | **API-невозможно** — права существующей установки меняются только в UI GitHub; харнес умеет лишь читать факт | Org → Settings → GitHub Apps → `free-autonomy-harness-settings` → Repository permissions: Pull requests = Read and write, Checks = Read and write. Проверка факта: `manage / app-permissions` (cron 05:17 UTC + ручной запуск) пишет отчёт в `harness-core#15` | `pull_requests: write` — **сделано** (владелец, 2026-12-06; run `47627002710`: update-branch перестал давать 403). `checks: write` — **подтверждения выдачи в доках нет**: `manage-settings/README.md` и `bootstrap/app-manifest.yml` до сих пор пишут «не выданы», при этом живой merge мета-правок 2026-12-08 (run `48067435843`) прошёл, то есть App сегодня читает check-runs. Факт снимает `manage / app-permissions` |
+| Права основного бота `free-autonomy-harness-bot`: `Checks: write`, `Pull requests: write` | перед первым живым прогоном ревьюера мета-редактора | **API-невозможно** — выдача прав App только в UI GitHub | Org → Settings → GitHub Apps → `free-autonomy-harness-bot` → Repository permissions → Checks = Read and write, Pull requests = Read and write | **сделано** (2026-12-08): checks поднят с read до write (run `48052221458` — без write токен ревьюера не выдавался: «The level of access for permissions requested are not granted to this installation»). Итоговый набор по runbook §3: metadata read; actions, actions variables, checks, code, commit statuses, issues, pull requests, workflows — read & write |
+| Установка bot-App `free-autonomy-harness-bot` на новый target-репо | при появлении нового проекта | **API-невозможно** — установить App может только владелец аккаунта (UI или PAT); App-токен Admin App не умеет ставить другие App | Settings → Install App → `free-autonomy-harness-bot` → выбрать репозиторий. Проверка покрытия: `core / app-check` (ручной запуск) печатает фактический `GET /installation/repositories` | **сделано** для текущего набора: App установлен на все репо (runbook §3, 2026-12-08). Для нового target — проверить покрытие (см. кандидат «сверка покрытия App» в автоматизируемых) |
+| PAT: `build_type=workflow` для Pages нового target-репо | один раз на каждый target-репо с сайтом на workflow-сборке | **API-невозможно** для имеющихся токенов: installation-токен App → `POST /pages` = 403, `PUT /pages` для сайта, созданного `GITHUB_TOKEN`, = 403 (run `47560168121`); `GITHUB_TOKEN` → `PUT /pages` = 403 (run `47558712228`) | Создать PAT с правом Pages, `PUT /repos/OWNER/REPO/pages` c `{"build_type":"workflow"}`. Дальше сайт держит `manage / settings` (cron */30) | **сделано** для sandbox (через manage run `47393500023`) и lab (PAT владельца после первого scaffold). Для новых target — разовый шаг (CV95 = PARTIAL). Для **служебных листьев** PAT не нужен: `manage / repo-new` с `template=leaf` сам включает Pages «Deploy from a branch» (CV123, живой прогон `harness-leaf-test`) |
+| Секреты `APP_ID` + `APP_PRIVATE_KEY` (core, work, verify) | первичная установка; ротация приватного ключа | **API-невозможно** — приватный ключ генерирует и отдаёт GitHub в UI (файл `.pem`), значение читает только владелец | Settings → Developer settings → GitHub Apps → App → Generate private key; `gh secret set APP_PRIVATE_KEY < key.pem --org OWNER --repos ...`; проверить: `openssl pkey -in key.pem -noout -check`. Имена `APP_ID`/`APP_PRIVATE_KEY` — org-level, видимость All repositories | **сделано** (bootstrap.md: org secrets, видны всем четырём репо) |
+| Секреты `MANAGE_APP_ID` + `MANAGE_APP_PRIVATE_KEY` (manage-settings) | первичная установка Admin App; ротация ключа | **API-невозможно** — ключ выдаёт GitHub в UI | `manage-settings/README.md`, шаг 3: создать App по манифесту → скачать `.pem` → `gh secret set MANAGE_APP_ID/MANAGE_APP_PRIVATE_KEY --org OWNER --repos manage-settings`. Имена заняты ботом в core/work — не трогать | **сделано** (App `free-autonomy-harness-settings` работает: installation id `186829886`, покрыто 7 репо) |
+| Секрет `NVIDIA_API_KEY` (harness-work; org, selected: harness-work + harness-verify) | первичная установка; смена/истечение модельного ключа | **API-невозможно** — ключ выдаёт провайдер моделей, не GitHub | `harness-work` → Settings → Secrets → `NVIDIA_API_KEY` (один ключ на маршруты NVIDIA из `work/scripts/model_chain.json`). Тот же ключ обслуживает ревьюера мета-редактора (fallback `REVIEW_API_KEY`) | **сделано** (все прогоны агента идут; ревьюер тоже — живой approve/reject 2026-12-08) |
+| Секрет `REVIEW_API_KEY` (harness-verify) | раньше — перед первым живым прогоном мета-редактора | **API-невозможно** (отдельный модельный ключ провайдера), **но обойдено**: workflow берёт org `NVIDIA_API_KEY`, если секрета нет | `harness-verify` → Secrets → `REVIEW_API_KEY` (перекрывает fallback; по умолчанию — org `NVIDIA_API_KEY`) | **сделано без отдельного секрета** (2026-12-08: fallback на org secrets; живой approve/reject подтверждены — CV122). Значение по умолчанию для ревьюера: `REVIEW_MODEL=minimaxai/minimax-m3.1-flash` (живой факт: kimi на этом ключе отвечает пусто) |
+| Секрет `REVIEWER_APP_ID` (manage-settings) | раньше — там же | **не автоматизировано** (числовой ID App известен только из UI), **но обойдено**: merger берёт org `APP_ID`, если секрет не задан; ID ревьюера всё равно fail-closed сверяется с `MANAGE_APP_ID` | `manage-settings` → Secrets → `REVIEWER_APP_ID` = число (App ID, не client ID). Перекрывает fallback (по умолчанию — org `APP_ID`, основной бот) | **сделано без отдельного секрета** (2026-12-08, CV122: живой approve → merge и живой reject → merge отклонён) |
+| Переменная `HARNESS_OPERATOR` (manage-settings, repo или org) | перед первым живым прогоном мета-редактора | **не автоматизировано** — actor-гейт намеренно fail-closed: значение = логин человека, которому разрешён ручной запуск merger'а | `manage-settings` → Settings → Variables → `HARNESS_OPERATOR` = ваш логин GitHub. Не задана или не совпала — красный шаг без merge | **сделано** (2026-12-08, значение `beassaf01`) |
+| Переменная `REVIEW_MODEL` (harness-verify + manage-settings) | если ревьюер не отвечает (пустой ответ модели, 429) | **не автоматизировано** — выбор модели ревьюера в переменной репозитория; харнес не переключает её сам | `harness-verify`/`manage-settings` → Settings → Variables → `REVIEW_MODEL` = `nvidia/<model>` | **сделано** (2026-12-08: выставлен `minimaxai/minimax-m3.1-flash` — на kimi ревьюер возвращал «NVIDIA API returned an empty answer») |
+| Kill switch `HARNESS_META_EDIT_PAUSE` | вето на любые merge мета-правок; снятие паузы | **сознательное ручное действие** (не баг автоматизации): значение `true` в manage-settings или в целевом репо запрещает `manage / harness-edit-merge` сливать PR; строгие значения только `true`/`false`, всё прочее = пауза | `manage-settings` (и/или целевой репо) → Variables → `HARNESS_META_EDIT_PAUSE` = `true`; снятие = `false` или удаление переменной | **сделано** (не задана = не на паузе; чтение с ошибкой = merge запрещён) |
+| Ручной approve kernel PR (`harness:needs-approval`) | PR в `core`, затрагивающий kernel-пути (`guard/`, `verify/`, `publish/`, `.github/`, `targets/`, `scripts/common.py`, `scripts/dispatch.py`, `scripts/notify.py`, `scripts/resume.py`, `scripts/usage.py`, `scripts/import_tasks.py`, `scripts/bootstrap_labels.py`, `scripts/check_config.py`) или `.github/workflows/**` | **сознательное ручное действие** по конструкции guard: такие PR не мержатся авто-merge'ем, `core/publish` останавливается и ставит `harness:needs-approval` | Открыть PR в `core` → проверить diff → merge вручную → закрыть issue (лейбл `harness:needs-approval` снимает publish в своём merge-пути; при ручном merge он остаётся на закрытой issue) | **сделано** (механизм живой; частота — по мере правок core) |
+| `core / resume` | после глобальной паузы (`HARNESS_PAUSED=true`) или серии блокировок | **не автоматизировано** — действие глобальное (снимает паузу, сбрасывает счётчики, возвращает failed/blocked/dry-run в очередь), решение «сейчас чинить всё» — за владельцем | Actions → `core / resume` → Run workflow. Перед запуском: понимать, что это снимает `HARNESS_DRY_RUN=false` глобально | **сделано** (инструмент есть; вызывается по факту сбоя) |
+| `/harness retry` в issue | после падения задачи (`harness:failed`) | **не автоматизировано** — команда в issue от автора-участника org; решение «повторить» за владельцем | Комментарий `/harness retry` в issue задачи (или добавить лейбл `harness:task` вручную). Внимание: в dry-run-состоянии команда игнорируется — там нужен `core / resume` | **сделано** (команда разбирается в `core/scripts/dispatch.py`) |
+| Лейблы `allow-tests` / `allow-deps` (`harness:needs-labels`) | guard требует явного разрешения менять тесты/зависимости | **не автоматизировано** — это разовое решение по конкретному патчу (в `core/targets/sandbox.yml` `auto_labels` разрешает заранее; для остальных target — нет) | Добавить нужный лейбл в issue → повторить `core / publish` с тем же `run_id` | **сделано** (живой пример: fain — publish `47895214928` потребовал `allow-deps`) |
+| Новый target: манифест `core/targets/<alias>.yml` + запись в `manage-settings/settings.yml` | при создании нового проекта | **частично API-возможно, частично руками**: репо и первое issue создаёт `manage / repo-new` (`mode=create`), protection подхватывается сам (`discover_repositories: true` → `default_protection`), но (1) `core/targets/` — kernel-путь core → PR требует ручного approve, (2) `manage-settings/settings.yml` не может менять агент (репо иммунно) → PR в manage-settings делает человек, (3) Pages-блок нового репо в `settings.yml` `apply_pages` не покрывает (обходятся только явные записи списка) | 1) `manage / repo-new` (`mode=create`, `name`, `alias`) → 2) PR в `core` с `targets/<alias>.yml` → approve → merge → 3) PR в `manage-settings` с блоком репо в `settings.yml` (protection + `pages: enabled, build_type: workflow`) → merge → 4) scaffold доставляет deploy-workflow | **не автоматизировано** — для lab шаги делались по частям: манифест `core/targets/lab.yml` (merged `core@1f868ad`), блок репо в `settings.yml` (merged `manage-settings@376d571`), protection (manage run `47391621543`) |
+| Служебный лист (хроника, будущие интеграции): создать репо + Pages | при появлении нового служебного листа | **API-возможно** — `manage / repo-new` с `template=leaf` делает всё: public-репо с `auto_init` (README) + Pages «Deploy from a branch» (`main`, `/`); без first_issue, target-лейблов/variables и манифеста `core/targets/<alias>.yml` | `manage / repo-new` (`template=leaf`, `name`) | **сделано** (CV123 → OK: живой прогон `harness-leaf-test` — репо создан, Pages source main /, target-обвязки нет; тестовый репо после проверки удалён) |
+| Хроника (P4.1): создать `harness-chronicle`, поставить App, включить Pages | один раз | **API-возможно** через `manage / repo-new` (`template=leaf`); установка App — UI | `manage / repo-new` (`template=leaf`) → Install App на `harness-chronicle` (`contents: write`, `pull_requests: write`) → Pages | **сделано** (2026-12-08): репо создано, App установлен, Pages живёт — https://free-autonomy-harness.github.io/harness-chronicle/; PR #1 смержен, в дереве main `2026-12/2026-12-08.md` и `index.html` (CV117) |
+| Хроника: merge PR хроники | раньше — каждый день | **больше не ручной** — с 2026-12-08 автономный режим: cron ежечасно (`17 * * * *`), `sync --merge` мержит свой PR сам; при dirty — fail-soft (PR остаётся открытым, следующий прогон смержит) | Ничего делать не нужно. Если PR завис (fail-soft не сработал) — открыть PR в `harness-chronicle` (ветка `harness/chronicle`), проверить diff, смержить | **сделано** (CV121 = OK, commit `941b52a`) |
+| Запуск мета-редактора `core / harness-edit` | когда в память попал новый урок, который хочется превратить в правку харнеса | **не автоматизировано** — workflow поддерживает `workflow_dispatch` и `repository_dispatch`, но отправителя события типа `harness-edit` в коде нет (в репозиториях встречаются только `meta-review`, `verify-ref`, `verify-live`, `verify-patch`): живой прогон 2026-12-08 (CV122) был ручным запуском | Actions → `core / harness-edit` → Run workflow (`lesson_id`, `component`, `patch_file`/`inline_diff`) → дальше ревьюер и merger отработают сами | **не автоматизировано** (см. кандидат «авто-отправка dispatch после публикации урока») |
+| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в `harness-sandbox`/`harness-lab`/`harness-fain` пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — отдельная задача (workflow в `core`, обновляющий `data/news.json` PR-ом) | **сделано** (правило записано в плане, нарушение уже было и откачено коммитом `8fe14a44c6`) |
+
+## Автоматизируемо — кандидаты
+
+Не «сделать», а конкретные пути, которые убирают ручной шаг. Приоритет — по
+частоте и по риску. Кандидаты, закрытые автономным режимом, помечены.
+
+| Кандидат | Что автоматизируем | Путь | Оценка риска | Куда в очередь |
+|---|---|---|---|---|
+| ~~Merge PR хроники~~ | ежедневный ручной merge в `harness-chronicle` | — | — | **закрыто** (CV121: cron ежечасно + `sync --merge`, свой PR мёржится сам) |
+| Авто-отправка `repository_dispatch` типа `harness-edit` | ручной запуск мета-редактора `core / harness-edit` | после публикации урока (`core / lessons`, mode=publish) харнес сам шлёт dispatch в core по образцу, как `core / harness-edit` шлёт `meta-review` в harness-verify | средний: нужен белый список компонентов и тот же allow-list, что у merge-пути; иначе мета-правка может инициироваться без причины | P-H2.2 (план `HARNESS2_RECURSION_PLAN.md`) |
+| Смысловая сверка хроники с дневником | «файл дня не врёт» — сейчас проверяется только redact и идемпотентность | регресс согласованности: числа из файла дня == числа из дайджеста `core / daily` и issue за день (требование P4.3 и правило AGENTS.md про баги отчётности) | низкий: тест, а не изменение поведения | P4.3 (критерий приёмки) |
+| Проверка прав `checks: write` | ручную проверку «а выдано ли право» после выдачи | `manage / app-permissions` уже снимает факт и пишет отчёт в дневник — не хватает явного «список недостающих прав → шаг оператору» в дайджесте | низкий: отчёт уже есть, нужен только формат | P4.3 / CV110 |
+| Сверка покрытия bot-App по репо | ручную установку App на новый target | `manage / settings` (уже видит все репо установки) сверял бы список target'ов из `core/targets/*.yml` с фактом `GET /installation/repositories` и писал в дневник «App не установлен на <repo>» | низкий: только чтение | P4.3 |
+| Авто-approve `allow-tests`/`allow-deps` по правилам target | ручное добавление лейблов guard'а | расширить `auto_labels` (как в `core/targets/sandbox.yml`) на остальные target по манифесту, чтобы guard не останавливал типовое изменение | средний: ослабляет guard ровно на перечисленные пути — правило должно быть явным в манифесте, не «разрешить всё» | P4.3 |
+| Авто-retry упавшей задачи | ручной `/harness retry` | один автоматический retry с backoff внутри `core/scripts/dispatch.py` (счётчик уже есть в state-комментарии) | средний: риск цикла падений; нужен лимит и запрет для dry-run-состояния | P4.3 |
+| Публикация активной конфигурации Harness² в дневник | ручную проверку «какие App/переменные сейчас активны» | manage-settings публиковал бы в дневник факт (без значений секретов): какой App-ID используется как ревьюер, задана ли `HARNESS_OPERATOR`, какая `REVIEW_MODEL` | низкий: это идентификаторы и имена, не ключи; actor-гейт при этом не трогается | P-H2.7 (план `HARNESS2_RECURSION_PLAN.md`) |
+| Регресс согласованности отчётности | ручной разбор жалоб «счётчики не сходятся» | тест, который сверяет числа в дайджесте со списками (счётчики == списки, токены ≠ 0 при наличии usage) — это уже требование P4.3 | низкий: тест, а не изменение поведения | P4.3 (критерий приёмки) |
+
+## Шаблон новой строки
+
+| Действие | Когда | Почему руками (API-невозможно / не автоматизировано) | Инструкция | Статус |
+|---|---|---|---|---|
+| <что делает руками> | <в какой момент цикла> | <API-невозможно: какое право/endpoint недоступен, или не автоматизировано: почему нет довееренного шага> | <точные шаги: где в UI, что нажать, чем проверить> | <сделано / не сделано / не автоматизировано + дата и run id> |
+
+Правила заполнения:
+
+- «Когда» — привязка к моменту цикла или к сбою, а не к абстрактной
+  периодичности;
+- «Почему руками» — конкретный API/право, а не «так сложнее»;
+- «Инструкция» — шаги, по которым это можно повторить без чтения кода;
+- «Статус» — с датой и run id, если был живой факт; иначе без выдуманной
+  даты.
+
+## Расхождения план↔код↔доки (зафиксировать, не чинить здесь)
+
+1. **Права App: README против журнала плана.** `manage-settings/README.md`
+   (строка 79) пишет, что `pull_requests: write` и `checks: write` «ещё не
+   выданы» в UI; журнал `core/docs/CAPABILITIES.md` (CV79, запись
+   2026-12-06) фиксирует выдачу `pulls: write` живьём (run `47627002710`).
+   Про `checks: write` Admin App подтверждения выдачи в доках нет, хотя живой
+   merge мета-правок 2026-12-08 (run `48067435843`) прошёл. Факт снимает
+   `manage / app-permissions`.
+2. **`core/docs/bootstrap.md` устарел по правам бота.** В bootstrap у
+   `free-autonomy-harness-bot` стоит `Checks: Read-only` и «Install App на
+   `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`»; факт
+   2026-12-08: checks поднят до write (run `48052221458`), App установлен на
+   все репо (runbook §3). Документ, по которому оператор делает первичную
+   установку, учит неверному минимуму.
+3. **PAT для Pages не упомянут в runbook §3.** Раздел 3 перечисляет секреты и
+   права App, но разовый PAT-шаг (`build_type=workflow` для сайта, созданного
+   `GITHUB_TOKEN`) там не описан, хотя он есть в плане (блок «Окружение vs
+   harness», CV95 = PARTIAL). Для служебных листьев PAT больше не нужен
+   (`template=leaf` сам включает Pages), для target-сайтов — нужен.
+4. **План P4.3 говорит «approve на protected-пути», код — про kernel-пути
+   core.** Guard помечает `requires_approval` для kernel-путей `core`
+   (`core/targets/core.yml`) и для `.github/workflows/**` в `core`; в
+   target-репо protected-путь approve'а не требует. Формулировка плана
+   шире факта.
+5. **Инвентарь сам по себе не закрывает P4.3.** Критерий приёмки P4.3 —
+   чек-лист с разметкой **плюс** подтверждённый живой полностью автономный
+   цикл **плюс** регрессия на «отчёт противоречит сам себе». Здесь есть
+   только чек-лист; статус P4.3 остаётся `[ ]`.
+6. **CV95 и план описывают создание Pages-сайта по-разному.** CV95: сайт
+   создаёт scaffold (`configure-pages@v5`, enablement — живой run
+   `47555813657`), а PAT нужен только для `build_type=workflow`. Блок
+   «Окружение vs harness» в плане говорит «одноразовое создание Pages-сайта
+   и `build_type` (PAT)». Фактически нужен только `build_type`.
+7. **У мета-редактора нет автоматического триггера.** План P-H2.2 описывает
+   доверенный процесс публикации памяти, но отправителя `repository_dispatch`
+   типа `harness-edit` в коде нет (см. строку таблицы выше): живой прогон
+   CV122 — ручной `workflow_dispatch`. До появления автоматического триггера
+   запуск мета-редактора остаётся ручным шагом.
+8. **CV118 (жизненный цикл SPEC) — PARTIAL:** правки 2026-12-08 (пересборка
+   ветки снимка от base, честный комментарий о merge, привязка кодовых PR к
+   задаче) ещё не прогонялись вживую — живого `work / test-user` с вердиктом
+   `done` после правок не было. Это не ручной шаг владельца, но повод не
+   считать цикл SPEC полностью закрытым.
+9. **Строка CV110 в реестре устарела по статусу.** В `CAPABILITIES.md` CV110
+   всё ещё `PARTIAL — код+тесты, до живого approve/reject`, хотя CV122 и
+   журнал фиксируют живой approve (run `48052174129` → `48067435843` → merge)
+   и живой reject (PR `harness-work#3`, merge отклонён). Реестр append-only:
+   правильный ход — новая строка, а не переписывание CV110.
+10. **Текст runbook §3 «Harness²» местами сбит.** После правки 2026-12-08
+    (`a7877b3`) в пункт 3 (`HARNESS_OPERATOR`) вставлен абзац про права бота, и
+    начало фразы потерялось: после «…Выдача прав — только UI GitHub.» идёт
+    «доступная этому репозиторию: ваш логин GitHub…» — предложение о значении
+    переменной не читается. Раздел этот переписывается; чек-лист выше
+    фиксирует правильную формулировку.
+11. **`core / app-check` нигде не упомянут в доках.** Это единственный
+    workflow, печатающий фактический `GET /installation/repositories`
+    (покрытие App), но ни runbook (§6 «с чего начать день»), ни план его не
+    называют.
