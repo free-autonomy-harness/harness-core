@@ -615,6 +615,16 @@ held-out задачах; вывод зафиксирован в этом пла�
 - Порядок: снапшот → `HARNESS_MEMORY_SHADOW=true` (пишем отчёт, prompt не
   меняем) → сбор и сравнение на held-out → только потом `HARNESS_MEMORY_ENABLED=true`.
 
+> **Расширенный A/B — первые 2 новые пары (2026-12-08, chain v2):**
+> pair4 clamp (#28 baseline/#29 retrieved): baseline 1614 с
+> (attempts 2) vs retrieved 5417 с (attempts 4); pair5 slugify
+> (#30 baseline/#31 retrieved): baseline 4130 с (attempts 2) vs
+> retrieved 460 с (attempts 1). Все 4 прогона success, dry-run PR
+> sandbox#25–#28 без merge. Это же — первые живые прогоны агента
+> на chain v2 (CV116). Итого 5 пар из ≥10; prompt.txt в артефакт
+> не входит — baseline-проверка n/a. Отчёт:
+> `.harness-state/ab_live/extended_report.md`.
+
 **Критерий приёмки:** shadow-отчёты собираются; baseline prompt побайтово не
 изменён; решение по A/B принято и записано; `ENABLED` включается отдельным
 шагом с rollback (выключение переменной).
