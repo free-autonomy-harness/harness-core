@@ -48,6 +48,14 @@
 | P-H2.4 | Урок с контраст-доказательством + EXPERIENCE.md | `[~]` | Живой publish урока с `evidence_contrast` | Нет |
 | P-H2.5 | Карта компонентов: редактор меняет один файл из allow-list | `[~]` | Живая правка + отказ на выходе за allow-list | Секреты/права P-H2.7 |
 | P-H2.6 | Бюджет проб: отчёт при превышении | `[~]` | `probe_budget` exit 1 на >50 проб | Переменная `HARNESS_PROBE_BUDGET=50` уже заведена |
+
+> **Обновление 2026-12-08 (CV122):** живой approve/merge мета-PR состоялся —
+> `core / harness-edit` run `48052174129` → PR `harness-work#2` →
+> `verify / meta-review` = **approve** → `manage / harness-edit-merge` run
+> `48067435843` → merge 2026-12-08T13:11:34Z. Пункты P-H2.2 и P-H2.5 тем самым
+> подтверждены на approve-пути; живой **reject** ещё не проведён, поэтому
+> P-H2.7 остаётся `[~]`. Секреты не понадобились: fallback `REVIEW_API_KEY` ←
+> org `NVIDIA_API_KEY`, `REVIEWER_APP_ID` ← org `APP_ID`.
 | P-H2.7 | Независимая проверка: ревьюер и merger недоступны ворку | `[~]` | Живой approve и reject PR; вердикт на head SHA | `REVIEW_API_KEY` в harness-verify, `REVIEWER_APP_ID`, `HARNESS_OPERATOR`, App `Pull requests: write` + `Checks: write` |
 
 Ничего из таблицы не заменяет разделы ниже: это только быстрая карта.
