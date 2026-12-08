@@ -36,7 +36,22 @@
 | Отчёт различает baseline/shadow/playbook/retrieved, агрегаты cost/attempts | `core/scripts/ab_report.py`, `core/tests/test_ab_report.py` | P-H2.1 |
 | Cost per run в issue + ops-пересчёт | `work/scripts/cost_report.py`, `work/scripts/attach_cost.py` (`work / cost-report`) | P-H2.6 «стоимость в cost_report» |
 | Доверенный процесс публикации памяти с PR в `harness-work` и карантином | `core/scripts/publish_lessons.py` + workflow `core / lessons` (mode `publish`/`facts`) | P-H2.2 «новый скрипт рядом с publish_lessons» |
-| Мягкий бюджет цепочки + таймауты маршрутов | `HARNESS_CHAIN_BUDGET_SECONDS=20400`, `work/scripts/model_chain.json` | P-H2.6 |
+| Мягкий бюджет цепочки + таймауты маршрутов | `HARNESS_CHAIN_BUDGET_SECONDS=20400` (затем **19800** = 6×3300, chain v2, 2026-12-07), `work/scripts/model_chain.json` | P-H2.6 |
+
+## 1.1 Карта Harness² человеческим языком (снимок 2026-12-08)
+
+| Код | Читаемое имя | Статус | Следующее наблюдаемое событие | Блокер |
+|---|---|---|---|---|
+| P-H2.1 | Память на ≥10 парах: влияние на живые задачи | `[~]` | Отчёт A/B по 10 парам | 3 пары из 10 сделаны, бюджет проб 50 |
+| P-H2.2 | Мета-редактор харнеса: точечная правка через PR | `[~]` | Живой PR редактора с двойным гейтом | Секреты/права P-H2.7 |
+| P-H2.3 | Базовый харнес зафиксирован, память — эксперимент | `[x]` | Решение P1.4 записано 2026-12-07 | — |
+| P-H2.4 | Урок с контраст-доказательством + EXPERIENCE.md | `[~]` | Живой publish урока с `evidence_contrast` | Нет |
+| P-H2.5 | Карта компонентов: редактор меняет один файл из allow-list | `[~]` | Живая правка + отказ на выходе за allow-list | Секреты/права P-H2.7 |
+| P-H2.6 | Бюджет проб: отчёт при превышении | `[~]` | `probe_budget` exit 1 на >50 проб | Переменная `HARNESS_PROBE_BUDGET=50` уже заведена |
+| P-H2.7 | Независимая проверка: ревьюер и merger недоступны ворку | `[~]` | Живой approve и reject PR; вердикт на head SHA | `REVIEW_API_KEY` в harness-verify, `REVIEWER_APP_ID`, `HARNESS_OPERATOR`, App `Pull requests: write` + `Checks: write` |
+
+Ничего из таблицы не заменяет разделы ниже: это только быстрая карта.
+Порядок живых проверок: P-H2.4 → P-H2.1 → P-H2.7 + P-H2.2 + P-H2.5 → P-H2.6.
 
 ## 2. Пункты плана
 
