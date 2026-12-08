@@ -166,8 +166,10 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
 задача, CV115); chain v2 (CV116); хроника P4.1 — код готов
 (`chronicle.py` + workflow, CV117) и подтверждена вживую 2026-12-08:
 PR `harness-chronicle#1` merge, файл дня и сайт на Pages; SPEC-аудит (CV118);
-CI-дыры закрыты (CV119); реестр
-возможностей CV01–CV119.
+CI-дыры закрыты (CV119); багхант 9 багов (CV120); хроника автономна
+(CV121, часовой cron + авто-merge); Harness² мета-редактор вживую
+(CV122, approve+reject); leaf-режим repo-new (CV123 OK); реестр
+возможностей CV01–CV123.
 
 **Осталось:**
 
@@ -184,12 +186,13 @@ CI-дыры закрыты (CV119); реестр
   включение `HARNESS_MEMORY_ENABLED` — отдельный шаг с rollback. Эти же
   данные — вход P-H2.1.
 - **P-H2.1–P-H2.7** (Harness², `HARNESS2_RECURSION_PLAN.md`) — код применён
-  целиком (ревьюер в `harness-verify`, merger в `manage-settings` —
-  P-H2.7b/c, `verify@7c75b28` / `manage-settings@6c5c9a1`;
-  security-review отработан, hardening применён — `verify@45b4907`,
-  `manage-settings@8903b1e`), живой проверки нет: живой PR мета-редактора
-  (approve и reject); оператору — секрет `REVIEWER_APP_ID` и переменная
-  `HARNESS_OPERATOR`; иммунитет (P-H2.7a) закрыт.
+  целиком; **живой approve и reject подтверждены 2026-12-08** (CV122:
+  PR `harness-work#2` approve → merge, PR #3 reject → merger fail-closed;
+  P-H2.2/P-H2.7 [x]); секреты не нужны — fallback на org
+  `NVIDIA_API_KEY`/`APP_ID`, `HARNESS_OPERATOR` выставлен;
+  **осталось** — расширенный A/B (P-H2.1, ≥10 пар; 2 новые пары
+  clamp/slugify прогнаны на chain v2) и остальные живые проверки
+  (P-H2.4/.5/.6).
 - **A6** — формальный 7-дневный аудит; дневник #15 заполняется автоматически,
   оценка по накопленным записям «до/после» — после Harness².
 - **P4 — модульность «ядро-монолит, периферия — листья»** (решение
