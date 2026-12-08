@@ -685,6 +685,17 @@ class GitHubHttpTest(unittest.TestCase):
         req = urlopen.call_args.args[0]
         self.assertTrue(req.full_url.endswith("/user/repos"))
 
+    def test_create_repo_homepage_in_payload(self) -> None:
+        # P4.4: homepage = Pages URL для сайтов (при создании репо).
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b'{"full_name": "acme/app"}')
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            gh.create_repo(
+                "app", org="acme", homepage="https://acme.github.io/app/"
+            )
+        payload = json.loads(urlopen.call_args.args[0].data)
+        self.assertEqual(payload["homepage"], "https://acme.github.io/app/")
+
     def test_create_repo_auto_init_adds_flag(self) -> None:
         # Leaf-репо: auto_init создаёт default-ветку с README — Pages
         # «Deploy from a branch» без ветки не включается.

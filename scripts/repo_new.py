@@ -130,6 +130,7 @@ class GitHub:
         private: bool = False,
         org: str = "",
         auto_init: bool = False,
+        homepage: str = "",
     ) -> dict[str, Any]:
         """Создать репозиторий: в организации (org) или в аккаунте юзера.
 
@@ -150,6 +151,9 @@ class GitHub:
         }
         if auto_init:
             payload["auto_init"] = True
+        if homepage:
+            # P4.4: сайт репозитория — ссылка на его GitHub Pages
+            payload["homepage"] = homepage
         payload = self.request("POST", path, payload)
         return payload or {}
 
