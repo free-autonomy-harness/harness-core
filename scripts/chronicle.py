@@ -989,7 +989,7 @@ def sync_tree(
     if not commit_sha:
         raise HarnessError(f"commit creation returned no sha for {repo}")
 
-    ref_body = {"sha": commit_sha}
+    ref_body = {"sha": commit_sha, "force": True}
     try:
         gh.post(f"/repos/{repo}/git/refs", {"ref": f"refs/heads/{branch}", "sha": commit_sha})
         ref_created = True
@@ -997,6 +997,11 @@ def sync_tree(
         status = getattr(exc, "status", 0)
         if status not in (409, 422):
             raise
+        # Ветка уже существует и могла пережить squash-merge предыдущего PR:
+        # её head больше не предок нового коммита, поэтому обновление
+        # обязано быть форсированным (без force GitHub отдаёт 422
+        # "Update is not a fast forward" — живой случай второго прогона
+        # 2026-12-08 после merge PR harness-chronicle#1).
         gh.patch(f"/repos/{repo}/git/refs/heads/{branch}", ref_body)
         ref_created = False
 

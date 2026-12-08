@@ -27,7 +27,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import chronicle  # noqa: E402
-from scripts.common import HarnessError  # noqa: E402
+from scripts.common import GitHubError, HarnessError  # noqa: E402
 
 
 DAY = "2026-12-07"
@@ -477,6 +477,33 @@ class SyncTest(unittest.TestCase):
         self.assertEqual(result["pr_number"], 7)
         # merge не выполняется
         self.assertNotIn("merge", " ".join(paths))
+
+    def test_sync_force_updates_branch_after_squash_merge(self) -> None:
+        """Живой баг (второй прогон 2026-12-08): после squash-merge PR #1
+        ветка harness/chronicle указывала на старый коммит, и PATCH ref без
+        force отдавал 422 "Update is not a fast forward". Теперь обновление
+        существующей ветки всегда форсированное."""
+        class StaleBranchGitHub(FakeGitHub):
+            def post(self, path: str, data: Any = None, **kwargs: Any) -> Any:
+                if path.endswith("/git/refs"):
+                    raise GitHubError(422, "Update is not a fast forward")
+                return super().post(path, data, **kwargs)
+
+        gh = StaleBranchGitHub()
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self._tree(root)
+            result = chronicle.sync_tree(
+                gh, repo="o/chronicle", root=root, base="main", branch="harness/chronicle"
+            )
+        self.assertEqual(result["pr_number"], 7)
+        ref_patches = [
+            (path, data) for path, data in gh.patches
+            if path.endswith("/git/refs/heads/harness/chronicle")
+        ]
+        self.assertEqual(len(ref_patches), 1)
+        self.assertEqual(ref_patches[0][1]["sha"], "new-commit-sha")
+        self.assertIs(ref_patches[0][1]["force"], True)
 
     def test_sync_does_not_publish_unmanaged_files(self) -> None:
         """В репозиторий-хронику идут только месячные md и index.html."""
