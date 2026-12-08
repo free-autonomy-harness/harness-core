@@ -9,6 +9,7 @@ import sys
 import unittest
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from typing import Any
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -94,7 +95,7 @@ class RunCleanupTest(unittest.TestCase):
             self.labels: list[tuple[str, dict]] = []
             self.patches: list[tuple[str, dict]] = []
 
-        def list_issues(self, repo: str, state: str = "open", per_page: int = 100):
+        def list_issues(self, repo: str, state: str = "open", limit: int = 100, **kwargs: Any):
             return self.issues
 
         def post(self, path: str, data: dict):

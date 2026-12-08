@@ -108,7 +108,7 @@ def run_cleanup(
     close_failed: bool = True,
     close_dry: bool = True,
 ) -> dict[str, Any]:
-    issues = gh.list_issues(repo, state="open", per_page=100)
+    issues = gh.list_issues(repo, state="open", limit=100)
     plan = plan_closures(
         issues,
         now=now,
