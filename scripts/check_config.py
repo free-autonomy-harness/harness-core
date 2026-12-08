@@ -12,6 +12,25 @@ if str(ROOT) not in sys.path:
 from guard.check import load_rules  # noqa: E402
 from scripts.common import HarnessError, TARGETS_DIR, load_target  # noqa: E402
 
+# Соседние репозитории harness'а: их workflow-файлы проверяются тем же
+# строгим парсером, что и core. Проверка опциональна — в CI core проверяется
+# только он сам (соседей рядом нет), в полном workspace (core/verify/work/
+# manage-settings рядом) — все четыре.
+SIBLING_REPOS = ("verify", "manage-settings", "work")
+
+
+def _sibling_workflows_dir(name: str) -> Path | None:
+    """Каталог workflow соседнего репо, если это реальный git-репозиторий.
+
+    Проверка `.git` обязательна: в CI рядом с checkout'ом core могут лежать
+    случайные каталоги, и их workflow-файлы не должны ронять check_config.
+    """
+    candidate = ROOT.parent / name
+    if not (candidate / ".git").exists():
+        return None
+    wf_dir = candidate / ".github" / "workflows"
+    return wf_dir if wf_dir.is_dir() else None
+
 
 def check_workflow_yaml(text: str) -> None:
     """Строгий парс workflow: дубликат ключа = ошибка.
@@ -48,6 +67,33 @@ def check_workflow_yaml(text: str) -> None:
         raise HarnessError(f"invalid workflow YAML: {exc}") from exc
 
 
+def check_workflows_dir(directory: Path) -> list[str]:
+    """Строгая проверка всех workflow-файлов каталога. Возвращает список ошибок.
+
+    Дубликат ключа YAML GitHub отвергает целиком (workflow → startup_failure),
+    поэтому файл с дублем = ошибка, а не предупреждение.
+    """
+    import yaml
+
+    errors: list[str] = []
+    if not directory.is_dir():
+        return [f"{directory.name}: нет каталога workflow"]
+    for path in sorted(directory.glob("*.yml")):
+        try:
+            # Строгий проход первым: дубликаты ключей GitHub отвергает,
+            # а PyYAML их молча схлопывает (см. check_workflow_yaml).
+            check_workflow_yaml(path.read_text(encoding="utf-8"))
+            data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+            if not data.get("jobs"):
+                errors.append(f"{path.name}: no jobs")
+            # PyYAML 1.1 parses the key `on` as boolean True.
+            if "on" not in data and True not in data:
+                errors.append(f"{path.name}: no trigger")
+        except Exception as exc:  # noqa: BLE001
+            errors.append(f"{path.name}: {exc}")
+    return errors
+
+
 def main() -> int:
     errors: list[str] = []
     targets = sorted(TARGETS_DIR.glob("*.yml"))
@@ -77,20 +123,24 @@ def main() -> int:
         errors.append(f"PyYAML: {exc}")
         yaml = None
     if yaml:
-        for path in sorted((ROOT / ".github" / "workflows").glob("*.yml")):
-            try:
-                # Строгий проход первым: дубликаты ключей GitHub отвергает,
-                # а PyYAML их молча схлопывает (см. check_workflow_yaml).
-                check_workflow_yaml(path.read_text(encoding="utf-8"))
-                data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-                if not data.get("jobs"):
-                    errors.append(f"{path.name}: no jobs")
-                # PyYAML 1.1 parses the key `on` as boolean True.
-                if "on" not in data and True not in data:
-                    errors.append(f"{path.name}: no trigger")
-            except Exception as exc:  # noqa: BLE001
-                errors.append(f"{path.name}: {exc}")
-        print(f"workflows: {len(list((ROOT / '.github' / 'workflows').glob('*.yml')))}")
+        core_errors = check_workflows_dir(ROOT / ".github" / "workflows")
+        errors.extend(core_errors)
+        print(
+            f"workflows: {len(list((ROOT / '.github' / 'workflows').glob('*.yml')))}"
+            + (" — OK" if not core_errors else f" — {len(core_errors)} ошибок")
+        )
+        # Соседние репозитории harness'а: те же правила (дубликат ключа,
+        # jobs, триггер). В CI core соседей рядом нет — проверка пропускается.
+        for name in SIBLING_REPOS:
+            wf_dir = _sibling_workflows_dir(name)
+            if wf_dir is None:
+                continue
+            sibling_errors = check_workflows_dir(wf_dir)
+            errors.extend(f"{name}: {err}" for err in sibling_errors)
+            print(
+                f"workflows {name}: {len(list(wf_dir.glob('*.yml')))}"
+                + (" — OK" if not sibling_errors else f" — {len(sibling_errors)} ошибок")
+            )
 
     if errors:
         for error in errors:
