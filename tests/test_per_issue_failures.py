@@ -174,6 +174,18 @@ class PublishFailureSemanticsTest(unittest.TestCase):
         self.assertNotIn("harness:blocked", gh.labels.get(14, []))
         self.assertNotIn("harness:blocked", gh.labels.get(15, []))
 
+    def test_record_failure_tolerates_garbage_global_counter(self) -> None:
+        """HARNESS_FAILURES испорчен вручную — publish не падает, считаем от нуля."""
+        prun = self._publish()
+        gh = FakeGitHub()  # type: ignore[arg-type]
+        gh.variables["HARNESS_FAILURES"] = "garbage!!"
+
+        rc = prun.record_failure(gh, "o/core", 14, "boom")
+
+        self.assertEqual(rc, 1)
+        self.assertEqual(gh.variables.get("HARNESS_FAILURES"), "1")
+        self.assertIn("harness:failed", gh.labels.get(14, []))
+
 
 if __name__ == "__main__":
     unittest.main()

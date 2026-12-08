@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 import os
 import urllib.error
+import urllib.parse
 import urllib.request
 from typing import Any
 
@@ -132,8 +133,9 @@ class GitHub:
 
     def remove_label(self, repo: str, number: int, name: str) -> Any:
         """Снять лейбл: DELETE /repos/{repo}/issues/{number}/labels/{name}."""
+        quoted = urllib.parse.quote(name, safe="")
         return self._request(
-            "DELETE", f"/repos/{repo}/issues/{number}/labels/{name}"
+            "DELETE", f"/repos/{repo}/issues/{number}/labels/{quoted}"
         )
 
     @staticmethod

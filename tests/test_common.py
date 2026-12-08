@@ -192,6 +192,25 @@ class CommonTest(unittest.TestCase):
             ["harness:task", "target:sandbox"],
         )
 
+    def test_list_issues_accepts_label_list(self) -> None:
+        # daily.yml передавал сюда список; urlencode отдавал repr списка —
+        # GitHub не находил такой метки и «Очередь»/backlog-promote молчали.
+        from scripts.common import GitHub
+
+        api = GitHub(token="test")
+        captured: dict[str, str] = {}
+
+        def fake_get(path, **kwargs):  # noqa: ANN001, ANN202
+            captured["path"] = path
+            return []
+
+        with mock.patch.object(api, "get", side_effect=fake_get), mock.patch.object(
+            api, "graphql", return_value={"repository": {"issues": {"nodes": []}}}
+        ):
+            api.list_issues("o/r", labels=["harness:backlog"])
+        self.assertIn("labels=harness%3Abacklog", captured["path"])
+        self.assertNotIn("%5B", captured["path"])  # repr(list) попал бы как %5B...%5D
+
     def test_state_loader_validates_plan_and_iteration(self) -> None:
         state = load_state('{"iteration":"2","plan":[" a ","","b"]}')
         self.assertEqual(state["iteration"], 2)

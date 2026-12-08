@@ -158,13 +158,27 @@ class GitHub:
         )
 
     def issue_comments(self, repo: str, number: int, per_page: int = 100) -> list[dict[str, Any]]:
-        """Комментарии issue: GET /repos/{repo}/issues/{number}/comments."""
-        raw = self._request(
-            "GET",
-            f"/repos/{repo}/issues/{number}/comments",
-            params={"per_page": str(int(per_page))},
-        ) or []
-        return [item for item in raw if isinstance(item, dict)]
+        """Комментарии issue: GET /repos/{repo}/issues/{number}/comments.
+
+        Пагинация обязательна: дневник копит сотни записей (дайджесты, вердикты
+        тест-юзера, отчёты), а раньше читалась только первая страница — самые
+        свежие комментарии молча не попадали в дайджест («итоги дня» и вердикты
+        показывали устаревшие данные). Потолок — 10 страниц (1000 комментариев).
+        """
+        out: list[dict[str, Any]] = []
+        per_page = max(1, int(per_page))
+        for page in range(1, 11):
+            batch = self._request(
+                "GET",
+                f"/repos/{repo}/issues/{number}/comments",
+                params={"per_page": str(per_page), "page": str(page)},
+            ) or []
+            if not isinstance(batch, list):
+                break
+            out.extend(item for item in batch if isinstance(item, dict))
+            if len(batch) < per_page:
+                break
+        return out
 
     # ----------------------------------------------------------------- actions
     def list_workflow_runs(self, repo: str, per_page: int = 30) -> dict[str, Any]:

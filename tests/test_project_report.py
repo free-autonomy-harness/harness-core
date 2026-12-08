@@ -22,6 +22,7 @@ from scripts.project_report import (
     load_projects,
     normalize_report,
     post_report_if_changed,
+    render_project,
     render_report,
 )
 
@@ -65,6 +66,31 @@ def pr(number: int, title: str, merged_at: str, sha: str, ref: str) -> dict[str,
         "head": {"ref": ref},
         "merged_at_full": None,
     }
+
+
+class RenderProjectTest(unittest.TestCase):
+    def test_pr_row_escapes_pipes_in_issue_title(self) -> None:
+        # Вертикальная черта в заголовке issue иначе ломает markdown-таблицу.
+        gh = FakeGitHub(
+            pulls=[pr(3, "fix flaky test", "2026-12-06T10:00:00Z", "deadbeef42",
+                      "harness/issue-7-abc")],
+            issues=[
+                {
+                    "number": 7,
+                    "title": "a | b",
+                    "state": "closed",
+                    "html_url": "https://github.com/o/core/issues/7",
+                    "closed_at": "2026-12-06T09:00:00Z",
+                },
+            ],
+        )
+        activity = collect_project_activity(
+            gh, "o/core",
+            {"alias": "sandbox", "repo": "o/sandbox", "founding_issue": 0,
+             "url": "https://example.test"},
+        )
+        text = render_project(activity)
+        self.assertIn("#7 a \\| b", text)
 
 
 class CollectMergedPrsTest(unittest.TestCase):

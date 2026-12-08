@@ -364,7 +364,10 @@ def render_project(project: dict[str, Any]) -> str:
         lines.append("|---|---|---|---|")
         for pr in prs:
             issue = pr.get("issue") or 0
-            task = f"#{issue} {pr['issue_title']}" if issue else pr["title"]
+            # Вертикальная черта в заголовке issue ломает markdown-таблицу.
+            issue_title = str(pr.get("issue_title") or "").replace("|", "\\|")
+            pr_title = str(pr.get("title") or "").replace("|", "\\|")
+            task = f"#{issue} {issue_title}" if issue else pr_title
             lines.append(
                 f"| {_fmt_date(pr['merged_at'])} | [#{pr['number']}]({pr['url']}) "
                 f"| {task} | `{(pr['merge_sha'] or '')[:10]}` |"

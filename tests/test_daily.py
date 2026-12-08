@@ -33,6 +33,30 @@ def make_issue(number: int, title: str, label_names: list[str], *, state: str = 
     }
 
 
+class PaginationTest(unittest.TestCase):
+    """issue_comments обязан тянуть все страницы, а не только первую."""
+
+    def test_issue_comments_paginates_until_short_page(self) -> None:
+        from scripts.daily import GitHub as DailyGitHub
+
+        gh = DailyGitHub(token="t")
+        calls: list[str] = []
+
+        def fake_request(method, path, *, params=None, data=None):
+            page = int((params or {})["page"])
+            calls.append(f"page={page}")
+            if page == 1:
+                return [{"id": i, "body": f"c{i}"} for i in range(100)]
+            if page == 2:
+                return [{"id": 100 + i, "body": f"c{100 + i}"} for i in range(23)]
+            raise AssertionError(f"unexpected page {page}")
+
+        with mock.patch.object(gh, "_request", side_effect=fake_request):
+            comments = gh.issue_comments("o/core", 15)
+        self.assertEqual(len(comments), 123)
+        self.assertEqual(calls, ["page=1", "page=2"])
+
+
 class MockGitHub:
     """Фейковый GitHub с AND-семантикой меток, как у реального API.
 

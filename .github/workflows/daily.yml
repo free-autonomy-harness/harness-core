@@ -89,6 +89,7 @@ jobs:
           )
           from datetime import datetime, timezone
 
+          diary_issue = int(str(os.environ["DIARY_ISSUE"]).strip() or "15")
           gh = GitHub(os.environ["GH_TOKEN"])
           projects = enumerate_projects("targets")
           core_repo = os.environ["GITHUB_REPOSITORY"]
@@ -101,14 +102,14 @@ jobs:
           fallback_repo = run_sources[0]["repo"]
           digest = collect_digest(
               gh, core_repo, fallback_repo,
-              diary_issue=int(os.environ["DIARY_ISSUE"]),
+              diary_issue=diary_issue,
               run_sources=run_sources,
               projects=projects,
           )
           date_iso = datetime.now(timezone.utc).date().isoformat()
           markdown = render_digest(digest, date_iso=date_iso)
           Path("digest.md").write_text(markdown, encoding="utf-8")
-          gh.comment(core_repo, int(os.environ["DIARY_ISSUE"]), markdown)
+          gh.comment(core_repo, diary_issue, markdown)
           print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}, run_sources={len(run_sources)}")
           PY
 
@@ -155,7 +156,10 @@ jobs:
 
           gh = GitHub(os.environ["GH_TOKEN"])
           repo = os.environ["GITHUB_REPOSITORY"]
-          backlog = gh.list_issues(repo, labels=["harness:backlog"], state="open")
+          # list_issues принимает метки строкой (у common.GitHub labels: str);
+          # список уходил в query как repr(['harness:backlog']) — не совпадал ни
+          # с одной меткой и шаг «promote backlog» молча не делал ничего.
+          backlog = gh.list_issues(repo, labels="harness:backlog", state="open")
           backlog = [i for i in backlog if "pull_request" not in i]
           if not backlog:
               print("backlog пуст — продвигать нечего")

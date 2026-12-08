@@ -223,6 +223,15 @@ class GitHubHttpTest(unittest.TestCase):
         self.assertTrue(req.full_url.endswith("/repos/o/r/issues/7/sub_issues"))
         self.assertEqual(json.loads(req.data), {"sub_issue_id": 12345})
 
+    def test_remove_label_url_encodes_label(self) -> None:
+        # Двоеточие и пробел в имени метки не должны ломать URL или давать 404.
+        gh = GitHub(token="t0k")
+        resp = _mock_response(b"{}")
+        with mock.patch("urllib.request.urlopen", return_value=resp) as urlopen:
+            gh.remove_label("o/r", 7, "harness:done extra")
+        req = urlopen.call_args.args[0]
+        self.assertIn("labels/harness%3Adone%20extra", req.full_url)
+
     def test_list_sub_issues_returns_list(self) -> None:
         gh = GitHub(token="t0k")
         resp = _mock_response(json.dumps([{"id": 1, "state": "open"}]).encode())

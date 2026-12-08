@@ -655,12 +655,21 @@ class GitHub:
         self,
         repo: str,
         *,
-        labels: str | None = None,
+        labels: str | Iterable[str] | None = None,
         state: str = "open",
         sort: str = "created",
         direction: str = "asc",
         limit: int = 100,
     ) -> list[dict[str, Any]]:
+        # Принимаем список меток как удобство вызывающего: раньше list уходил
+        # в query строкой repr(['a']) — GitHub не находил такой метки и молча
+        # отдавал пустой список (живой баг daily workflow, 2026-12-08).
+        if isinstance(labels, (list, tuple)):
+            labels = ",".join(
+                str(item).strip() for item in labels if str(item).strip()
+            )
+        elif labels is not None:
+            labels = str(labels).strip()
         query = {"state": state, "sort": sort, "direction": direction, "per_page": "100"}
         if labels:
             query["labels"] = labels

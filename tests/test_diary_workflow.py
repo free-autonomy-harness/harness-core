@@ -47,6 +47,20 @@ class DiaryWorkflowTest(unittest.TestCase):
         self.assertIn('--comment-if-changed "$DIARY_ISSUE"', step["run"])
         self.assertIn("GH_TOKEN", step["env"])
 
+    def test_backlog_promote_passes_string_label(self) -> None:
+        """list_issues принимает метки строкой (у common.GitHub labels: str).
+
+        Список уходил в query как repr(['harness:backlog']) — не совпадал ни с
+        одной меткой, и ежедневное продвижение backlog молча не работало.
+        """
+        step = next(
+            s
+            for s in self.steps
+            if (s.get("name") or "").startswith("Promote one backlog issue")
+        )
+        self.assertIn('labels="harness:backlog"', step["run"])
+        self.assertNotIn('labels=["harness:backlog"]', step["run"])
+
     def test_test_user_dispatch_passes_spec_branch_from_manifest(self) -> None:
         """SPEC.md читается и пишется в базовой ветке проекта из манифеста.
 

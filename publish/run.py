@@ -166,7 +166,13 @@ def record_failure(
         # Ошибка в issue A больше не двигает счётчик issue B.
         failures = increment_failure(core, issue_repo, issue_number)
         # Глобальная переменная — агрегат для health, не триггер блокировки.
-        current = int(core.get_variable(issue_repo, FAILURE_VAR) or "0")
+        # Значение переменной оператор мог испортить вручную: мусор в ней не
+        # должен ронять publish мимо except Exception в main().
+        raw_total = core.get_variable(issue_repo, FAILURE_VAR)
+        try:
+            current = int(str(raw_total or "0").strip() or "0")
+        except ValueError:
+            current = 0
         core.set_variable(issue_repo, FAILURE_VAR, str(current + 1))
         if failures >= BLOCK_AFTER:
             core.add_labels(issue_repo, issue_number, ["harness:blocked"])
@@ -188,7 +194,7 @@ def record_failure(
                     else ""
                 ),
             )
-    except HarnessError as exc:
+    except Exception as exc:  # noqa: BLE001 — счётчик не должен ронять publish
         log(f"cannot update failure counter: {exc}")
     return 1
 
