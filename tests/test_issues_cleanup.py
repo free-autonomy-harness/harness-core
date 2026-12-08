@@ -1,0 +1,139 @@
+"""Гигиена ишью (решение владельца 2026-12-08): харнес сам закрывает хлам.
+
+Правила: A/B-эксперименты старше порога, упавшие без активности, сухие
+прогоны; никогда не трогаются дневник и активные/continue ишью.
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import issues_cleanup  # noqa: E402
+
+NOW = datetime(2026, 12, 8, 12, 0, tzinfo=timezone.utc)
+
+
+def issue(
+    number: int,
+    labels: list[str],
+    *,
+    age_hours: float = 100.0,
+    body: str = "",
+) -> dict:
+    stamp = (NOW - timedelta(hours=age_hours)).isoformat().replace("+00:00", "Z")
+    return {
+        "number": number,
+        "title": f"issue {number}",
+        "body": body,
+        "updated_at": stamp,
+        "created_at": stamp,
+        "labels": [{"name": label} for label in labels],
+    }
+
+
+class PlanClosuresTest(unittest.TestCase):
+    def test_experiment_closed_after_age_with_archive_label(self) -> None:
+        it = issue(28, ["harness:dry-run", "target:sandbox"],
+                   body="задача\n<!-- ab-pair:pair4 -->")
+        plan = issues_cleanup.plan_closures([it], now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0][0], 28)
+        self.assertEqual(plan[0][2], "harness:archive")
+
+    def test_experiment_younger_than_age_kept(self) -> None:
+        it = issue(36, ["harness:backlog", "target:sandbox"], age_hours=2.0,
+                   body="<!-- ab-pair:pair8 -->")
+        plan = issues_cleanup.plan_closures([it], now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual(plan, [])
+
+    def test_failed_closed_after_days(self) -> None:
+        it = issue(17, ["harness:failed", "target:lab"], age_hours=96.0)
+        plan = issues_cleanup.plan_closures([it], now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual(len(plan), 1)
+        self.assertEqual(plan[0][2], "harness:archive")
+
+    def test_failed_fresh_kept(self) -> None:
+        it = issue(35, ["harness:failed", "target:sandbox"], age_hours=5.0)
+        plan = issues_cleanup.plan_closures([it], now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual(plan, [])
+
+    def test_diary_and_active_never_touched(self) -> None:
+        issues = [
+            issue(15, ["harness-diary"], age_hours=500.0),
+            issue(26, ["harness:task", "target:fain"], age_hours=500.0),
+            issue(34, ["harness:continue", "target:sandbox"], age_hours=500.0),
+        ]
+        plan = issues_cleanup.plan_closures(issues, now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual(plan, [])
+
+    def test_dry_run_old_closed_continue_kept(self) -> None:
+        dry = issue(22, ["harness:task", "harness:failed", "harness:dry-run"],
+                    age_hours=100.0, body="<!-- ab-pair:pairN -->")
+        cont = issue(23, ["harness:dry-run", "harness:continue"], age_hours=100.0)
+        plan = issues_cleanup.plan_closures([dry, cont], now=NOW, ab_age_hours=24,
+                                            failed_age_days=3, dry_age_days=3)
+        self.assertEqual([p[0] for p in plan], [22])
+
+
+class RunCleanupTest(unittest.TestCase):
+    class FakeGH:
+        def __init__(self, issues: list[dict]) -> None:
+            self.issues = issues
+            self.comments: list[tuple[str, dict]] = []
+            self.labels: list[tuple[str, dict]] = []
+            self.patches: list[tuple[str, dict]] = []
+
+        def list_issues(self, repo: str, state: str = "open", per_page: int = 100):
+            return self.issues
+
+        def post(self, path: str, data: dict):
+            if path.endswith("/comments"):
+                self.comments.append((path, data))
+            elif path.endswith("/labels"):
+                self.labels.append((path, data))
+
+        def patch(self, path: str, data: dict):
+            self.patches.append((path, data))
+
+    def test_closes_with_comment_label_and_state(self) -> None:
+        gh = self.FakeGH([
+            issue(28, ["harness:dry-run", "target:sandbox"],
+                  body="<!-- ab-pair:pair4 -->"),
+        ])
+        result = issues_cleanup.run_cleanup(
+            gh, "o/core", now=NOW, ab_age_hours=24, failed_age_days=3,
+            dry_age_days=3,
+        )
+        self.assertEqual(result["closed"], [28])
+        self.assertIn("/repos/o/core/issues/28/comments", gh.comments[0][0])
+        self.assertIn("Гигиена ишью", gh.comments[0][1]["body"])
+        self.assertEqual(
+            gh.labels[0][1], {"labels": ["harness:archive"]})
+        self.assertEqual(gh.patches[-1], ("/repos/o/core/issues/28", {"state": "closed"}))
+
+    def test_dry_run_does_not_change_anything(self) -> None:
+        gh = self.FakeGH([
+            issue(17, ["harness:failed", "target:lab"], age_hours=96.0),
+        ])
+        result = issues_cleanup.run_cleanup(
+            gh, "o/core", now=NOW, ab_age_hours=24, failed_age_days=3,
+            dry_age_days=3, dry_run=True,
+        )
+        self.assertEqual(result["closed"], [])
+        self.assertEqual(gh.patches, [])
+        self.assertEqual(gh.comments, [])
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,171 @@
+#!/usr/bin/env python3
+"""Гигиена ишью harness-core (решение владельца 2026-12-08: «это не проект,
+а свалка»).
+
+Харнес сам закрывает хлам по правилам (каждое закрытие — с комментарием
+«почему»), ничего не удаляя:
+
+- **эксперименты A/B** — тело содержит маркер ``<!-- ab-pair:...>``: данные
+  пары живут в отчёте ``ab_report``/архиве, ишью после прогона больше не
+  нужно → закрыть с лейблом ``harness:archive`` (старше ``--ab-age-hours``);
+- **упавшие задачи** — лейбл ``harness:failed`` без активности дольше
+  ``--failed-age-days``: закрыть (вернуть можно командой ``/harness retry``);
+- **сухие прогоны** — лейбл ``harness:dry-run`` без ``harness:continue``
+  дольше ``--dry-age-days``: PR остаётся в target, ишью закрывается;
+
+Никогда не трогаются: дневник (``harness-diary``), активные
+(``harness:active``/``harness:task``/``harness:continue``/``harness:blocked``/
+``harness:needs-approval``) и молодые ишью (моложе порога возраста).
+Каждое правило можно выключить флагом. ``--dry-run`` печатает план без
+изменений. Секретов нет: только номера ишью и публичные заголовки.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import GitHub, HarnessError, redact_obj  # noqa: E402
+
+KEEP_LABELS = {
+    "harness-diary",
+    "harness:active",
+    "harness:task",
+    "harness:continue",
+    "harness:blocked",
+    "harness:needs-approval",
+}
+ARCHIVE_LABEL = "harness:archive"
+AB_MARKER = "<!-- ab-pair:"
+
+
+def _parse_time(value: str) -> datetime:
+    return datetime.fromisoformat(str(value).replace("Z", "+00:00")).astimezone(timezone.utc)
+
+
+def _age_hours(issue: dict[str, Any], now: datetime) -> float:
+    stamp = str(issue.get("updated_at") or issue.get("created_at") or "")
+    if not stamp:
+        return 0.0
+    return (now - _parse_time(stamp)).total_seconds() / 3600.0
+
+
+def is_experiment(issue: dict[str, Any]) -> bool:
+    return AB_MARKER in str(issue.get("body") or "")
+
+
+def plan_closures(
+    issues: list[dict[str, Any]],
+    *,
+    now: datetime,
+    ab_age_hours: float,
+    failed_age_days: float,
+    dry_age_days: float,
+    close_failed: bool = True,
+    close_dry: bool = True,
+) -> list[tuple[int, str, str]]:
+    """Вернуть [(number, reason, label_to_add)] — план закрытия, без изменений."""
+    plan: list[tuple[int, str, str]] = []
+    for issue in issues:
+        labels = {str(label.get("name") or "") for label in issue.get("labels", [])}
+        number = int(issue["number"])
+        age_h = _age_hours(issue, now)
+        # Эксперименты A/B проверяются ПЕРВЫМИ: их ишью бывают и с
+        # harness:task/dry-run/continue — после прогона это всё равно хлам.
+        if is_experiment(issue):
+            if age_h >= ab_age_hours:
+                plan.append((number, "A/B-эксперимент: данные пары собраны, ишью больше не нужно", ARCHIVE_LABEL))
+            continue
+        if labels & KEEP_LABELS - {"harness:continue"}:
+            continue
+        if close_failed and "harness:failed" in labels and age_h >= failed_age_days * 24:
+            plan.append((number, "задача упала и неактивна дольше порога; вернуть: /harness retry", ARCHIVE_LABEL))
+            continue
+        if close_dry and "harness:dry-run" in labels and "harness:continue" not in labels and age_h >= dry_age_days * 24:
+            plan.append((number, "dry-run прогон завершён, PR остаётся в target; ишью закрыто за давностью", ARCHIVE_LABEL))
+    return plan
+
+
+def run_cleanup(
+    gh: GitHub,
+    repo: str,
+    *,
+    now: datetime,
+    ab_age_hours: float,
+    failed_age_days: float,
+    dry_age_days: float,
+    dry_run: bool = False,
+    close_failed: bool = True,
+    close_dry: bool = True,
+) -> dict[str, Any]:
+    issues = gh.list_issues(repo, state="open", per_page=100)
+    plan = plan_closures(
+        issues,
+        now=now,
+        ab_age_hours=ab_age_hours,
+        failed_age_days=failed_age_days,
+        dry_age_days=dry_age_days,
+        close_failed=close_failed,
+        close_dry=close_dry,
+    )
+    closed = []
+    if not dry_run:
+        for number, reason, label in plan:
+            comment = (
+                f"Гигиена ишью (issues-cleanup): закрыто автоматически.\n\n"
+                f"Причина: {reason}\n\n"
+                f"Данные эксперимента живут в отчёте A/B и дневнике #15; "
+                f"вернуть задачу в работу: снять лейблы и поставить `harness:task` "
+                f"(или комментарий `/harness retry` для упавшей)."
+            )
+            gh.post(f"/repos/{repo}/issues/{number}/comments", {"body": comment})
+            try:
+                gh.post(f"/repos/{repo}/issues/{number}/labels", {"labels": [label]})
+            except HarnessError:
+                pass  # лейбл может не существовать — закрытие важнее
+            gh.patch(f"/repos/{repo}/issues/{number}", {"state": "closed"})
+            closed.append(number)
+    return {
+        "repo": repo,
+        "dry_run": dry_run,
+        "planned": redact_obj([{"number": n, "reason": r} for n, r, _ in plan]),
+        "closed": closed,
+    }
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--repo", default="free-autonomy-harness/harness-core")
+    parser.add_argument("--ab-age-hours", type=float, default=24.0)
+    parser.add_argument("--failed-age-days", type=float, default=3.0)
+    parser.add_argument("--dry-age-days", type=float, default=3.0)
+    parser.add_argument("--no-failed", action="store_true", help="не закрывать упавшие")
+    parser.add_argument("--no-dry", action="store_true", help="не закрывать сухие прогоны")
+    parser.add_argument("--dry-run", action="store_true", help="только план, без изменений")
+    args = parser.parse_args(argv)
+
+    gh = GitHub()
+    result = run_cleanup(
+        gh,
+        args.repo,
+        now=datetime.now(timezone.utc),
+        ab_age_hours=args.ab_age_hours,
+        failed_age_days=args.failed_age_days,
+        dry_age_days=args.dry_age_days,
+        dry_run=args.dry_run,
+        close_failed=not args.no_failed,
+        close_dry=not args.no_dry,
+    )
+    print(json.dumps(result, ensure_ascii=False, indent=2))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

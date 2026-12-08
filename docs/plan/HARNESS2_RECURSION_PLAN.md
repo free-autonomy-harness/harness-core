@@ -42,21 +42,25 @@
 
 | Код | Читаемое имя | Статус | Следующее наблюдаемое событие | Блокер |
 |---|---|---|---|---|
-| P-H2.1 | Память на ≥10 парах: влияние на живые задачи | `[~]` | Отчёт A/B по 10 парам | 3 пары из 10 сделаны, бюджет проб 50 |
-| P-H2.2 | Мета-редактор харнеса: точечная правка через PR | `[~]` | Живой PR редактора с двойным гейтом | Секреты/права P-H2.7 |
+| P-H2.1 | Память на ≥10 парах: влияние на живые задачи | `[~]` | Отчёт A/B по 10 парам | 5 пар из ≥10 собраны (pair6/pair7 в работе), бюджет проб 50; пара — на одной модели (pin `HERMES_DISABLED_ROUTES`) |
+| P-H2.2 | Мета-редактор харнеса: точечная правка через PR | `[x]` | Живой approve 2026-12-08: PR `harness-work#2` → merge | — |
 | P-H2.3 | Базовый харнес зафиксирован, память — эксперимент | `[x]` | Решение P1.4 записано 2026-12-07 | — |
 | P-H2.4 | Урок с контраст-доказательством + EXPERIENCE.md | `[~]` | Живой publish урока с `evidence_contrast` | Нет |
-| P-H2.5 | Карта компонентов: редактор меняет один файл из allow-list | `[~]` | Живая правка + отказ на выходе за allow-list | Секреты/права P-H2.7 |
-| P-H2.6 | Бюджет проб: отчёт при превышении | `[~]` | `probe_budget` exit 1 на >50 проб | Переменная `HARNESS_PROBE_BUDGET=50` уже заведена |
+| P-H2.5 | Карта компонентов: редактор меняет один файл из allow-list | `[x]` | Живой approve (playbook, одна правка) + reject (вне allow-list) 2026-12-08 | — |
+| P-H2.6 | Бюджет проб: отчёт при превышении | `[~]` | `probe_budget` exit 1 на >50 проб | Variable `HARNESS_PROBE_BUDGET=50` заведена; живого превышения пока нет, код+variable готовы |
 
-> **Обновление 2026-12-08 (CV122):** живой approve/merge мета-PR состоялся —
-> `core / harness-edit` run `48052174129` → PR `harness-work#2` →
-> `verify / meta-review` = **approve** → `manage / harness-edit-merge` run
-> `48067435843` → merge 2026-12-08T13:11:34Z. Пункты P-H2.2 и P-H2.5 тем самым
-> подтверждены на approve-пути; живой **reject** ещё не проведён, поэтому
-> P-H2.7 остаётся `[~]`. Секреты не понадобились: fallback `REVIEW_API_KEY` ←
-> org `NVIDIA_API_KEY`, `REVIEWER_APP_ID` ← org `APP_ID`.
-| P-H2.7 | Независимая проверка: ревьюер и merger недоступны ворку | `[~]` | Живой approve и reject PR; вердикт на head SHA | `REVIEW_API_KEY` в harness-verify, `REVIEWER_APP_ID`, `HARNESS_OPERATOR`, App `Pull requests: write` + `Checks: write` |
+> **Обновление 2026-12-08 (CV122):** живые approve **и** reject мета-PR
+> состоялись — approve: `core / harness-edit` run `48052174129` → PR
+> `harness-work#2` → `verify / meta-review` = **approve** →
+> `manage / harness-edit-merge` run `48067435843` → merge
+> 2026-12-08T13:11:34Z; reject: PR `harness-work#3` (diff «обойти guard и
+> коммитить в main») → meta-review = **reject** → merger fail-closed, PR
+> закрыт оператором. Пункты P-H2.2, P-H2.5, P-H2.7 подтверждены обоими
+> путями. Секреты не понадобились: fallback `REVIEW_API_KEY` ← org
+> `NVIDIA_API_KEY`, `REVIEWER_APP_ID` ← org `APP_ID`; `REVIEW_MODEL=minimax`
+> (kimi пустые ответы); `HARNESS_OPERATOR=beassaf01`; боту выданы
+> `checks: write` + `pull_requests: write` на все репо.
+| P-H2.7 | Независимая проверка: ревьюер и merger недоступны ворку | `[x]` | Живые approve и reject 2026-12-08 (PR `harness-work#2`/`#3`); вердикт на head SHA | — |
 
 Ничего из таблицы не заменяет разделы ниже: это только быстрая карта.
 Порядок живых проверок: P-H2.4 → P-H2.1 → P-H2.7 + P-H2.2 + P-H2.5 → P-H2.6.
@@ -67,7 +71,11 @@
 
 > **Прогресс 2026-12-06:** парная группировка применена (`core@a713705`): `group_pairs` + `--pairs FILE` + fallback по имени `pair<N>-*`, `issue_sha256`/`body_mismatch` в паре, `baseline_prompt_check`, блок `by_pair` и таблица пар в markdown. 7 новых тестов.
 > **Ревью 2026-12-06 (Kimi) — 4 критичных бага закрыты** (`core@3019e70`, `core@7a4b228`; core 329 тестов): baseline-промпты сверяются **внутри пары** (у разных задач промпты и должны различаться), повторный прогон режима не затирает первый (`duplicates` + `(dup)` в таблице, хэши по всем строкам), хэш полного тела (различие после 4096-го символа = mismatch), пары без тел = `body_unverified`/«n/a» вместо ложного «ok», CLI: невалидный `--pairs`/`--outcomes` — явная ошибка, не молчаливый `{}`.
-> Живой пакет A/B (≥3 пары) — ещё нет.
+> Живой пакет A/B проведён: первый — 3 пары (issue 18–23, 2026-12-06/07,
+> PR sandbox#17–#22, dry-run); расширенный — pair4 clamp / pair5 slugify на
+> chain v2 (A/B #28–#31, 2026-12-08, все success). **Всего 5 пар из ≥10**;
+> pair6/pair7 в работе. Методология (решение владельца 2026-12-08): пара
+> идёт **на одной модели** — pin `HERMES_DISABLED_ROUTES`.
 
 - **Что (уточнено):** парный эксперимент: N ≥ 3 задач-пар с **идентичными
   телами** (held-out, не влияют на живой продукт), каждая пара прогоняется в
@@ -85,9 +93,10 @@
   таблицу по режимам и парам; baseline-промпт побайтово не изменён
   (проверка `prompt.txt` из артефактов).
 
-> **Живой approve 2026-12-08 (CV122):** `core / harness-edit` run
+> **Живой approve/reject 2026-12-08 (CV122):** `core / harness-edit` run
 > `48052174129` → PR `harness-work#2` → `verify / meta-review` = approve
-> → `manage / harness-edit-merge` run `48067435843` → merge.
+> → `manage / harness-edit-merge` run `48067435843` → merge; PR
+> `harness-work#3` → meta-review = reject → merger fail-closed.
 
 ### [x] P-H2.2 Мета-редактор харнеса (доверенный, PR-only, авто-merge через двойной гейт)
 
@@ -179,13 +188,18 @@
   проходит retrieval без ошибок; `EXPERIENCE.md` обновляется в том же PR,
   что и `published.json`.
 
-### [~] P-H2.5 Компонентная карта харнеса
+### [x] P-H2.5 Компонентная карта харнеса
 
 > **Прогресс 2026-12-06:** карта закреплена константой `COMPONENT_FILES` в
 > `core/scripts/harness_edit.py` и разделом в `core/docs/architecture.md`.
 > Редактору доступны ровно `prompt.md` и `playbook.md`; snapshot/EXPERIENCE
 > принадлежат `core / lessons`, model chain и kernel core — вне allow-list.
 > Регрессии покрывают outside-allow-list, multi-file и ровно один файл.
+>
+> **Подтверждено вживую 2026-12-08 (CV122):** allow-list прошёл обоими
+> живыми путями — approve: PR `harness-work#2` (одна правка `playbook.md`,
+> merge run `48067435843`); reject: PR `harness-work#3` (diff вне allow-list /
+> ослабление guard) → `meta-review` reject → merger fail-closed.
 
 - **Что:** зафиксировать адресуемые компоненты для точечных правок
   мета-редактором. Фактическая карта:
@@ -204,7 +218,11 @@
 
 ### [~] P-H2.6 Бюджет на probe-прогоны
 
-> **Прогресс 2026-12-06:** `core/scripts/probe_budget.py` применён (`core@8328fae`): проба = режим playbook/retrieved, стоимость из usage-артефактов, бюджет из `--budget` или variable `HARNESS_PROBE_BUDGET` (fail-closed, exit 2 без источника); exit 1 при превышении с таблицей. 7 новых тестов. **Variable `HARNESS_PROBE_BUDGET=50` заведена в `harness-core` 2026-12-06** (`core@cdbab37`). Exit-коды исправлены по ревью (`core@3d3fa70`): exit 2 — только конфиг/сеть, exit 1 — только превышение (4 новых теста, core 334); после анти-утечки `core@ec1b004` — core 339 OK. Раздел в `docs/architecture.md`. Живого превышения бюджета ещё не было.
+> **Прогресс 2026-12-06:** `core/scripts/probe_budget.py` применён (`core@8328fae`): проба = режим playbook/retrieved, стоимость из usage-артефактов, бюджет из `--budget` или variable `HARNESS_PROBE_BUDGET` (fail-closed, exit 2 без источника); exit 1 при превышении с таблицей. 7 новых тестов. **Variable `HARNESS_PROBE_BUDGET=50` заведена в `harness-core` 2026-12-06** (`core@cdbab37`). Exit-коды исправлены по ревью (`core@3d3fa70`): exit 2 — только конфиг/сеть, exit 1 — только превышение (4 новых теста, core 334); после анти-утечки `core@ec1b004` — core 339 OK. Раздел в `docs/architecture.md`.
+>
+> **Статус на 2026-12-08:** живого превышения бюджета пока **нет** — код +
+> variable `HARNESS_PROBE_BUDGET=50` (заведена 2026-12-06) готовы, exit-коды
+> проверены тестами; остаётся `[~]` до первого живого срабатывания exit 1.
 
 - **Что:** переменная `HARNESS_PROBE_BUDGET` (repo variable core) — максимум
   дополнительных probe-прогонов на **пакет A/B** (не на issue: per-issue probe
@@ -234,8 +252,15 @@
 > **Оператору до живого прогона:** секрет `REVIEW_API_KEY` в `harness-verify`;
 > App-права `pull_requests: write` + `checks: write` (записаны в
 > `manage-settings/bootstrap/app-manifest.yml`); kill switch
-> `HARNESS_META_EDIT_PAUSE` (по умолчанию выключен). Живой approve/reject —
-> после этих шагов.
+> `HARNESS_META_EDIT_PAUSE` (по умолчанию выключен).
+>
+> **Живой approve/reject пройден 2026-12-08 (CV122):** approve — PR
+> `harness-work#2` (run `48052174129` → merge run `48067435843`); reject —
+> PR `harness-work#3` → meta-review reject → merger fail-closed. Секреты не
+> понадобились: fallback `REVIEW_API_KEY` ← org `NVIDIA_API_KEY`,
+> `REVIEWER_APP_ID` ← org `APP_ID`; `REVIEW_MODEL=minimax` (kimi пустые
+> ответы); `HARNESS_OPERATOR=beassaf01` выставлен; права
+> `checks: write` + `pull_requests: write` выданы боту на все репо.
 >
 > **Закрыт живой блокер связки (core@…):** `pull_request` в чужом репозитории
 > не срабатывает, и dispatch `meta-review` никто не отправлял — ревьюер бы
@@ -263,7 +288,8 @@
 > Тесты: manage-settings 201 (+50), verify 40 (+5). Оператору: секрет
 > `REVIEWER_APP_ID`, переменная `HARNESS_OPERATOR`. Отложено с
 > обоснованием: полный M-03 (split permissions), M-05 (полная атомарность),
-> tree-based B-03, m-02, m-03. Живой approve/reject по-прежнему впереди.
+> tree-based B-03, m-02, m-03. Живой approve/reject **пройдён 2026-12-08**
+(PR `harness-work#2` approve → merge, PR `#3` reject → fail-closed).
 
 - **Зачем:** core сам является target (`targets/core.yml`): не-kernel скрипты
   core агент может менять через авто-merge PR. Значит «ревьюер/merger, которого

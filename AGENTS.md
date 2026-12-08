@@ -30,9 +30,9 @@
 Все модели только от NVIDIA:
 
 - MiniMax M3.1 Flash — `nvidia/minimaxai/minimax-m3.1-flash` (основная рабочая лошадь)
-- Inkling 2 Small — `nvidia/thinkingmachines/inkling-2-small` (код; заменил GLM 5.3 Flash, который временно недоступен)
-- Kimi K3.1 Pro — `nvidia/moonshotai/kimi-k3.1-pro` (немного: быстрые и сложные задачи)
-- GLM — `nvidia/z-ai/glm-5.3-flash` (временно не использовать — провайдер лежит)
+- Inkling 2 Small — `nvidia/thinkingmachines/inkling-2-small` (код)
+- Kimi K3.1 Pro — `nvidia/moonshotai/kimi-k3.1-pro` (**2026-12-08: не запускать** — см. правило владельца выше; в chain preflight отсекает)
+- GLM — `nvidia/z-ai/glm-5.3-flash` (снова работает с 2026-12-08)
 - Mistral Large 4 — `nvidia/mistralai/mistral-large-4-1t-a52b` (НЕ код; доки и тексты)
 
 **Правила выбора модели (решение владельца 2026-12-06):**
@@ -46,6 +46,8 @@
    ревью.
 4. **Kimi K3.1 Pro — немного и точечно**: быстрые и сложные задачи;
    провайдер нестабилен (queue-limit/429), задачи на час+ не давать.
+   **2026-12-08: Kimi не запускать** (решение владельца; REVIEW_MODEL=minimax,
+   т.к. kimi отвечает пусто).
 5. **Mistral — не для кода.** Его стезя: документы, протоколы, планы,
    аналитика, текстовые review, роль «тестирующего юзера». Харнес-код на нём
    не писать.
@@ -67,6 +69,7 @@
 кодинге): `kimi → glm → minimax → inkling-2-small → mistral → nemotron`,
 только NVIDIA-маршруты, `timeout_seconds: 3300` на маршрут, бюджет
 `HARNESS_CHAIN_BUDGET_SECONDS=19800`. Не трогайте без явной задачи в плане.
+(2026-12-08: kimi недоступен — preflight отсекает маршрут, chain идёт с glm.)
 
 ## Правила работы
 

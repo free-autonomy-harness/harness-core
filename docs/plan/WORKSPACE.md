@@ -163,13 +163,23 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
 ревьюер+merger отработан, hardening применён (`manage-settings@8903b1e`,
 `verify@45b4907`); P3.3 — fain вживую полным циклом (CV112: PR #1 merge
 `f19dcb4502` → живой сайт `harness-fain`, автообновление ленты — отдельная
-задача, CV115); chain v2 (CV116); хроника P4.1 — код готов
-(`chronicle.py` + workflow, CV117) и подтверждена вживую 2026-12-08:
-PR `harness-chronicle#1` merge, файл дня и сайт на Pages; SPEC-аудит (CV118);
-CI-дыры закрыты (CV119); багхант 9 багов (CV120); хроника автономна
-(CV121, часовой cron + авто-merge); Harness² мета-редактор вживую
-(CV122, approve+reject); leaf-режим repo-new (CV123 OK); реестр
-возможностей CV01–CV123.
+задача, CV115); chain v2 (CV116) **подтверждена вживую 2026-12-08**:
+preflight inkling success (check-models run `48007644063`), первые живые
+прогоны агента A/B #28–#31 все success, dry-run PR sandbox#25–#28 без merge;
+хроника P4.1 подтверждена вживую 2026-12-08 (PR `harness-chronicle#1` merge,
+файл дня и сайт на Pages, повторный прогон run `48040270549` → PR #2 merge
+`9e26cf94b4`, CV117 OK) и переведена в автономный режим (CV121: часовой cron
++ `sync --merge`); SPEC-аудит (CV118); CI-дыры закрыты (CV119 OK — CI зелёный
+во всех репо); багхант 9 багов (CV120); Harness² мета-редактор вживую
+(CV122: approve PR `harness-work#2` → merge + reject PR #3 → merger
+fail-closed; секреты не нужны — fallback на org `NVIDIA_API_KEY`/`APP_ID`,
+`HARNESS_OPERATOR=beassaf01`); leaf-режим repo-new (CV123 OK — живой прогон
+`harness-leaf-test`); P4.4 homepage = Pages URL (CV124 OK, `manage / settings`
+success 2026-12-08); хвост P2.6 (CV128 — состав PR против ветки-базы +
+manual evidence в coverage) — код применён, PARTIAL до живого merge-прогона;
+SPEC-дока `docs/spec-flow.md`; чек-лист касаний владельца P4.3 — в
+`docs/operator-runbook.md` («Что остаётся руками»); реестр возможностей
+CV01–CV128.
 
 **Осталось:**
 
@@ -184,15 +194,20 @@ CI-дыры закрыты (CV119); багхант 9 багов (CV120); хро�
   память и уроки оставляем и только улучшаем; retrieved по умолчанию
   **не включаем** до ≥10 пар; memory-пайплайн продолжает работать;
   включение `HARNESS_MEMORY_ENABLED` — отдельный шаг с rollback. Эти же
-  данные — вход P-H2.1.
+  данные — вход P-H2.1. **Прогресс 2026-12-08:** собрано 5 пар данных
+  (3 пары первого пакета 2026-12-06/07 + pair4 clamp / pair5 slugify на
+  chain v2, A/B #28–#31), pair6/pair7 в работе; методология (решение
+  владельца 2026-12-08): **пара идёт на одной модели** — pin
+  `HERMES_DISABLED_ROUTES`.
 - **P-H2.1–P-H2.7** (Harness², `HARNESS2_RECURSION_PLAN.md`) — код применён
   целиком; **живой approve и reject подтверждены 2026-12-08** (CV122:
   PR `harness-work#2` approve → merge, PR #3 reject → merger fail-closed;
-  P-H2.2/P-H2.7 [x]); секреты не нужны — fallback на org
-  `NVIDIA_API_KEY`/`APP_ID`, `HARNESS_OPERATOR` выставлен;
-  **осталось** — расширенный A/B (P-H2.1, ≥10 пар; 2 новые пары
-  clamp/slugify прогнаны на chain v2) и остальные живые проверки
-  (P-H2.4/.5/.6).
+  P-H2.2/P-H2.5/P-H2.7 [x]); секреты не нужны — fallback на org
+  `NVIDIA_API_KEY`/`APP_ID`, `HARNESS_OPERATOR=beassaf01` выставлен;
+  **осталось** — P-H2.1 (расширенный A/B, ≥10 пар; собрано 5,
+  pair6/pair7 в работе) и живой publish урока с контрастом (P-H2.4);
+  P-H2.6 — код + variable `HARNESS_PROBE_BUDGET=50` готовы, живого
+  превышения бюджета пока нет.
 - **A6** — формальный 7-дневный аудит; дневник #15 заполняется автоматически,
   оценка по накопленным записям «до/после» — после Harness².
 - **P4 — модульность «ядро-монолит, периферия — листья»** (решение
@@ -202,8 +217,12 @@ CI-дыры закрыты (CV119); багхант 9 багов (CV120); хро�
   https://free-autonomy-harness.github.io/harness-chronicle/; код —
   `core/scripts/chronicle.py` + workflow `core / chronicle`), **P4.2** `harness-integrations`
   (Telegram и др. через `repository_dispatch`) — после разморозки,
-  **P4.3** инвентаризация касаний владельца: единый чек-лист «что остаётся
-  руками» в operator-runbook, цель — цикл без «дёрнуть владельца»
+  **P4.3** инвентаризация касаний владельца: чек-лист «что остаётся руками»
+  уже собран в `docs/operator-runbook.md` (раздел «Что остаётся руками»,
+  пункты размечены API-невозможно/автоматизируемо); сам пункт остаётся
+  `[ ]` до регрессии «отчёт противоречит сам себе» и живого автономного
+  цикла без касаний владельца; **P4.4 [x]** — homepage = Pages URL
+  (CV124, 2026-12-08)
   (анти-откладывание A6: если к 2026-12-21 Harness² не проверен вживую,
   A6 стартует параллельно).
 - **P3.1, P3.2** — отложены до доказанной пользы BM25 (A/B даёт выигрыш).
@@ -218,10 +237,12 @@ CI-дыры закрыты (CV119); багхант 9 багов (CV120); хро�
 
 - [`docs/architecture.md`](../architecture.md)
 - [`docs/operations.md`](../operations.md)
-- [`docs/operator-runbook.md`](../operator-runbook.md) — руководство оператора: дневник и лейблы, краны (переменные), секреты оператора, живой A/B P1.3, разбор упавшего прогона, начало дня
+- [`docs/operator-runbook.md`](../operator-runbook.md) — руководство оператора: дневник и лейблы, краны (переменные), секреты оператора, живой A/B P1.3, разбор упавшего прогона, начало дня, чек-лист «что остаётся руками» (P4.3)
 - [`docs/security.md`](../security.md)
 - [`docs/bootstrap.md`](../bootstrap.md)
+- [`docs/spec-flow.md`](../spec-flow.md) — жизненный цикл `SPEC.md` в target-репо
 - [`docs/CAPABILITIES.md`](../CAPABILITIES.md) — реестр возможностей (append-only)
+- [`docs/plan/CHRONICLE.md`](CHRONICLE.md) — детальный план хроники (P4.1)
 - [`AGENTS.md`](../../AGENTS.md) — правила для ИИ-агентов, работающих в этом workspace (субагенты только NVIDIA, doc-hygiene во время ожидания)
 - [`manage-settings/README.md`](https://github.com/free-autonomy-harness/manage-settings/blob/main/README.md) — настройки GitHub, права App, создание репо
 - [`verify/README.md`](https://github.com/free-autonomy-harness/harness-verify/blob/main/README.md)

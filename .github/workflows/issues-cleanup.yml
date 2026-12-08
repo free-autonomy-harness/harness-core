@@ -1,0 +1,74 @@
+name: core / issues-cleanup
+# Гигиена ишью (решение владельца 2026-12-08): харнес сам закрывает хлам —
+# A/B-эксперименты, упавшие без активности, сухие прогоны. Каждое закрытие
+# с комментарием-причиной; дневник и активные не трогаются. Данные A/B живут
+# в отчёте ab_report и дневнике #15, не в ишью.
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "true — только план закрытий, без изменений"
+        type: boolean
+        default: false
+      ab_age_hours:
+        description: "возраст A/B-ишью до закрытия (часов)"
+        type: string
+        default: "24"
+      failed_age_days:
+        description: "возраст упавших ишью до закрытия (дней)"
+        type: string
+        default: "3"
+      dry_age_days:
+        description: "возраст dry-run ишью до закрытия (дней)"
+        type: string
+        default: "3"
+  schedule:
+    # Ежедневно после дневного цикла (daily в 06:00 UTC).
+    - cron: "23 6 * * *"
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: core-issues-cleanup
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: App token (issues write)
+        uses: actions/create-github-app-token@v2
+        id: issue-token
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - name: Cleanup issues
+        env:
+          GH_TOKEN: ${{ steps.issue-token.outputs.token }}
+          ISSUE_REPO: ${{ github.repository }}
+          DRY_RUN: ${{ github.event.inputs.dry_run || 'false' }}
+          AB_AGE_HOURS: ${{ github.event.inputs.ab_age_hours || '24' }}
+          FAILED_AGE_DAYS: ${{ github.event.inputs.failed_age_days || '3' }}
+          DRY_AGE_DAYS: ${{ github.event.inputs.dry_age_days || '3' }}
+        run: |
+          ARGS=(--repo "$ISSUE_REPO" --ab-age-hours "$AB_AGE_HOURS" \
+                --failed-age-days "$FAILED_AGE_DAYS" --dry-age-days "$DRY_AGE_DAYS")
+          if [ "$DRY_RUN" = "true" ]; then
+            ARGS+=(--dry-run)
+          fi
+          python scripts/issues_cleanup.py "${ARGS[@]}"

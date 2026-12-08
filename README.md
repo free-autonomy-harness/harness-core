@@ -31,9 +31,11 @@
   allow-list компонент (`prompt.md`/`playbook.md`) по уроку из
   `published.json`; merge выполняет отдельный доверенный процесс.
 - `scripts/chronicle.py` + `.github/workflows/chronicle.yml` — «Хроника»
-  (P4.1): `day` собирает факты дня в `YYYY-MM/YYYY-MM-DD.md`, `site` строит
-  единый статический `index.html` (без внешних зависимостей), `sync`
-  публикует дерево в репозиторий-хронику через ветку+PR (merge не делается).
+  (P4.1, живая, CV117/CV121): `day` собирает факты дня в
+  `YYYY-MM/YYYY-MM-DD.md`, `site` строит единый статический `index.html`
+  (без внешних зависимостей), `sync` публикует дерево в репозиторий-хронику
+  через ветку+PR; автономный режим — часовой cron + `sync --merge` мержит
+  свой PR без ручного review.
 - `scripts/resume.py` — снять pause и вернуть failed/blocked в очередь.
 - `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
   конвейер пишет state сам.
@@ -51,8 +53,11 @@
   истины по статусам и остатку работ**.
 - `docs/plan/WORKSPACE.md` — обзор всех репозиториев (корневой README workspace).
 - `docs/architecture.md`, `docs/operations.md`, `docs/security.md`.
+- `docs/operator-runbook.md` — руководство оператора, incl. чек-лист «что остаётся руками» (P4.3).
+- `docs/spec-flow.md` — жизненный цикл `SPEC.md` в target-репо.
 - `docs/CAPABILITIES.md` — append-only реестр возможностей и живых проверок.
 - `docs/bootstrap.md` — установка с нуля.
+- `docs/plan/CHRONICLE.md` — детальный план хроники (P4.1).
 
 ## Локальная проверка
 
