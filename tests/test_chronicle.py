@@ -412,9 +412,36 @@ class SiteTest(unittest.TestCase):
         self.assertIn('id="d-2026-12-07"', text)
         self.assertIn('id="d-2026-11-30"', text)
         self.assertIn("Починить favicon", text)
-        # месяц в навигации
-        self.assertIn('href="#m-2026-12"', text)
+        # P4.6: навигация по репозиториям, а не по месяцам
+        self.assertIn('href="#m-core"', text)
         self.assertIn('href="#d-2026-12-07"', text)
+
+    def test_noisy_workflows_excluded_from_facts(self) -> None:
+        gh = FakeGitHub(runs=[
+            {"id": 1, "name": "core / health", "status": "completed",
+             "conclusion": "success", "created_at": "2026-12-07T06:00:00Z",
+             "html_url": "https://github.com/o/core/actions/runs/1"},
+            {"id": 2, "name": "ci", "status": "completed",
+             "conclusion": "success", "created_at": "2026-12-07T06:01:00Z",
+             "html_url": "https://github.com/o/core/actions/runs/2"},
+            {"id": 3, "name": "work / agent", "status": "completed",
+             "conclusion": "success", "created_at": "2026-12-07T06:02:00Z",
+             "html_url": "https://github.com/o/core/actions/runs/3"},
+        ])
+        facts = facts_for_day(gh)
+        names = [r["name"] for r in facts["runs"]]
+        self.assertEqual(names, ["work / agent"])
+
+    def test_day_repos_groups_by_repo(self) -> None:
+        gh = FakeGitHub(runs_by_repo={
+            "o/sandbox": [{"id": 1, "name": "work / agent", "status": "completed",
+                           "conclusion": "success", "created_at": "2026-12-07T06:00:00Z",
+                           "html_url": "https://github.com/o/sandbox/actions/runs/1"}],
+        })
+        facts = chronicle.collect_day_facts(
+            gh, issue_repo="o/core", diary_issue=15, day=DAY, run_repos=["o/sandbox"]
+        )
+        self.assertIn("o/sandbox", chronicle.day_repos(facts))
 
     def test_site_is_self_contained(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

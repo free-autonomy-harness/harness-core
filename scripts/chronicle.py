@@ -270,6 +270,50 @@ def list_closed_issues(
     return [item for item in collected if _closed_on(item, day)][:limit]
 
 
+# P4.6: фоновые прогоны, которые НЕ должны попадать в хронику (владельцу
+# важны задачи, а не dispatch-кики/health/ci).
+NOISY_WORKFLOWS = {
+    "ci",
+    "core / health",
+    "core / dispatch",
+    "core / resume",
+    "core / state",
+    "work / check-models",
+    "work / notify",
+    "manage / settings",
+    "manage / app-permissions",
+}
+
+
+def is_noisy_workflow(name: str) -> bool:
+    return str(name or "").strip().lower() in NOISY_WORKFLOWS
+
+
+def _repo_of_run(run: dict[str, Any]) -> str:
+    return str(run.get("repo") or "")
+
+
+def _alias_of_task(task: dict[str, Any]) -> str:
+    title = str(task.get("title") or "")
+    if title.startswith("[") and "]" in title:
+        return title[1 : title.index("]")]
+    return ""
+
+
+def day_repos(facts: dict[str, Any]) -> list[str]:
+    """Репозитории, с которыми связан день (задачи/прогоны/вердикты)."""
+    repos: set[str] = set()
+    for run in facts.get("runs") or []:
+        repo = _repo_of_run(run)
+        if repo:
+            repos.add(repo)
+    for task in facts.get("tasks") or []:
+        alias = _alias_of_task(task)
+        if alias:
+            repos.add(alias)
+    return sorted(repos) or ["core"]
+
+
 def collect_day_facts(
     gh: Any,
     *,
@@ -395,6 +439,10 @@ def collect_day_facts(
         for run in ((payload or {}).get("workflow_runs") or []):
             created_at = str(run.get("created_at") or "")
             if created_at[:10] != day:
+                continue
+            if is_noisy_workflow(str(run.get("name") or "")):
+                # P4.6: фоновый шум (health/dispatch/ci/notify/check-models)
+                # в хронику не попадает — владельцу важны только задачи.
                 continue
             run_id = run.get("id")
             if run_id in seen_run_ids:
@@ -588,19 +636,22 @@ def render_site(days: list[dict[str, Any]]) -> str:
     ``parse_day_file``). Внешних зависимостей нет: CSS и JS встроены, поиск —
     фильтрация карточек по тексту.
     """
-    months: dict[str, list[dict[str, Any]]] = {}
+    # P4.6: сайт группируется по репозиториям, внутри — по дням (не по месяцам).
+    by_repo: dict[str, list[dict[str, Any]]] = {}
     for day in days:
-        months.setdefault(str(day.get("date") or "")[:7], []).append(day)
-    month_order = sorted(months, reverse=True)
+        facts = day.get("facts") or {}
+        for repo in day_repos(facts):
+            by_repo.setdefault(repo, []).append(day)
+    repo_order = sorted(by_repo)
 
     nav_items: list[str] = []
-    for month in month_order:
-        entries = sorted(months[month], key=lambda item: str(item.get("date") or ""), reverse=True)
+    for repo in repo_order:
+        entries = sorted(by_repo[repo], key=lambda item: str(item.get("date") or ""), reverse=True)
         links = " · ".join(
             _link(f"#d-{entry.get('date')}", str(entry.get("date"))) for entry in entries
         )
         nav_items.append(
-            f'<li><a class="month" href="#m-{_esc(month)}">{_esc(month)}</a> '
+            f'<li><a class="month" href="#m-{_esc(repo)}">{_esc(repo)}</a> '
             f'<span class="days">{links}</span></li>'
         )
 
@@ -608,12 +659,12 @@ def render_site(days: list[dict[str, Any]]) -> str:
     total_tasks = 0
     total_verdicts = 0
     total_runs = 0
-    for month in month_order:
-        body.append(f'<section class="month-block" id="m-{_esc(month)}">')
-        body.append(f'<h2>{_esc(month)}</h2>')
-        entries = sorted(months[month], key=lambda item: str(item.get("date") or ""), reverse=True)
+    for repo in repo_order:
+        body.append(f'<section class="month-block" id="m-{_esc(repo)}">')
+        body.append(f'<h2>{_esc(repo)}</h2>')
+        entries = sorted(by_repo[repo], key=lambda item: str(item.get("date") or ""), reverse=True)
         for entry in entries:
-            body.extend(_render_day_card(entry))
+            body.extend(_render_day_card(_filter_entry_repo(entry, repo)))
         body.append("</section>")
         for entry in entries:
             facts = entry.get("facts") or {}
@@ -657,7 +708,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 <body>
 <header>
 <h1>Хроника harness</h1>
-<p class="meta">Дней: {len(days)} · месяцев: {len(month_order)} · закрытых задач: {total_tasks} ·
+<p class="meta">Дней: {len(days)} · репозиториев: {len(repo_order)} · закрытых задач: {total_tasks} ·
 вердиктов тест-юзера: {total_verdicts} · прогонов: {total_runs}</p>
 <input id="q" type="search" placeholder="Поиск по дате или тексту…" aria-label="Поиск по хронике">
 </header>
@@ -687,6 +738,25 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 </body>
 </html>
 """
+
+
+def _filter_entry_repo(entry: dict[str, Any], repo: str) -> dict[str, Any]:
+    """Карточка дня под конкретным репо: только его факты."""
+    facts = entry.get("facts")
+    if not facts:
+        return entry
+    filtered = dict(facts)
+
+    def _belongs(task: dict[str, Any]) -> bool:
+        alias = _alias_of_task(task)
+        # задачи без [alias] в заголовке — core-ишью (harness-core), иначе
+        # фильтр терял бы их из карточки совсем
+        return alias == repo or (not alias and repo == "core")
+
+    filtered["runs"] = [r for r in facts.get("runs") or [] if _repo_of_run(r) == repo]
+    filtered["tasks"] = [t for t in facts.get("tasks") or [] if _belongs(t)]
+    filtered["failures"] = [f for f in facts.get("failures") or [] if _belongs(f)]
+    return {"date": entry.get("date"), "facts": filtered, "raw": entry.get("raw")}
 
 
 def _render_day_card(entry: dict[str, Any]) -> list[str]:
