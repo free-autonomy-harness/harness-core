@@ -122,7 +122,7 @@
 
 ## Быстрый старт
 
-Полная установка: [`core/docs/bootstrap.md`](core/docs/bootstrap.md).
+Полная установка: [`docs/bootstrap.md`](../bootstrap.md).
 
 Коротко:
 
@@ -207,14 +207,14 @@ avg wall 964.6 с vs retrieved 910.4 с, attempts 1.33/1.33, cost 0.0;
 
 ## Документация
 
-- [`core/docs/architecture.md`](core/docs/architecture.md)
-- [`core/docs/operations.md`](core/docs/operations.md)
-- [`core/docs/operator-runbook.md`](core/docs/operator-runbook.md) — руководство оператора: дневник и лейблы, краны (переменные), секреты оператора, живой A/B P1.3, разбор упавшего прогона, начало дня
-- [`core/docs/security.md`](core/docs/security.md)
-- [`core/docs/bootstrap.md`](core/docs/bootstrap.md)
-- [`core/docs/CAPABILITIES.md`](core/docs/CAPABILITIES.md) — реестр возможностей (append-only)
-- [`core/AGENTS.md`](core/AGENTS.md) — правила для ИИ-агентов, работающих в этом workspace (субагенты только NVIDIA, doc-hygiene во время ожидания)
-- [`manage-settings/README.md`](manage-settings/README.md) — настройки GitHub, права App, создание репо
-- [`verify/README.md`](verify/README.md)
+- [`docs/architecture.md`](../architecture.md)
+- [`docs/operations.md`](../operations.md)
+- [`docs/operator-runbook.md`](../operator-runbook.md) — руководство оператора: дневник и лейблы, краны (переменные), секреты оператора, живой A/B P1.3, разбор упавшего прогона, начало дня
+- [`docs/security.md`](../security.md)
+- [`docs/bootstrap.md`](../bootstrap.md)
+- [`docs/CAPABILITIES.md`](../CAPABILITIES.md) — реестр возможностей (append-only)
+- [`AGENTS.md`](../../AGENTS.md) — правила для ИИ-агентов, работающих в этом workspace (субагенты только NVIDIA, doc-hygiene во время ожидания)
+- [`manage-settings/README.md`](https://github.com/free-autonomy-harness/manage-settings/blob/main/README.md) — настройки GitHub, права App, создание репо
+- [`verify/README.md`](https://github.com/free-autonomy-harness/harness-verify/blob/main/README.md)
 - [`HARNESS_RECOVERY_AND_MEMORY_PLAN.md`](HARNESS_RECOVERY_AND_MEMORY_PLAN.md) — план после инцидента Loading AI Chat и критерии его выполнения
 - [`HARNESS2_RECURSION_PLAN.md`](HARNESS2_RECURSION_PLAN.md) — нововведения Harness² (рекурсия улучшения харнеса): после текущего плана, до аудита A6
