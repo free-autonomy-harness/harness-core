@@ -109,7 +109,10 @@ selected: harness-work + harness-verify), `REVIEWER_APP_ID` ← `APP_ID`
    ключ модели независимого ревьюера (`verify / meta-review`; модель по
    умолчанию `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`).
    Нет ключа → check run `meta-review` = failure с «reviewer unavailable»,
-   merger не сливает (`verify/README.md`).
+   merger не сливает (`verify/README.md`). **2026-12-08: kimi отвечает пусто
+   (живой факт — verdict «unavailable: NVIDIA API returned an empty answer»);
+   у ревьюера нет fallback-цепочки, поэтому `REVIEW_MODEL` выставлен
+   `minimaxai/minimax-m3.1-flash`** (harness-verify + manage-settings).
 2. **`REVIEWER_APP_ID`** — необязательный секрет в `manage-settings`: числовой
    ID GitHub App ревьюера; по умолчанию берётся из org `APP_ID` (основной
    бот). Merger аутентифицирует вердикт по App id и отклоняет чужие check
