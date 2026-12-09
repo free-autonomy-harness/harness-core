@@ -82,8 +82,12 @@ def plan_closures(
         # Непрогнанные пары (harness:backlog без dry-run/failed) НЕ трогаем —
         # они должны успеть запуститься (решение владельца 2026-12-08).
         if is_experiment(issue):
-            done = bool({"harness:dry-run", "harness:failed", "harness:continue"} & labels)
-            if done and age_h >= ab_age_hours:
+            # Эксперимент — временное ишью. Архивируем по возрасту, если оно
+            # не в активной работе (active/continue). Resume сбрасывает
+            # dry-run/failed лейблы, поэтому опираемся только на возраст и
+            # отсутствие активной работы.
+            active = bool({"harness:active", "harness:continue"} & labels)
+            if not active and age_h >= ab_age_hours:
                 plan.append((number, "A/B-эксперимент: данные пары собраны, ишью больше не нужно", ARCHIVE_LABEL))
             continue
         if labels & KEEP_LABELS - {"harness:continue"}:
