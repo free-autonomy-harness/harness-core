@@ -70,6 +70,7 @@ def plan_closures(
     dry_age_days: float,
     close_failed: bool = True,
     close_dry: bool = True,
+    existing_repos: set[str] | None = None,
 ) -> list[tuple[int, str, str]]:
     """Вернуть [(number, reason, label_to_add)] — план закрытия, без изменений."""
     plan: list[tuple[int, str, str]] = []
@@ -77,6 +78,10 @@ def plan_closures(
         labels = {str(label.get("name") or "") for label in issue.get("labels", [])}
         number = int(issue["number"])
         age_h = _age_hours(issue, now)
+        # Target-репо удалено — ишью невыполнимо, закрываем независимо от лейблов.
+        if existing_repos is not None and is_experiment_orphan(issue, existing_repos):
+            plan.append((number, "target-репо удалено (решение владельца) — задача невыполнима", ARCHIVE_LABEL))
+            continue
         # Эксперименты A/B проверяются ПЕРВЫМИ: их ишью бывают и с
         # harness:task/dry-run/continue — после прогона это всё равно хлам.
         # Непрогнанные пары (harness:backlog без dry-run/failed) НЕ трогаем —
@@ -102,6 +107,21 @@ def plan_closures(
     return plan
 
 
+def is_experiment(issue: dict[str, Any]) -> bool:
+    return AB_MARKER in str(issue.get("body") or "")
+
+
+def is_experiment_orphan(issue: dict[str, Any], existing_repos: set[str]) -> bool:
+    """Ишью, чьё target-репо удалено (решение владельца: sandbox/lab стёрты)."""
+    for label in issue.get("labels", []):
+        name = str(label.get("name") or "")
+        if name.startswith("target:"):
+            alias = name[len("target:"):]
+            if alias and alias not in existing_repos:
+                return True
+    return False
+
+
 def run_cleanup(
     gh: GitHub,
     repo: str,
@@ -113,8 +133,13 @@ def run_cleanup(
     dry_run: bool = False,
     close_failed: bool = True,
     close_dry: bool = True,
+    existing_repos: set[str] | None = None,
 ) -> dict[str, Any]:
     issues = gh.list_issues(repo, state="open", limit=100)
+    if existing_repos is None:
+        # Целевые репо, которые существуют: aliases из core/targets/*.yml
+        targets_dir = ROOT / "targets"
+        existing_repos = {path.stem for path in targets_dir.glob("*.yml")}
     plan = plan_closures(
         issues,
         now=now,
@@ -123,6 +148,7 @@ def run_cleanup(
         dry_age_days=dry_age_days,
         close_failed=close_failed,
         close_dry=close_dry,
+        existing_repos=existing_repos,
     )
     closed = []
     if not dry_run:
