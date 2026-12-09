@@ -1267,6 +1267,31 @@ def split_csv(value: str | None) -> list[str]:
     return [x.strip() for x in (value or "").split(",") if x.strip()]
 
 
+# Маркеры явного намерения оператора менять dependency-файлы. Тело issue
+# пишет доверенный автор (недоверенных dispatch отклоняет), поэтому явное
+# «добавь npm-скрипт в package.json» — это и есть разрешение, которое раньше
+# требовало ручного лейбла allow-deps. Агент лейблы выдать себе не может.
+AUTO_DEPS_MARKERS = (
+    "package.json", "package-lock", "npm-скрипт", "npm script",
+    "зависимост", "dependency", "dependencies", "lockfile",
+    "requirements.txt", "pyproject.toml", "cargo.toml", "go.mod",
+)
+
+
+def auto_grant_labels(body: str, labels: set[str]) -> list[str]:
+    """Лейблы, которые выдаются автоматически по телу задачи (решение владельца
+    2026-12-09: «сделать, чтобы сами лейблы брались нужные»).
+
+    allow-tests сюда НЕ входит: это анти-чит гейт (агент не должен ослаблять
+    защищённые тесты), его выдаёт только оператор вручную.
+    """
+    text = (body or "").lower()
+    granted: list[str] = []
+    if "allow-deps" not in labels and any(marker in text for marker in AUTO_DEPS_MARKERS):
+        granted.append("allow-deps")
+    return granted
+
+
 def label_color(name: str) -> str:
     return {
         "harness:task": "1D76DB",

@@ -19,6 +19,7 @@ from scripts.common import (  # noqa: E402
     GitHub,
     GitHubError,
     HarnessError,
+    auto_grant_labels,
     env,
     issue_labels,
     load_progress,
@@ -561,6 +562,14 @@ def main() -> int:
             fail_issue(api, core_repo, number, str(exc))
             api.comment(core_repo, number, f"Неизвестный target: {exc}")
             continue
+
+        # Авто-выдача allow-deps по телу задачи (явное намерение оператора) —
+        # publish не встанет в needs-labels на легитимных правках package.json.
+        granted = auto_grant_labels(str(issue.get("body") or ""), set(labels))
+        if granted:
+            api.add_labels(core_repo, number, granted)
+            labels = labels + granted
+            log(f"issue #{number}: auto-granted {granted} по телу задачи")
 
         # Слот нужен только здесь — все проверки пройдены, issue точно
         # будет dispatch'нут. Слот занят active-прогоном или уже выдан

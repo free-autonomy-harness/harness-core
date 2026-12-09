@@ -52,6 +52,7 @@ from scripts.common import (  # noqa: E402
     MAX_ITERATIONS,
     GitHub,
     HarnessError,
+    auto_grant_labels,
     env,
     issue_labels,
     load_target,
@@ -885,6 +886,14 @@ def publish(args: argparse.Namespace) -> int:
 
     issue = core.get_issue(issue_repo, args.issue)
     labels = set(issue_labels(issue))
+    # Авто-выдача allow-deps по телу задачи (явное намерение оператора):
+    # publish больше не встаёт в needs-labels там, где задача сама просит
+    # правки dependency-файлов. allow-tests остаётся ручным (анти-чит).
+    granted = auto_grant_labels(str(issue.get("body") or ""), labels)
+    if granted:
+        core.add_labels(issue_repo, args.issue, granted)
+        labels.update(granted)
+        log(f"auto-granted labels по телу задачи: {', '.join(granted)}")
     title = str(issue.get("title") or f"issue {args.issue}")
 
     artifact_dir = Path(args.artifact_dir).resolve()
