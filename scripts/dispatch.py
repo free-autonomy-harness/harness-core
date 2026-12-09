@@ -496,9 +496,14 @@ def main() -> int:
         # Часть active могла быть снята watchdog'ом — перечитываем,
         # чтобы освободившиеся слоты сразу занялись.
         active = api.list_issues(core_repo, labels="harness:active")
-    free = slots - len(active)
-    if free <= 0:
-        log(f"already {len(active)} active issue(s), max {slots} slot(s) — skip")
+    # P5.1: свободный слот = слот, который не занят active-прогоном.
+    # Два issue с одним слотом в одном прогоне не диспетчеризуем: вторая
+    # попала бы в ту же concurrency-группу GitHub, и pending-прогон был бы
+    # молча отменён в пользу более нового.
+    used_by_active = {key_slot(int(i["number"]), slots) for i in active}
+    free_slots = set(range(1, slots + 1)) - used_by_active
+    if not free_slots:
+        log(f"already {len(active)} active issue(s), slots busy: {sorted(used_by_active)} of {slots} — skip")
         return 0
 
     if not issues:
@@ -507,11 +512,6 @@ def main() -> int:
 
     work_ref = api.default_branch(work_repo)
     dispatched = 0
-    # P5.1: в один прогон dispatch не кладёт два issue в один слот —
-    # иначе оба попадут в одну concurrency-группу GitHub, и pending-прогон
-    # будет молча отменён в пользу более нового. Отложенный issue будет
-    # поднят следующим dispatch (cron / событие).
-    used_slots: set[int] = set()
     for issue in issues:
         number = int(issue["number"])
         labels = issue_labels(issue)
@@ -562,6 +562,13 @@ def main() -> int:
             api.comment(core_repo, number, f"Неизвестный target: {exc}")
             continue
 
+        # Слот нужен только здесь — все проверки пройдены, issue точно
+        # будет dispatch'нут. Слот занят active-прогоном или уже выдан
+        # другому issue в этом прогоне — откладываем, следующий dispatch подхватит.
+        slot = key_slot(number, slots)
+        if slot not in free_slots:
+            log(f"issue #{number}: slot {slot} busy, deferred to a later dispatch")
+            continue
         target_repo = manifest["repo"]
         # Многошаговая задача продолжается с ветки предыдущего прогона,
         # чтобы патч накапливался. Первый прогон стартует с task-ветки.
@@ -660,7 +667,7 @@ def main() -> int:
                     # и пробует следующий маршрут до вызова publish.
                     "verify_json": verify_payload(manifest),
                     # P5.1: слот ключа — work/agent берёт ключ NVIDIA_API_KEY_<slot>.
-                    "key_slot": str(key_slot(number, slots)),
+                    "key_slot": str(slot),
                 },
             )
         except (GitHubError, HarnessError) as exc:
@@ -676,10 +683,8 @@ def main() -> int:
             agent={"state": "running", "detail": "ожидаем запуск контейнера"},
         )
         dispatched += 1
-        log(f"dispatched #{number} target={target} base={base_sha[:12]} slot={key_slot(number, slots)} -> {work_repo}")
-        if dispatched >= free:
-            log(f"all {slots} slot(s) busy after {dispatched} dispatch(es)")
-            return 0
+        free_slots.discard(slot)
+        log(f"dispatched #{number} target={target} base={base_sha[:12]} slot={slot} -> {work_repo}")
 
     if dispatched == 0:
         log("no runnable issues")

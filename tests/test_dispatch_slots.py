@@ -31,7 +31,7 @@ def make_issue(number: int, labels: list[str], *, association: str = "OWNER") ->
     return {
         "number": number,
         "title": f"[sandbox] задача {number}",
-        "created_at": f"2026-12-0{number % 9 + 1}T09:00:00Z",
+        "created_at": f"2026-12-{number:02d}T09:00:00Z",
         "updated_at": "2026-12-09T09:00:00Z",
         "author_association": association,
         "user": {"login": "alice"},
@@ -106,7 +106,7 @@ class DispatchSlotsTest(unittest.TestCase):
         code, out = self._run_dispatch(api, None)  # HARNESS_KEY_SLOTS не задан → 1
         self.assertEqual(code, 0)
         api.dispatch_workflow.assert_not_called()
-        self.assertIn("max 1 slot", out)
+        self.assertIn("slots busy", out)
 
     def test_three_slots_fill_all_free_slots_oldest_first(self) -> None:
         api = self._api(
@@ -128,6 +128,62 @@ class DispatchSlotsTest(unittest.TestCase):
         self.assertEqual(dispatched, [2, 3])
         slots = [call.args[3]["key_slot"] for call in api.dispatch_workflow.call_args_list]
         self.assertEqual(slots, ["2", "3"])
+
+    def test_same_slot_issues_are_deferred_within_one_run(self) -> None:
+        # 4, 7, 10 ≡ 1 (mod 3): без дедупликации все три попали бы в одну
+        # concurrency-группу GitHub, и pending-прогоны молча отменились бы.
+        api = self._api(
+            {
+                "harness:task": [
+                    make_issue(4, ["harness:task", "target:sandbox"]),
+                    make_issue(7, ["harness:task", "target:sandbox"]),
+                    make_issue(10, ["harness:task", "target:sandbox"]),
+                ],
+            }
+        )
+        code, out = self._run_dispatch(api, "3")
+        self.assertEqual(code, 0)
+        dispatched = [
+            call.args[3]["issue"] for call in api.dispatch_workflow.call_args_list
+        ]
+        self.assertEqual(dispatched, [4])
+        self.assertIn("deferred", out)
+
+    def test_slot_free_after_another_slot_dispatch(self) -> None:
+        # 4 (slot 1) и 5 (slot 2) диспатчатся, 7 (slot 1) отложен.
+        api = self._api(
+            {
+                "harness:task": [
+                    make_issue(4, ["harness:task", "target:sandbox"]),
+                    make_issue(5, ["harness:task", "target:sandbox"]),
+                    make_issue(7, ["harness:task", "target:sandbox"]),
+                ],
+            }
+        )
+        code, _ = self._run_dispatch(api, "3")
+        self.assertEqual(code, 0)
+        dispatched = [
+            call.args[3]["issue"] for call in api.dispatch_workflow.call_args_list
+        ]
+        self.assertEqual(dispatched, [4, 5])
+
+    def test_active_issue_blocks_its_own_slot(self) -> None:
+        # Активный #4 занимает слот 1: #7 (слот 1) отложен, #5 (слот 2) — нет.
+        api = self._api(
+            {
+                "harness:active": [make_issue(4, ["harness:active", "target:sandbox"])],
+                "harness:task": [
+                    make_issue(7, ["harness:task", "target:sandbox"]),
+                    make_issue(5, ["harness:task", "target:sandbox"]),
+                ],
+            }
+        )
+        code, _ = self._run_dispatch(api, "3")
+        self.assertEqual(code, 0)
+        dispatched = [
+            call.args[3]["issue"] for call in api.dispatch_workflow.call_args_list
+        ]
+        self.assertEqual(dispatched, [5])
 
     def test_full_slots_dispatch_nothing(self) -> None:
         api = self._api(
