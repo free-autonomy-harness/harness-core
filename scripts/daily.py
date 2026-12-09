@@ -740,6 +740,24 @@ def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
     return projects
 
 
+def kick_integrations(event_type: str, title: str, detail: str = "", url: str = "") -> None:
+    """P4.2: событие в harness-integrations (Telegram и др.), fail-soft."""
+    import os
+    token = os.environ.get("GH_TOKEN", "").strip()
+    if not token:
+        return
+    repo = os.environ.get("INTEGRATIONS_REPO", "free-autonomy-harness/harness-integrations").strip()
+    payload = {
+        "event_type": "harness-event",
+        "client_payload": {"type": event_type, "title": title, "detail": detail, "url": url},
+    }
+    try:
+        gh = GitHub()
+        gh.post(f"/repos/{repo}/dispatches", payload)
+    except Exception as exc:  # noqa: BLE001
+        print(f"[daily] integrations dispatch failed (не влияет на цикл): {exc}", file=sys.stderr)
+
+
 def main(argv: list[str] | None = None) -> int:
     """CLI: собрать дайджест, напечатать, записать файл, прокомментировать issue."""
     parser = argparse.ArgumentParser(
@@ -779,6 +797,13 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(markdown, encoding="utf-8")
     if args.comment_issue is not None:
         gh.comment(args.issue_repo, args.comment_issue, markdown)
+    # P4.2: событие в harness-integrations (Telegram и др.), fail-soft.
+    kick_integrations(
+        "daily_digest",
+        f"Дайджест {date_iso}",
+        detail=f"проектов: {len(digest.get('projects') or [])}, вердиктов: {len(digest.get('verdicts') or [])}",
+        url="",
+    )
     return 0
 
 
