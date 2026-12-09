@@ -84,10 +84,12 @@ def plan_closures(
         if is_experiment(issue):
             # Эксперимент — временное ишью. Архивируем по возрасту, если оно
             # не в активной работе (active/continue). Resume сбрасывает
-            # dry-run/failed лейблы, поэтому опираемся только на возраст и
-            # отсутствие активной работы.
+            # dry-run/failed лейблы и обновляет updated_at — поэтому возраст
+            # эксперимента считаем от created_at, а не от последней активности.
             active = bool({"harness:active", "harness:continue"} & labels)
-            if not active and age_h >= ab_age_hours:
+            created = str(issue.get("created_at") or "")
+            age_created = (now - _parse_time(created)).total_seconds() / 3600.0 if created else age_h
+            if not active and age_created >= ab_age_hours:
                 plan.append((number, "A/B-эксперимент: данные пары собраны, ишью больше не нужно", ARCHIVE_LABEL))
             continue
         if labels & KEEP_LABELS - {"harness:continue"}:
