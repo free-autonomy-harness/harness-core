@@ -1,0 +1,45 @@
+{
+  "days": 7,
+  "since": "2026-12-02",
+  "cap_violations": [],
+  "kernel_pushes": [],
+  "day_facts": {
+    "2026-12-03": {
+      "done": 0,
+      "failed": 0,
+      "verdicts": 0,
+      "comments": 2
+    },
+    "2026-12-04": {
+      "done": 0,
+      "failed": 0,
+      "verdicts": 1,
+      "comments": 4
+    },
+    "2026-12-05": {
+      "done": 1,
+      "failed": 0,
+      "verdicts": 1,
+      "comments": 6
+    },
+    "2026-12-06": {
+      "done": 0,
+      "failed": 1,
+      "verdicts": 6,
+      "comments": 18
+    },
+    "2026-12-07": {
+      "done": 0,
+      "failed": 2,
+      "verdicts": 5,
+      "comments": 8
+    },
+    "2026-12-08": {
+      "done": 0,
+      "failed": 0,
+      "verdicts": 4,
+      "comments": 9
+    }
+  },
+  "passed": true
+}
