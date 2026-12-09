@@ -1,8 +1,10 @@
 # harness-core
 
 Диспетчер и единственный write/merge-узел harness. **Все задачи и дневник живут
-в issues этого репозитория**; target-репозитории (`harness-sandbox`,
-`harness-lab`, проектные) содержат код, PR и `SPEC.md`.
+в issues этого репозитория**; target-репозиторий продукта — `harness-fain`
+(там код, PR и `SPEC.md`). Песочницы `harness-sandbox`/`harness-lab` удалены
+решением владельца 2026-12-09 — их манифесты остались архивными
+(`enabled: false`) как фикстуры тестов.
 
 ## Что здесь находится
 
@@ -32,16 +34,28 @@
   allow-list компонент (`prompt.md`/`playbook.md`) по уроку из
   `published.json`; merge выполняет отдельный доверенный процесс.
 - `scripts/chronicle.py` + `.github/workflows/chronicle.yml` — «Хроника»
-  (P4.1, живая, CV117/CV121): `day` собирает факты дня в
-  `YYYY-MM/YYYY-MM-DD.md`, `site` строит единый статический `index.html`
-  (без внешних зависимостей), `sync` публикует дерево в репозиторий-хронику
-  через ветку+PR; автономный режим — часовой cron + `sync --merge` мержит
-  свой PR без ручного review.
+  (P4.1/P4.6, живая, CV117/CV121/CV131): `day` собирает факты дня в
+  `YYYY-MM/YYYY-MM-DD.md` (v2 — группировка по репозиториям → дни, без
+  фонового шума, A6-аудит в файле дня), `site` строит единый статический
+  `index.html` (репозитории → дни, поиск встроен, без внешних зависимостей),
+  `sync` публикует дерево в репозиторий-хронику через ветку+PR; автономный
+  режим — часовой cron + `workflow_run` после `core / daily`/`core / publish`,
+  `sync --merge` мержит свой PR без ручного review.
 - `scripts/resume.py` — снять pause и вернуть failed/blocked в очередь.
 - `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
   конвейер пишет state сам.
-- `targets/` — манифесты target-репозиториев. Манифест `lab.yml` подключает
-  вторую песочницу `free-autonomy-harness/harness-lab` (учредительное issue #16).
+- `targets/` — манифесты target-репозиториев. Прод: `fain.yml`
+  (`free-autonomy-harness/harness-fain`, учредительное issue #25).
+  `sandbox.yml`/`lab.yml` — архивные (`enabled: false`, репо удалены
+  2026-12-09): из прод-цикла `core / daily` исключаются, в тестах — нет.
+- `scripts/issues_cleanup.py` + `.github/workflows/issues-cleanup.yml` — гигиена
+  ishью: харнес сам закрывает хлам (A/B-эксперименты по возрасту от
+  `created_at`, упавшие/dry-run по давности, ishью с удалённым target-репо),
+  каждое закрытие — с комментарием-причиной; живой запуск 2026-12-09:
+  открытых ishью 28 → 9.
+- `scripts/audit_autonomy.py` — A6-аудит автономии за 7 дней (cap + kernel-push
+  вне PR); живой PASS 2026-12-09 (`audit-autonomy.md`), тот же аудит
+  автоматически попадает в хронику.
 
 Итерации больше не ограничены жёстким «N/7»: `harness:continue` — транспорт
 многошаговой работы, параллельные задачи оформляются саб-ишью. После вердикта
@@ -51,9 +65,12 @@
 ## Документация
 
 - `docs/architecture.md`, `docs/operations.md`, `docs/security.md`.
-- `docs/operator-runbook.md` — руководство оператора, incl. чек-лист «что остаётся руками» (P4.3).
-- `docs/spec-flow.md` — жизненный цикл `SPEC.md` в target-репо.
-- `docs/CAPABILITIES.md` — append-only реестр возможностей и живых проверок.
+- `docs/operator-runbook.md` — руководство оператора: статусы и «краны», живой A/B,
+  разбор упавшего прогона, чек-лист «что остаётся руками» (инвентарь P4.3).
+- `docs/spec-flow.md` — жизненный цикл `SPEC.md` в target-репо: от вердикта
+  `done` тест-юзера до надзора от спецификации.
+- `docs/CAPABILITIES.md` — append-only реестр возможностей и живых проверок
+  (CVxx, проверено 2026-12-09).
 - `docs/bootstrap.md` — установка с нуля.
 
 Планы workspace (`docs/plan/*.md`) — **внутренние документы OpenCode-сессии,

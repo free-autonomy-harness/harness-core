@@ -16,8 +16,13 @@
 - `manage-settings` — отдельный Admin App для protection/Pages/создания репо;
   кода агента не получает и не пишет.
 - `harness-verify` — независимый внешний проверяющий `external/verify`.
-- target (`sandbox`, `lab`, позже проектные repos) — код, PR и `SPEC.md`;
-  локальных harness-issues там быть не должно.
+- target (прод — `fain`; `sandbox`/`lab` удалены 2026-12-09, их манифесты
+  архивные `enabled: false`) — код, PR и `SPEC.md`; локальных harness-issues
+  там быть не должно.
+- служебные листья (`harness-chronicle`, `harness-integrations`) — не target'ы:
+  создаются `manage / repo-new` с `template=leaf` (public + `auto_init` +
+  Pages «Deploy from a branch», без первого issue/манифеста — CV123),
+  `homepage` = Pages URL (CV124); пишут в них только доверенные PR из core.
 
 ## Цепочка
 
@@ -25,7 +30,7 @@
    или доверенная команда `/harness …` в issue):
    - проверяет `HARNESS_PAUSED` (если `true` — выход без обработки issue);
    - не запускает второй прогон, если есть `harness:active`;
-   - берёт старейший `harness:task` или `harness:continue`, ставит `harness:active`;
+   - берёт старейшую (по `created_at`) `harness:task` или `harness:continue`, ставит `harness:active`; саб-ишью тест-юзера продвигаются в `harness:task` немедленно (P4.8, CV135), дневной кап — только для новых идей daily;
    - явный retry лейблом `harness:task` снимает `harness:failed`, но не обходит
      `harness:blocked`; обычная ошибка оставляет только `harness:failed`, без
      неоднозначной пары queue-label + failed;
@@ -229,6 +234,29 @@ repo variable `HARNESS_WORK_REPO`; вход — `lesson_id`, `component` и ли
 `harness:meta-edit`. Этот компонент **не merge'ит PR**: независимый ревьюер и
 доверенный merger живут вне `core`; merge выполняется только отдельным
 процессом после ревью и всех его гейтов.
+
+## Хроника, интеграции и гигиена (P4 / A6)
+
+- **Хроника** — лист `harness-chronicle` (Pages): `core / chronicle` собирает
+  факты дня (`YYYY-MM/YYYY-MM-DD.md`) и сайт `index.html`. Формат v2 (P4.6,
+  CV131): факты группируются по репозиториям → внутри по дням; задачи — по
+  событиям issue (создана / взята в работу / PR / закрыта) с блоком
+  «Сделано/Проверено/Осталось», плюс провалы и вердикты тест-юзера; фонового
+  шума (прогоны Actions, дайджест, health, dispatch-кики) нет вообще —
+  App-токен хроники не просит `actions: read`. Автономный режим (CV121):
+  часовой cron + `workflow_run` после `core / daily` и `core / publish`;
+  `sync --merge` мержит свой PR сам. A6-аудит встраивается автоматически
+  (секция файла дня + карточка сайта, CV134).
+- **Интеграции** — лист `harness-integrations` (CV132): `repository_dispatch`
+  `harness-event` из `work / notify` и `core / daily` → коннекторы (Telegram и
+  др.), fail-soft; падение интеграции не влияет на цикл задач. Telegram по
+  решению владельца — мини-ап (сайт хроники), секреты бота опциональны.
+- **Гигиена ishью** (CV133): `core / issues-cleanup` сам закрывает хлам —
+  A/B-эксперименты по возрасту от `created_at`, `harness:failed`/`harness:dry-run`
+  по давности без активности, ishью с удалённым target-репо; каждое закрытие —
+  комментарий-причина + `harness:archive`; дневник и активные не трогаются.
+- **Аудит A6** (CV134): `core/scripts/audit_autonomy.py` — 7 дней дневника,
+  0 cap-нарушений и 0 kernel-push вне PR (PASS 2026-12-09, `audit-autonomy.md`).
 
 ## Границы
 

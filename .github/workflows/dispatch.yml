@@ -68,4 +68,7 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
           WORK_REPO: ${{ vars.HARNESS_WORK_REPO || format('{0}/harness-work', github.repository_owner) }}
+          # P5.1: число слотов = числу ключей NVIDIA_API_KEY_1..N (та же
+          # variable, что и в harness-work). Пусто/нечисло → 1 (старое поведение).
+          HARNESS_KEY_SLOTS: ${{ vars.HARNESS_KEY_SLOTS || '1' }}
         run: python scripts/dispatch.py

@@ -400,10 +400,14 @@ def _task_status(rows: list[dict[str, Any]], issue: dict[str, Any]) -> str:
     """Итоговый статус задачи по её событиям."""
     kinds = [str(row.get("kind") or "") for row in rows]
     labels = set(issue_labels(issue))
-    if "harness:failed" in labels:
-        return "провал"
+    # При обеих метках (`harness:done` + `harness:failed`) приоритет у
+    # `done` — как в дневном дайджесте (scripts/daily.py). Иначе один и тот
+    # же issue в хронике был бы провалом, а в дайджесте — успехом
+    # (согласованность отчётов, P4.3).
     if "закрыта" in kinds or "harness:done" in labels:
         return "закрыта"
+    if "harness:failed" in labels:
+        return "провал"
     if "PR" in kinds:
         return "PR"
     if "взята в работу" in kinds:
@@ -522,6 +526,11 @@ def collect_day_facts(
         closed_at = str(issue.get("closed_at") or "")
         is_failed = FAILED_LABEL in labels
         is_done = DONE_LABEL in labels
+        # Метки могут стоять одновременно: задача падала и позже закрылась.
+        # Приоритет у `harness:done` (как в scripts/daily.py), иначе хроника
+        # называла бы провалом то, что дайджест считает успехом (P4.3).
+        if is_done:
+            is_failed = False
         touched = bool(rows) or closed_at[:10] == day
         if not touched:
             continue

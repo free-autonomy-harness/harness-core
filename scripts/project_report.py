@@ -51,7 +51,10 @@ PROJECT_REPORT_MARKER = "<!-- harness-project-report v1 -->"
 
 PRS_LIMIT = 12
 COMMITS_LIMIT = 10
-ISSUES_LIMIT = 30
+# Сколько строк списка показывает отчёт. Списки задач и PR собираются полностью
+# (счётчики в отчёте — настоящие числа), а компактный вид даёт рендер:
+# верхушка списка + «…и ещё M».
+ISSUES_RENDER_LIMIT = 5
 # Дневник разрастается: для поиска последнего отчёта первой страницы REST
 # недостаточно (GitHub отдаёт комментарии от старых к новым).
 MAX_COMMENT_PAGES = 20
@@ -261,11 +264,15 @@ def collect_project_activity(
     issue_repo: str,
     project: dict[str, Any],
     *,
-    prs_limit: int = PRS_LIMIT,
     commits_limit: int = COMMITS_LIMIT,
-    issues_limit: int = ISSUES_LIMIT,
 ) -> dict[str, Any]:
-    """Сводка одного проекта: задачи, PR, коммиты, вердикт тест-юзера."""
+    """Сводка одного проекта: задачи, PR, коммиты, вердикт тест-юзера.
+
+    Списки задач и PR собираются полностью: счётчики отчёта («Закрытые задачи
+    (N)», «всего слито PR: N», «в работе задач: N») обязаны совпадать с
+    фактическим числом, иначе отчёт противоречит сам себе (P4.3). Компактный
+    вид даёт рендер: верхушка списка + «…и ещё M».
+    """
     alias = str(project.get("alias") or "")
     repo = str(project.get("repo") or "")
     issues = gh.list_target_issues(issue_repo, alias)
@@ -273,15 +280,15 @@ def collect_project_activity(
         {"number": int(i["number"]), "title": str(i.get("title") or ""),
          "url": str(i.get("html_url") or "")}
         for i in issues if i.get("state") == "open"
-    ][:issues_limit]
+    ]
     closed_issues = [
         {"number": int(i["number"]), "title": str(i.get("title") or ""),
          "url": str(i.get("html_url") or ""),
          "closed_at": str(i.get("closed_at") or "")}
         for i in issues if i.get("state") == "closed"
-    ][:issues_limit]
+    ]
     titles = {item["number"]: item["title"] for item in open_issues + closed_issues}
-    prs = collect_merged_prs(gh, repo, limit=prs_limit)
+    prs = collect_merged_prs(gh, repo, limit=None)
     for pr in prs:
         pr["issue_title"] = titles.get(pr["issue"], "")
     return {
@@ -311,8 +318,13 @@ def _fmt_date(value: str) -> str:
 
 
 def _closed_issues_line(closed_issues: list[dict[str, Any]]) -> str:
-    """Согласованная строка «Закрытые задачи (N): …» с «…и ещё M»."""
-    shown = closed_issues[:5]
+    """Согласованная строка «Закрытые задачи (N): …» с «…и ещё M».
+
+    N — настоящее число закрытых задач проекта, а список урезан до
+    ``ISSUES_RENDER_LIMIT`` строк; остаток объявлен явно, чтобы счётчик не
+    противоречил списку.
+    """
+    shown = closed_issues[:ISSUES_RENDER_LIMIT]
     rendered = ", ".join(f"#{i['number']} {i['title']}" for i in shown)
     more = len(closed_issues) - len(shown)
     return (
@@ -358,17 +370,19 @@ def render_project(project: dict[str, Any]) -> str:
     if open_issues:
         lines.append("")
         lines.append("Сейчас в работе:")
-        for item in open_issues[:5]:
+        for item in open_issues[:ISSUES_RENDER_LIMIT]:
             lines.append(f"- [#{item['number']}]({item['url']}) — {item['title']}")
-        if len(open_issues) > 5:
-            lines.append(f"- …и ещё {len(open_issues) - 5} (см. репо задач)")
+        if len(open_issues) > ISSUES_RENDER_LIMIT:
+            lines.append(
+                f"- …и ещё {len(open_issues) - ISSUES_RENDER_LIMIT} (см. репо задач)"
+            )
 
     if prs:
         lines.append("")
         lines.append("Что слито (новые сверху; sha — коммит в проекте):")
         lines.append("| дата | PR | задача | sha |")
         lines.append("|---|---|---|---|")
-        for pr in prs:
+        for pr in prs[:PRS_LIMIT]:
             issue = pr.get("issue") or 0
             # Вертикальная черта в заголовке issue ломает markdown-таблицу.
             issue_title = str(pr.get("issue_title") or "").replace("|", "\\|")
@@ -378,6 +392,11 @@ def render_project(project: dict[str, Any]) -> str:
                 f"| {_fmt_date(pr['merged_at'])} | [#{pr['number']}]({pr['url']}) "
                 f"| {task} | `{(pr['merge_sha'] or '')[:10]}` |"
             )
+        more_prs = len(prs) - min(len(prs), PRS_LIMIT)
+        if more_prs > 0:
+            # Счётчик выше говорит «всего слито PR: N» — показываем, сколько
+            # строк не влезло, иначе отчёт противоречит сам себе.
+            lines.append(f"- …и ещё {more_prs} PR")
         if closed_issues:
             lines.append("")
             lines.append(_closed_issues_line(closed_issues))

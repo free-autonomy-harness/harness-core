@@ -1,0 +1,210 @@
+"""P5.1: N слотов ключей в dispatch.
+
+Контракт:
+- HARNESS_KEY_SLOTS (по умолчанию 1) ограничивает число одновременно
+  активных прогонов; один active = один занятый слот;
+- за один запуск dispatch поднимает не больше свободных слотов;
+- слот issue = issue % N (0 → N), тот же, что в work/scripts/key_slots.py;
+- watchdog снимает застрявшие active пачкой (все слоты, не только первый).
+"""
+from __future__ import annotations
+
+import io
+import json
+import os
+import sys
+import unittest
+from contextlib import ExitStack, redirect_stdout
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import dispatch  # noqa: E402
+from scripts.common import PROGRESS_MARKER  # noqa: E402
+
+
+def make_issue(number: int, labels: list[str], *, association: str = "OWNER") -> dict:
+    return {
+        "number": number,
+        "title": f"[sandbox] задача {number}",
+        "created_at": f"2026-12-0{number % 9 + 1}T09:00:00Z",
+        "updated_at": "2026-12-09T09:00:00Z",
+        "author_association": association,
+        "user": {"login": "alice"},
+        "labels": [{"name": name} for name in labels],
+    }
+
+
+def marked(marker: str, payload: dict) -> str:
+    return f"text\n\n{marker}\n```json\n{json.dumps(payload)}\n```\n"
+
+
+class KeySlotUnitTest(unittest.TestCase):
+    def test_slot_formula_matches_work_key_slots(self) -> None:
+        self.assertEqual([dispatch.key_slot(i, 3) for i in range(1, 8)], [1, 2, 3, 1, 2, 3, 1])
+        self.assertEqual(dispatch.key_slot(6, 3), 3)
+        self.assertEqual(dispatch.key_slot(10, 1), 1)
+
+    def test_limit_defaults_to_one(self) -> None:
+        with mock.patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(dispatch.key_slots_limit(), 1)
+
+    def test_limit_parses_and_clamps(self) -> None:
+        with mock.patch.dict(os.environ, {"HARNESS_KEY_SLOTS": "4"}, clear=True):
+            self.assertEqual(dispatch.key_slots_limit(), 4)
+        with mock.patch.dict(os.environ, {"HARNESS_KEY_SLOTS": "0"}, clear=True):
+            self.assertEqual(dispatch.key_slots_limit(), 1)
+        with mock.patch.dict(os.environ, {"HARNESS_KEY_SLOTS": "мусор"}, clear=True):
+            self.assertEqual(dispatch.key_slots_limit(), 1)
+
+
+class DispatchSlotsTest(unittest.TestCase):
+    def _api(self, issues_by_label: dict[str, list[dict]], comments: dict[int, list[dict]] | None = None):
+        api = mock.Mock()
+        api.get_variable.return_value = "false"
+        api.list_issues.side_effect = lambda repo, labels: list(issues_by_label.get(labels, []))
+        comments = comments or {}
+        api.issue_comments.side_effect = lambda repo, number: list(comments.get(number, []))
+        api.default_branch.return_value = "main"
+        api.branch_sha.return_value = "a" * 40
+        return api
+
+    def _run_dispatch(self, api: mock.Mock, slots: str | None):
+        env = {"GITHUB_REPOSITORY": "o/r"}
+        if slots is not None:
+            env["HARNESS_KEY_SLOTS"] = slots
+        with ExitStack() as stack:
+            stack.enter_context(mock.patch.dict(os.environ, env, clear=True))
+            stack.enter_context(mock.patch.object(dispatch, "GitHub", return_value=api))
+            stack.enter_context(
+                mock.patch.object(
+                    dispatch,
+                    "load_target",
+                    return_value={"repo": "o/harness-sandbox", "branch": "main"},
+                )
+            )
+            stack.enter_context(mock.patch.object(dispatch, "upsert_progress"))
+            stack.enter_context(
+                mock.patch.object(dispatch, "upsert_state", return_value="created")
+            )
+            out = io.StringIO()
+            with redirect_stdout(out):
+                code = dispatch.main()
+        return code, out.getvalue()
+
+    def test_single_slot_blocks_second_dispatch_when_one_active(self) -> None:
+        api = self._api(
+            {
+                "harness:active": [make_issue(7, ["harness:active", "target:sandbox"])],
+                "harness:task": [make_issue(8, ["harness:task", "target:sandbox"])],
+            }
+        )
+        code, out = self._run_dispatch(api, None)  # HARNESS_KEY_SLOTS не задан → 1
+        self.assertEqual(code, 0)
+        api.dispatch_workflow.assert_not_called()
+        self.assertIn("max 1 slot", out)
+
+    def test_three_slots_fill_all_free_slots_oldest_first(self) -> None:
+        api = self._api(
+            {
+                "harness:active": [make_issue(1, ["harness:active", "target:sandbox"])],
+                "harness:task": [
+                    make_issue(2, ["harness:task", "target:sandbox"]),
+                    make_issue(3, ["harness:task", "target:sandbox"]),
+                    make_issue(4, ["harness:task", "target:sandbox"]),
+                ],
+            }
+        )
+        code, _ = self._run_dispatch(api, "3")
+        self.assertEqual(code, 0)
+        self.assertEqual(api.dispatch_workflow.call_count, 2)
+        dispatched = [
+            call.args[3]["issue"] for call in api.dispatch_workflow.call_args_list
+        ]
+        self.assertEqual(dispatched, [2, 3])
+        slots = [call.args[3]["key_slot"] for call in api.dispatch_workflow.call_args_list]
+        self.assertEqual(slots, ["2", "3"])
+
+    def test_full_slots_dispatch_nothing(self) -> None:
+        api = self._api(
+            {
+                "harness:active": [
+                    make_issue(1, ["harness:active", "target:sandbox"]),
+                    make_issue(2, ["harness:active", "target:sandbox"]),
+                    make_issue(3, ["harness:active", "target:sandbox"]),
+                ],
+                "harness:task": [make_issue(4, ["harness:task", "target:sandbox"])],
+            }
+        )
+        code, _ = self._run_dispatch(api, "3")
+        self.assertEqual(code, 0)
+        api.dispatch_workflow.assert_not_called()
+
+    def test_stale_active_freed_by_watchdog_lets_dispatch_proceed(self) -> None:
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=9999)).isoformat(timespec="seconds")
+        comments = {
+            1: [
+                {
+                    "id": 1,
+                    "user": {"login": "free-autonomy-harness-bot[bot]"},
+                    "body": marked(PROGRESS_MARKER, {"run_started_at": stale}),
+                }
+            ]
+        }
+        api = self._api(
+            {
+                "harness:active": [make_issue(1, ["harness:active", "target:sandbox"])],
+                "harness:task": [make_issue(2, ["harness:task", "target:sandbox"])],
+            },
+            comments=comments,
+        )
+        # После watchdog active пуст; list_issues вызывается дважды
+        # (до и после снятия застрявшего).
+        calls = {"n": 0}
+
+        def list_issues(repo, labels):
+            if labels == "harness:active":
+                calls["n"] += 1
+                return [make_issue(1, ["harness:active", "target:sandbox"])] if calls["n"] == 1 else []
+            if labels == "harness:task":
+                return [make_issue(2, ["harness:task", "target:sandbox"])]
+            return []
+
+        api.list_issues.side_effect = list_issues
+        code, _ = self._run_dispatch(api, "1")
+        self.assertEqual(code, 0)
+        api.dispatch_workflow.assert_called_once()
+        self.assertEqual(api.dispatch_workflow.call_args.args[3]["issue"], 2)
+
+    def test_watchdog_resets_every_stale_active(self) -> None:
+        stale = (datetime.now(timezone.utc) - timedelta(minutes=9999)).isoformat(timespec="seconds")
+        comments = {
+            n: [
+                {
+                    "id": n,
+                    "user": {"login": "free-autonomy-harness-bot[bot]"},
+                    "body": marked(PROGRESS_MARKER, {"run_started_at": stale}),
+                }
+            ]
+            for n in (1, 2)
+        }
+        api = mock.Mock()
+        api.issue_comments.side_effect = lambda repo, number: comments[number]
+        issues = [
+            make_issue(1, ["harness:active"]),
+            make_issue(2, ["harness:active"]),
+        ]
+        with mock.patch.dict(os.environ, {"WATCHDOG_MINUTES": "130"}, clear=False):
+            self.assertTrue(dispatch.watchdog(api, "o/r", issues))
+        reset_numbers = [call.args[1] for call in api.remove_label.call_args_list]
+        self.assertIn(1, reset_numbers)
+        self.assertIn(2, reset_numbers)
+        self.assertEqual(api.add_labels.call_count, 2)
+
+
+if __name__ == "__main__":
+    unittest.main()

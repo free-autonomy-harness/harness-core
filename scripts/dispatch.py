@@ -90,6 +90,29 @@ DRY_RUN_LABEL = "harness:dry-run"
 DRY_RUN_PENDING_DETAIL = "dry-run: PR ждёт решения оператора"
 
 
+# P5.1: сколько прогонов разрешено одновременно (= числу ключей).
+# Worker'ы получают ключ по issue % N (см. work/scripts/key_slots.py);
+# здесь только лимит и тот же слот для передачи в work/agent.
+def key_slots_limit() -> int:
+    raw = (os.environ.get("HARNESS_KEY_SLOTS") or "1").strip()
+    try:
+        slots = int(raw)
+    except ValueError:
+        log(f"HARNESS_KEY_SLOTS={raw!r} — не число, используем 1 слот")
+        return 1
+    if slots < 1:
+        log(f"HARNESS_KEY_SLOTS={slots} < 1 — используем 1 слот")
+        return 1
+    return slots
+
+
+def key_slot(issue: int, slots: int) -> int:
+    """Слот ключа для issue: issue % N, где 0 → N (как в work/scripts/key_slots.py)."""
+    if slots < 1:
+        return 1
+    return issue % slots or slots
+
+
 def log(message: str) -> None:
     print(f"[dispatch] {message}", flush=True)
 
@@ -278,39 +301,45 @@ def acknowledge_manual_retry(
 
 
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
-    """Снять застрявший active, если прогон не завершился за отведённое время."""
+    """Снять застрявшие active, если прогон не завершился за отведённое время.
+
+    С P5.1 активных может быть несколько (по числу слотов) — проверяем все.
+    Возвращает True, если хотя бы один active был снят.
+    """
     # Должен быть позже принудительного завершения всей цепочки work + notify.
     limit = float(env("WATCHDOG_MINUTES", str(DEFAULT_WATCHDOG_MINUTES)))
-    issue = active[0]
-    number = int(issue["number"])
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
-    progress = load_progress(api.issue_comments(repo, number), bot)
-    minutes = run_age_minutes(issue, progress)
-    if minutes < limit:
-        return False
-    for label in ("harness:active", "harness:task", "harness:continue"):
-        api.remove_label(repo, number, label)
-    api.add_labels(repo, number, ["harness:failed"])
-    upsert_progress(
-        api,
-        repo,
-        number,
-        agent={"state": "failed", "detail": "watchdog остановил ожидание work/agent"},
-        done={
-            "state": "failed",
-            "detail": f"watchdog: активность {minutes:.0f} мин, лимит {limit:.0f} мин",
-        },
-        run_ended_at=utcnow(),
-    )
-    api.comment(
-        repo,
-        number,
-        f"## Watchdog\n\n`harness:active` висел {minutes:.0f} мин (лимит {limit:.0f}). "
-        "Задача помечена `harness:failed` и не будет перезапущена автоматически: "
-        "проверьте `work / agent`, затем верните `harness:task` вручную.",
-    )
-    log(f"watchdog: reset stale active #{number} ({minutes:.0f}m)")
-    return True
+    reset = False
+    for issue in active:
+        number = int(issue["number"])
+        progress = load_progress(api.issue_comments(repo, number), bot)
+        minutes = run_age_minutes(issue, progress)
+        if minutes < limit:
+            continue
+        for label in ("harness:active", "harness:task", "harness:continue"):
+            api.remove_label(repo, number, label)
+        api.add_labels(repo, number, ["harness:failed"])
+        upsert_progress(
+            api,
+            repo,
+            number,
+            agent={"state": "failed", "detail": "watchdog остановил ожидание work/agent"},
+            done={
+                "state": "failed",
+                "detail": f"watchdog: активность {minutes:.0f} мин, лимит {limit:.0f} мин",
+            },
+            run_ended_at=utcnow(),
+        )
+        api.comment(
+            repo,
+            number,
+            f"## Watchdog\n\n`harness:active` висел {minutes:.0f} мин (лимит {limit:.0f}). "
+            "Задача помечена `harness:failed` и не будет перезапущена автоматически: "
+            "проверьте `work / agent`, затем верните `harness:task` вручную.",
+        )
+        log(f"watchdog: reset stale active #{number} ({minutes:.0f}m)")
+        reset = True
+    return reset
 
 
 def resume_publish(api: GitHub, core_repo: str, work_repo: str) -> int:
@@ -461,19 +490,28 @@ def main() -> int:
     if resumed:
         log(f"resumed {resumed} publish(es)")
 
+    slots = key_slots_limit()
     active = api.list_issues(core_repo, labels="harness:active")
-    if active:
-        if watchdog(api, core_repo, active):
-            active = []
-        else:
-            log(f"already active: #{active[0]['number']}, skip")
-            return 0
+    if active and watchdog(api, core_repo, active):
+        # Часть active могла быть снята watchdog'ом — перечитываем,
+        # чтобы освободившиеся слоты сразу занялись.
+        active = api.list_issues(core_repo, labels="harness:active")
+    free = slots - len(active)
+    if free <= 0:
+        log(f"already {len(active)} active issue(s), max {slots} slot(s) — skip")
+        return 0
 
     if not issues:
         log("no harness:task/continue issues")
         return 0
 
     work_ref = api.default_branch(work_repo)
+    dispatched = 0
+    # P5.1: в один прогон dispatch не кладёт два issue в один слот —
+    # иначе оба попадут в одну concurrency-группу GitHub, и pending-прогон
+    # будет молча отменён в пользу более нового. Отложенный issue будет
+    # поднят следующим dispatch (cron / событие).
+    used_slots: set[int] = set()
     for issue in issues:
         number = int(issue["number"])
         labels = issue_labels(issue)
@@ -621,6 +659,8 @@ def main() -> int:
                     # work/agent отклоняет патч, если проверки target не прошли,
                     # и пробует следующий маршрут до вызова publish.
                     "verify_json": verify_payload(manifest),
+                    # P5.1: слот ключа — work/agent берёт ключ NVIDIA_API_KEY_<slot>.
+                    "key_slot": str(key_slot(number, slots)),
                 },
             )
         except (GitHubError, HarnessError) as exc:
@@ -635,10 +675,16 @@ def main() -> int:
             dispatch={"state": "done", "detail": "work/agent dispatch'ован"},
             agent={"state": "running", "detail": "ожидаем запуск контейнера"},
         )
-        log(f"dispatched #{number} target={target} base={base_sha[:12]} -> {work_repo}")
-        return 0
+        dispatched += 1
+        log(f"dispatched #{number} target={target} base={base_sha[:12]} slot={key_slot(number, slots)} -> {work_repo}")
+        if dispatched >= free:
+            log(f"all {slots} slot(s) busy after {dispatched} dispatch(es)")
+            return 0
 
-    log("no runnable issues")
+    if dispatched == 0:
+        log("no runnable issues")
+    else:
+        log(f"dispatched {dispatched} issue(s) this run (slots={slots})")
     return 0
 
 

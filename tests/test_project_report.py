@@ -211,7 +211,7 @@ class CollectProjectActivityTest(unittest.TestCase):
         )
         activity = collect_project_activity(gh, "o/core", {
             "alias": "sandbox", "repo": "o/sandbox", "founding_issue": 0, "url": "",
-        }, issues_limit=30)
+        })
         text = render_report([activity], date_iso="2026-12-07T08:00:00Z")
         self.assertIn("Закрытые задачи (9):", text)
         self.assertIn("…и ещё 4", text)

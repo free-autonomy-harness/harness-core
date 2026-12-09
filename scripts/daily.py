@@ -8,7 +8,8 @@ markdown-дайджест для оператора (никаких решени
   на issue «#N title», компактный рендер — до 5 строк);
 - Активные: открытые issue с ``harness:task`` или ``harness:continue``
   (issue с обеими метками попадает в список один раз; до 5 строк);
-- Провалы: открытые issue с ``harness:failed`` (до 5 строк);
+- Провалы: открытые issue с ``harness:failed`` + провалы, закрытые в окне
+  (до 5 строк + «…и ещё M»);
 - Итоги дня: закрытые issue, закрытые с вчерашнего дня (счётчик + таблица);
 - Последние прогоны: workflow runs target-репозитория (в рендере до 5);
 - Тестирующий юзер: сводки вердиктов из дневника (счётчик + таблица).
@@ -478,6 +479,7 @@ def collect_digest(
             "active_issues": [{"number": 4, "title": "задача A"}],
             "failed": ["упавшая C"],
             "failed_issues": [{"number": 5, "title": "упавшая C"}],
+            "failed_closed_issues": [{"number": 6, "title": "упавшая D (закрыт)"}],
             "runs": [{"id": ..., "name": ..., "status": ...,
                       "conclusion": ..., "created_at": ...,
                       "project": "sandbox"}, ...],  # до 10
@@ -545,6 +547,16 @@ def collect_digest(
     runs = merged_runs[:RUNS_LIMIT]
     test_user = collect_test_user_verdicts(gh, issue_repo, diary_issue)
     outcomes = collect_outcomes(gh, issue_repo)
+    # Провалы, закрытые в окне, — тоже провалы: без них закрытый провал мог
+    # бы не попасть в дайджест вовсе (согласованность отчётов, P4.3).
+    failed_closed_items = [
+        {
+            "number": int(item.get("number") or 0),
+            "title": f"{_title(item).strip()} (закрыт)".strip(),
+        }
+        for item in outcomes
+        if item.get("status") == "failed"
+    ]
     project_status = collect_project_status(projects, sources, merged_runs)
     return {
         "issue_repo": issue_repo,
@@ -564,6 +576,7 @@ def collect_digest(
             {"number": int(issue.get("number") or 0), "title": _title(issue)}
             for issue in failed_issues
         ],
+        "failed_closed_issues": failed_closed_items,
         "runs": runs,
         "outcomes": outcomes,
         "projects": project_status,
@@ -648,13 +661,17 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     else:
         lines.append("—")
 
-    for section, key, items_key in (
-        ("Активные", "active", "active_issues"),
-        ("Провалы", "failed", "failed_issues"),
+    for section, key, items_key, extra_key in (
+        ("Активные", "active", "active_issues", ""),
+        ("Провалы", "failed", "failed_issues", "failed_closed_issues"),
     ):
         items = list(digest.get(items_key) or [])
         if not items:
             items = [str(item) for item in (digest.get(key) or [])]
+        # Провалы, закрытые в окне, — в том же разделе: провал не должен
+        # пропасть из дайджеста (согласованность отчётов, P4.3).
+        if extra_key:
+            items += list(digest.get(extra_key) or [])
         lines += ["", f"## {section}"]
         if items:
             lines.extend(_issue_lines(items))

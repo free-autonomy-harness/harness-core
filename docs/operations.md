@@ -55,10 +55,31 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 - Посмотреть `core / selftest` и `work / check-models`.
 - Проверить usage/стоимость: `python scripts/usage.py --dir <artifact>`.
 - Убедиться, что dispatch не пропускает cron (история `core / dispatch`).
+- Без человека также идут `core / chronicle` (часовой cron + `workflow_run`
+  после daily/publish, свой PR мержится сам) и `core / issues-cleanup`
+  (см. ниже).
 - Права Admin App: `manage / app-permissions` (cron 05:17 UTC + ручной) сам
   снимает факт и пишет отчёт в дневник — если в отчёте «не хватает прав»,
   новое право выдаётся в UI GitHub руками, но **спрашивать владельца не
   нужно**: достаточно, чтобы он сделал это один раз.
+
+## Хроника и гигиена ishью (автономно, без оператора)
+
+- `core / chronicle` — хроника в листе `harness-chronicle` (Pages
+  https://free-autonomy-harness.github.io/harness-chronicle/). Формат v2 (P4.6,
+  CV131): факты дня группируются по репозиториям → внутри по дням; задачи — по
+  событиям issue с блоком «Сделано/Проверено/Осталось», плюс провалы и вердикты
+  тест-юзера; фонового шума (прогоны Actions, дайджест, health) нет. Запуск:
+  cron `17 * * * *` + `workflow_run` после `core / daily` и `core / publish`;
+  `sync --merge` мержит свой PR сам (CV121). A6-аудит — автоматически в файле
+  дня и карточке сайта (CV134).
+- `core / issues-cleanup` (CV133) — харнес сам закрывает хлам в ishью:
+  A/B-эксперименты (маркер `<!-- ab-pair: -->`) по возрасту от `created_at`
+  (не от `updated_at` — resume его обновляет), `harness:failed` и
+  `harness:dry-run` по давности без активности, ishью с удалённым target-репо
+  (`sandbox`/`lab` стёрты 2026-12-09). Каждое закрытие — комментарий-причина +
+  лейбл `harness:archive`; дневник и активные не трогаются, непрогнанные пары
+  (backlog) не хоронятся. Живой запуск 2026-12-09: открытых ishью 28 → 9.
 
 ## Ручные workflow
 
@@ -68,6 +89,8 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 | `core / publish` | повторить публикацию artifact (target, issue, run_id, work_repo, при необходимости `force_merge=true`) |
 | `core / resume` | снять pause, сбросить failures, вернуть открытые failed/blocked в очередь |
 | `core / daily` | дневной цикл вне cron (дайджест, проектный отчёт, тест-юзер, продвижение backlog, wake dispatch); `diary_issue`, `dispatch_test_user`; ручная гигиена — `archive_days=N` сворачивает старые/повторные отчёты через `minimizeComment` (пусто = не архивировать; вердикты и state/progress не трогаются) |
+| `core / chronicle` | обновить хронику вне расписания (v2: факты по репо → дни, без шума; cron ежечасно + `workflow_run` после `core / daily`/`core / publish`; свой PR в `harness-chronicle` мержится сам через `sync --merge`) |
+| `core / issues-cleanup` | ручная гигиена ishью (A/B-эксперименты по возрасту от `created_at`, `harness:failed`/`harness:dry-run` по давности, сироты удалённых target-репо); `--dry-run` печатает план без изменений |
 | `core / state` | аварийно обновить state/план issue (обычный конвейер пишет state сам) |
 | `core / selftest` | тесты, config check, guard dry-run |
 | `core / scaffold` | доверенная доставка Pages workflow в target (на пустом репо без `package.json` fail-closed) |
@@ -75,9 +98,10 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 | `work / check-models` | preflight (5-минутный API preflight) или `full` (полный smoke маршрута через Hermes-образ, проверяет вызов, транскрипт и откат на legacy); можно выбрать один маршрут |
 | `work / test-user` | ручное ревью живого проекта тест-юзером (`live_url`, `issue`, `spec_repo`, `target_alias`, `diary_issue`) |
 | `work / cost-report` | пересчитать и приклеить usage существующего прогона в state-комментарий |
-| `manage / settings` | применить protection/Pages/рабочие ветки из `settings.yml` (обычно cron) |
+| `work / lessons-extract` | извлечь урок(и) из артефакта прогона `work / agent` (`run_id`) и открыть PR со снапшотом памяти + `EXPERIENCE.md` (CV130, P-H2.4) |
+| `manage / settings` | применить protection/Pages/рабочие ветки из `settings.yml` (обычно cron); в т.ч. `homepage` = Pages URL для сайтов (CV124) |
 | `manage / app-permissions` | самопроверка прав Admin App и отчёт в дневник |
-| `manage / repo-new` | создать/удалить target-репо (`mode=test|create|delete`); боевое issue создаётся в `harness-core` |
+| `manage / repo-new` | создать/удалить target-репо (`mode=test|create|delete`, `template=vite`); боевое issue создаётся в `harness-core`. Служебный лист: `template=leaf` — public + auto_init + Pages «Deploy from a branch», без target-обвязки (CV123) |
 | `manage / spec-merge` | доверенный merge SPEC PR (только data-файл `SPEC.md`) |
 | `external / verify` (в `harness-verify`) | вручную перепроверить патч; нужен target, target_repo, work_repo, run_id, head_sha; `verify-ref` — уже запушенный head |
 
@@ -87,7 +111,7 @@ issue. Summary меняет только `body`; `issues:edited` не запус
 ```bash
 GH_TOKEN=... python scripts/notify.py \
   --repo OWNER/harness-core \
-  --target sandbox --issue 12 --run-id 123456789 \
+  --target fain --issue 25 --run-id 123456789 \
   --work-repo OWNER/harness-work
 ```
 
@@ -107,7 +131,7 @@ GH_TOKEN=... python scripts/notify.py \
 | Маршрут умер (SIGTERM/timeout/обрыв) | его правки остаются в workspace и сохраняются как `partial-<route>.diff` в артефакте; следующий маршрут продолжает с них |
 | Все маршруты упали | если правки есть и гейт их не отклонил — `meta.status=partial`, publish откроет PR `[partial]` **без merge** и поставит `harness:continue`; пустой патч или отклонение гейта — `harness:failed`; в обоих случаях смотреть `route-*.log`/`route-*.jsonl` в artifact |
 | Guard отклонил патч | issue `harness:failed`; при необходимости добавить `allow-tests`/`allow-deps` |
-| Guard: только `requires label …` | issue `harness:needs-labels`; добавить лейбл и повторить `core / publish` с тем же `run_id` (счётчик ошибок не растёт). Для sandbox лейблы `allow-deps`/`allow-assets` выставляются автоматически из манифеста — вручную не нужны |
+| Guard: только `requires label …` | issue `harness:needs-labels`; добавить лейбл и повторить `core / publish` с тем же `run_id` (счётчик ошибок не растёт). Для target с `auto_labels` в манифесте (например, `fain`: `allow-assets`/`allow-tests`) лейблы выставляются автоматически — вручную не нужны |
 | Сводка прошлого прогона пропала после рестарта | откройте `<details>` внутри единого live progress: dispatch архивирует предыдущие stages там |
 | Guard: `node_modules`/`dist`/client secret | агент вёл сгенерированные файлы или ключ в бандл; переписать задачу/промпт, повторить прогон |
 | `external / verify` failure | смотреть job в `harness-verify`: токен, `base_sha`, проверки из `verify/checks.yml`; статус не выставлен — PR останется в pending |
@@ -133,14 +157,15 @@ GH_TOKEN=... python scripts/notify.py \
   продолжают работать); 3-я ошибка в той же issue → глобальная пауза.
 - `HARNESS_DRY_RUN` — `true` запрещает merge.
 - `WATCHDOG_MINUTES` — repo variable core, override резервного watchdog. Default
-  450 минут: бюджеты маршрутов 3900 с × 5 = 325 мин, preflight 5×300 секунд —
-  ещё 25, плюс запас на setup/verify/publish. При hard stop GitHub-hosted
+  450 минут: chain v2 — бюджеты маршрутов 3300 с × 6 = 330 мин, preflight
+  6×300 секунд — ещё 30, плюс запас на setup/verify/publish (расчёт —
+  `docs/architecture.md`, «Модели и watchdog»). При hard stop GitHub-hosted
   work/job на 360 минутах active должен очистить notify; watchdog нужен только
-  если notify потерян. Сумма бюджетов теперь **меньше** лимита job'а — раньше
+  если notify потерян. Сумма бюджетов **меньше** лимита job'а — раньше
   (7200+5400+3×3600 с = 390 мин) job-timeout мог убить job до загрузки артефакта.
-- `HARNESS_CHAIN_BUDGET_SECONDS` (work, default 20400) — общий бюджет цепочки;
-  при исчерпании цепочка останавливается мягко **до** следующего маршрута, и
-  накопленная работа уходит в partial, а не в /dev/null.
+- `HARNESS_CHAIN_BUDGET_SECONDS` (work, default 19800) — общий бюджет цепочки
+  (chain v2, 6 маршрутов); при исчерпании цепочка останавливается мягко **до**
+  следующего маршрута, и накопленная работа уходит в partial, а не в /dev/null.
 
 ## Очистка
 
@@ -170,24 +195,25 @@ Verification-only задача (агент ничего не менял, но `f
 `core / state` затёр summary. Теперь отчёт агента виден в самом issue, а
 cost-хвост сохраняется при обновлении state.
 
-## Осталось (phase 3, обновлено 2026-12-06)
+## Осталось (обновлено 2026-12-09)
 
-- живой пакет A/B памяти P1.3 (≥3 held-out пары) → решение по
-  `HARNESS_MEMORY_ENABLED` (P1.4); инструментарий готов (парная группировка
-  в `ab_report.py`, `core@a713705`);
-- Harness²-нововведения в живой проверке (P-H2.1–P-H2.7): живой пакет A/B,
-  живой PR мета-редактора через двойной гейт (ревьюер в `harness-verify`,
-  merger в `manage-settings`) — код применён, живой проверки нет;
-- 7-дневное наблюдение автономии (A6) — после нововведений Harness²;
-  второй живой проект `harness-lab` (A5) закрыт 2026-12-05;
-- P3.3 — перенос разработки владельца на GitHub как новый target-репо
-  (после Harness² + A6); P3.4 — Harness² как офлайн-лаборатория для оценки
-  правок харнеса (не миграция);
+- P1.4: память (retrieved) **выключена** по вердикту владельца 2026-12-09 —
+  A/B продолжается до **≥50 пар** на реальных проектах (`fain`), пара — одна
+  задача baseline/retrieved на одной модели (pin `HERMES_DISABLED_ROUTES`);
+  расширенный пакет уже собран: 10 пар (порог ≥10 пройден);
+- живые хвосты реестра: CV128 (финальный merge-блок на живом прогоне),
+  CV129 (publish-прогон профиля `static-site`), CV131 (живой прогон хроники v2);
+- горизонт P6–P8 (админ-консоль → Telegram/NYAD → «промпт → готовый проект») —
+  PLANNED (CV125–CV127), в очередь не берём;
 - scout (разведка по репозиторию до планирования).
 
-Закрыто и убрано из списка: P2.5 (живая coverage-таблица в PR
-`harness-lab#5`/`#6`, CV84/CV96), A5 (`harness-lab` live 2026-12-05,
-verify-live `47560905043`).
+Закрыто: живой пакет A/B (CV108, 10 пар), Harness² approve+reject вживую
+(CV110/CV122), авто-извлечение уроков (CV130, P-H2.4), A6 — аудит PASS
+2026-12-09 (`audit-autonomy.md`, CV134), issues-cleanup 28→9 (CV133),
+хроника автономна + v2 применена (CV121/CV131), leaf-режим и homepage
+(CV123/CV124), P4.7 карточка проекта + P4.8 саб-ишью сразу (CV135),
+P2.5, A5 (`harness-lab` live 2026-12-05; репо удалено 2026-12-09),
+P3.3 (`harness-fain` live, CV112).
 
 ## Проверка пути отката (canary)
 
