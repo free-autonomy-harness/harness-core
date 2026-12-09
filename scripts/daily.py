@@ -9,13 +9,19 @@ markdown-дайджест для оператора (никаких решени
 - Активные: открытые issue с ``harness:task`` или ``harness:continue``
   (issue с обеими метками попадает в список один раз; до 5 строк);
 - Провалы: открытые issue с ``harness:failed`` (до 5 строк);
-- Итоги дня: закрытые issue, закрытые с вчерашнего дня;
-- Последние прогоны: workflow runs target-репозитория (в рендере до 5).
+- Итоги дня: закрытые issue, закрытые с вчерашнего дня (счётчик + таблица);
+- Последние прогоны: workflow runs target-репозитория (в рендере до 5);
+- Тестирующий юзер: сводки вердиктов из дневника (счётчик + таблица).
 
 Компактный рендер (гигиена дневника, 2026-12-07): новые лимиты («максимум 5
 + «…и ещё M»») применяются только при отрисовке. Существующие пределы
 сборки (titles/runs до 10) сохранены; у очереди отдельно хранится полный count,
 поэтому «…и ещё M» согласовано с фактическим количеством.
+
+Согласованность отчётов (P4.3): сборщики «Итогов дня» и «Тестирующего
+юзера» отдают полные списки, а рендер показывает верхушку таблицы вместе со
+счётчиком и «…и ещё M». Ни закрытая задача, ни провал, ни вердикт не теряются
+по дороге, и счётчик никогда не расходится со списком.
 
 Модуль самодостаточен: только stdlib (urllib), без scripts.common.
 
@@ -53,6 +59,9 @@ BACKLOG_TITLES_LIMIT = 10
 RUNS_LIMIT = 10
 # P2.7: «Итоги дня» — закрытые issue за окно (сутки + запас на пропуск cron).
 OUTCOMES_LOOKBACK_HOURS = 36
+# Сколько строк таблицы «Итоги дня» показывает рендер. Сборщик отдаёт ВСЕ
+# закрытые issue окна: иначе счётчик разошёлся бы со списком, а провал
+# мог бы молча пропасть из дайджеста (согласованность отчётов, P4.3).
 OUTCOMES_LIMIT = 10
 OUTCOME_SUMMARY_LIMIT = 160
 # Гигиена дневника (2026-12-07, владелец): дайджест должен читаться за 15
@@ -63,6 +72,8 @@ COMPACT_LIMIT = 5
 RUNS_RENDER_LIMIT = 5
 # Маркер сводок тестирующего юзера в дневнике (A3).
 TEST_USER_MARKER = "<!-- test-user:verdict -->"
+# Сколько строк таблицы «Тестирующий юзер» показывает рендер; сборщик
+# отдаёт все сводки дневника (иначе часть вердиктов терялась бы по пути).
 TEST_USER_LIMIT = 10
 
 
@@ -235,13 +246,18 @@ def collect_test_user_verdicts(
     issue_repo: str,
     diary_issue: int | None,
     *,
-    limit: int = 10,
+    limit: int | None = None,
 ) -> list[dict[str, Any]]:
     """Последние вердикты тестирующего юзера из дневника.
 
     Тест-юзер пишет в дневник короткую сводку с маркером
     `<!-- test-user:verdict -->` — отсюда дневной дайджест знает, что
     произошло с живыми проектами (A3: интеграция test-user в diary).
+
+    По умолчанию возвращаются ВСЕ сводки: обрезка — дело рендера
+    (``TEST_USER_LIMIT``), иначе часть вердиктов терялась бы по пути, а
+    счётчик в дайджесте разошёлся бы с хроникой дня. ``limit`` оставлен для
+    вызывающих, которым нужен короткий срез.
     """
     if not diary_issue:
         return []
@@ -263,7 +279,7 @@ def collect_test_user_verdicts(
             ),
             **fields,
         })
-        if len(out) >= limit:
+        if limit is not None and len(out) >= limit:
             break
     return out
 
@@ -327,7 +343,7 @@ def collect_outcomes(
     issue_repo: str,
     *,
     since: datetime | None = None,
-    limit: int = OUTCOMES_LIMIT,
+    summary_limit: int = OUTCOMES_LIMIT,
 ) -> list[dict[str, Any]]:
     """«Итоги дня»: issue, закрытые за окно, с метками done/failed.
 
@@ -335,6 +351,13 @@ def collect_outcomes(
     терял записи). GitHub фильтрует по ``updated_at`` (``since``), поэтому
     после ответа дополнительно сверяем ``closed_at``. При обеих метках
     приоритет у ``done``. Ошибка API по одной метке не роняет дайджест.
+
+    Возвращаются ВСЕ закрытые issue окна — без тихой обрезки. Обрезка до
+    ``OUTCOMES_LIMIT`` делается при отрисовке (и видна в ней: «…и ещё M»):
+    иначе счётчик «Всего закрыто» разошёлся бы со списком, а закрытый
+    провал мог бы вообще исчезнуть из дайджеста (согласованность, P4.3).
+    ``summary_limit`` ограничивает только обогащение сутью («что сделано»):
+    это один вызов API на issue.
     """
     since_dt = since or (
         datetime.now(timezone.utc) - timedelta(hours=OUTCOMES_LOOKBACK_HOURS)
@@ -367,8 +390,8 @@ def collect_outcomes(
             }
     ordered = sorted(
         found.values(), key=lambda item: str(item.get("closed_at") or ""), reverse=True
-    )[:limit]
-    for item in ordered:
+    )
+    for item in ordered[:summary_limit]:
         item["summary"] = _outcome_summary(
             gh, issue_repo, int(item["number"]), str(item.get("status") or "")
         )
@@ -641,16 +664,22 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     outcomes = _recent_outcomes(digest.get("outcomes") or [], date_iso=date_iso)
     lines += ["", "## Итоги дня"]
     if outcomes:
+        total = len(outcomes)
+        shown = outcomes[:OUTCOMES_LIMIT]
+        lines.append(f"Всего закрыто: {total}")
         lines += [
             "| # | статус | что сделано / что упало | закрыто |",
             "|---|---|---|---|",
         ]
-        for item in outcomes:
+        for item in shown:
             summary = item.get("summary") or item.get("title")
             lines.append(
                 f"| {_cell(item.get('number'))} | {_cell(item.get('status'))} "
                 f"| {_cell(summary)} | {_cell(item.get('closed_at'))} |"
             )
+        more = total - len(shown)
+        if more > 0:
+            lines.append(f"- …и ещё {more}")
     else:
         lines.append("—")
 
@@ -688,16 +717,22 @@ def render_digest(digest: dict[str, Any], *, date_iso: str) -> str:
     verdicts = digest.get("test_user") or []
     lines += ["", "## Тестирующий юзер"]
     if verdicts:
+        total = len(verdicts)
+        shown = verdicts[:TEST_USER_LIMIT]
+        lines.append(f"Всего вердиктов: {total}")
         lines += [
             "| проект | вердикт | расхождений | задач | дата |",
             "|---|---|---|---|---|",
         ]
-        for item in verdicts:
+        for item in shown:
             lines.append(
                 f"| {_cell(item.get('project'))} | {_cell(item.get('verdict'))} "
                 f"| {_cell(item.get('mismatches'))} | {_cell(item.get('tasks'))} "
                 f"| {_cell(item.get('date'))} |"
             )
+        more = total - len(shown)
+        if more > 0:
+            lines.append(f"- …и ещё {more}")
     else:
         lines.append("—")
 

@@ -186,9 +186,15 @@ def _issue_from_head_ref(head_ref: str) -> int:
 
 
 def collect_merged_prs(
-    gh: Any, target_repo: str, *, limit: int = PRS_LIMIT
+    gh: Any, target_repo: str, *, limit: int | None = PRS_LIMIT
 ) -> list[dict[str, Any]]:
-    """Слитые PR проекта, новые сверху; issue берём из ветки `harness/...`."""
+    """Слитые PR проекта, новые сверху; issue берём из ветки `harness/...`.
+
+    ``limit=None`` — без обрезки: счётчик «всего слито PR» в отчёте должен
+    показывать настоящее число, а не число показанных строк (согласованность
+    отчётов, P4.3). Обрезка до ``PRS_LIMIT`` делается при отрисовке, и о ней
+    сказано в тексте («…и ещё M»).
+    """
     out: list[dict[str, Any]] = []
     for pr in gh.list_pulls(target_repo, state="closed"):
         if not pr.get("merged_at"):
@@ -201,7 +207,7 @@ def collect_merged_prs(
             "url": str(pr.get("html_url") or ""),
             "issue": _issue_from_head_ref((pr.get("head") or {}).get("ref") or ""),
         })
-        if len(out) >= limit:
+        if limit is not None and len(out) >= limit:
             break
     return out
 
