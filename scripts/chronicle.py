@@ -775,7 +775,9 @@ def _render_day_card(entry: dict[str, Any]) -> list[str]:
     tasks = list(facts.get("tasks") or [])
     failures = list(facts.get("failures") or [])
     verdicts = list(facts.get("verdicts") or [])
-    runs = list(facts.get("runs") or [])
+    # P4.6: фильтр шума и на рендере — старые файлы дней тоже чистятся,
+    # а не только новые сборки фактов.
+    runs = [r for r in (facts.get("runs") or []) if not is_noisy_workflow(str(r.get("name") or ""))]
     diary = list(facts.get("diary") or [])
 
     haystack = " ".join(
