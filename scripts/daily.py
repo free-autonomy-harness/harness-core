@@ -724,6 +724,10 @@ def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
             raise GitHubError(f"cannot parse {path}: {exc}") from exc
         if not isinstance(manifest, dict):
             continue
+        if manifest.get("enabled") is False:
+            # Архивный проект (sandbox/lab удалены решением владельца) —
+            # в прод-цикл не попадает, остаётся как фикстура для тестов.
+            continue
         deployment = manifest.get("deployment") or {}
         url = str(deployment.get("url") or "").strip()
         if not url:
