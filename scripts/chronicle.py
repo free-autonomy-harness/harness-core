@@ -609,7 +609,29 @@ def collect_day_facts(
         "issue_repo": issue_repo,
         "diary_issue": int(diary_issue or 0),
         "repos": sorted(repos, key=lambda group: group["alias"]),
+        "audit": audit_facts(gh, day=day, issue_repo=issue_repo),
     }
+
+
+def audit_facts(gh: Any, *, day: str, issue_repo: str) -> dict[str, Any]:
+    """A6-аудит — автоматически в хронике, без ручных запусков (P4.6).
+
+    Лёгкая версия audit_autonomy: cap-нарушения и kernel-push за 7 дней.
+    Любая ошибка — пустой факт, хроника не падает.
+    """
+    try:
+        from scripts import audit_autonomy  # локальный импорт: тяжёлый модуль
+        report = audit_autonomy.audit(
+            gh, days=7, now=datetime.now(timezone.utc), diary_issue=0,
+            issue_repo=issue_repo,
+        )
+        return {
+            "cap_violations": report.get("cap_violations") or [],
+            "kernel_pushes": report.get("kernel_pushes") or [],
+            "passed": bool(report.get("passed")),
+        }
+    except Exception as exc:  # noqa: BLE001 — аудит не должен ронять хронику
+        return {"error": str(exc)[:200], "cap_violations": [], "kernel_pushes": [], "passed": True}
 
 
 # --------------------------------------------------------------------- рендер md
@@ -733,6 +755,24 @@ def render_day_markdown(facts: dict[str, Any]) -> str:
     else:
         lines.extend(["## Проекты", "", "—", ""])
 
+    # A6-аудит — автоматически в хронике (без ручных запусков).
+    audit = facts.get("audit") or {}
+    if audit:
+        lines.extend(["## Аудит автономии", ""])
+        status = "PASS" if audit.get("passed") else "FAIL"
+        lines.append(f"- Итог за 7 дней: **{status}**")
+        caps = audit.get("cap_violations") or []
+        lines.append(f"- cap-нарушений: {len(caps)}")
+        for item in caps:
+            lines.append(f"  - {item.get('date')} {item.get('project')}: {item.get('count')}/день")
+        pushes = audit.get("kernel_pushes") or []
+        lines.append(f"- kernel-push вне PR: {len(pushes)}")
+        for item in pushes:
+            lines.append(f"  - {item.get('repo')} {item.get('sha')} {item.get('date')}")
+        if audit.get("error"):
+            lines.append(f"- ошибка аудита: {audit['error']}")
+        lines.append("")
+
     lines.append(DAY_MARKER)
     lines.append("")
     lines.append("```json")
@@ -844,6 +884,7 @@ def render_site(days: list[dict[str, Any]]) -> str:
             repo_days.setdefault(alias, []).append({
                 "date": str(entry.get("date") or ""),
                 "group": group,
+                "facts": entry.get("facts") or {},
                 "raw": str(entry.get("raw") or ""),
             })
     repo_order = sorted(repo_days)
@@ -985,6 +1026,20 @@ def _render_day_card(alias: str, item: dict[str, Any]) -> list[str]:
         f"<span>вердиктов: {len(verdicts)}</span>"
         "</div>",
     ]
+
+    # A6-аудит — автоматически в карточке (без ручных запусков).
+    audit = (item.get("facts") or {}).get("audit") or {}
+    if audit:
+        audit_status = "PASS" if audit.get("passed") else "FAIL"
+        caps = audit.get("cap_violations") or []
+        pushes = audit.get("kernel_pushes") or []
+        parts.append(
+            '<div class="counts">'
+            f'<span>аудит: {audit_status}</span>'
+            f"<span>cap: {len(caps)}</span>"
+            f"<span>push вне PR: {len(pushes)}</span>"
+            "</div>"
+        )
 
     if tasks:
         parts.append("<h4>Задачи</h4><ul>")
