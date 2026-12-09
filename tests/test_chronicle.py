@@ -1,13 +1,15 @@
-"""P4.1 «Хроника»: дневные файлы по месяцам, сайт, sync через ветку+PR.
+"""P4.6 «Хроника v2»: факты по репозиториям (внутри — дни), без фонового шума.
 
 Тесты без сети: фейковый gh-клиент (как в существующих тестах core) отдаёт
 фикстуры и запоминает вызовы GitHub API.
 
 Покрыто:
+- группировка фактов по репозиториям (target-репо + harness-core);
+- отсутствие фонового шума (прогоны Actions, «дневной дайджест», health);
 - идемпотентность дня (повторный запуск обновляет файл, а не дублирует);
 - структура дерева по месяцам (``YYYY-MM/YYYY-MM-DD.md``);
 - redact секретов в контенте (env-значения и высоконадёжные паттерны);
-- рендер сайта (index.html, навигация, поиск, без внешних зависимостей);
+- рендер сайта (index.html: репозитории → дни, поиск, без внешних зависимостей);
 - CLI-контракты (day/site/sync, коды возврата, dry-run);
 - sync: blob→tree→commit→ref→PR, без merge, и отказ публиковать секреты.
 """
@@ -33,16 +35,56 @@ from scripts.common import GitHubError, HarnessError  # noqa: E402
 DAY = "2026-12-07"
 OTHER_DAY = "2026-11-30"
 
+# Манифесты target'ов для тестов: без чтения core/targets/*.yml.
+TARGETS = [
+    {
+        "alias": "sandbox",
+        "repo": "o/sandbox",
+        "live_url": "https://example.test/sandbox/",
+        "founding_issue": 13,
+    },
+    {
+        "alias": "lab",
+        "repo": "o/lab",
+        "live_url": "https://example.test/lab/",
+        "founding_issue": 16,
+    },
+]
 
-def make_issue(number: int, title: str, labels: list[str], *, closed_at: str = "") -> dict[str, Any]:
+
+def make_issue(
+    number: int,
+    title: str,
+    labels: list[str],
+    *,
+    closed_at: str = "",
+    created_at: str = "",
+    state: str = "open",
+) -> dict[str, Any]:
     return {
         "number": number,
         "title": title,
-        "state": "closed",
+        "state": state,
         "labels": [{"name": name} for name in labels],
         "html_url": f"https://github.com/o/core/issues/{number}",
+        "created_at": created_at or "2026-12-06T09:00:00Z",
         "closed_at": closed_at,
     }
+
+
+def make_event(
+    event: str,
+    at: str,
+    *,
+    label: str = "",
+    pull: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {"event": event, "created_at": at}
+    if label:
+        item["label"] = {"name": label}
+    if pull is not None:
+        item["source"] = {"issue": pull}
+    return item
 
 
 MERGE_BODY = """## Harness: готово
@@ -86,6 +128,16 @@ VERDICT_BODY = """<!-- test-user:verdict -->
 - Ишью: https://github.com/o/core/issues/13
 """
 
+DIGEST_BODY = """# Дневной дайджест 2026-12-07
+
+- очередь: 1
+"""
+
+HEALTH_BODY = """## Harness: health
+
+- пульс: ок
+"""
+
 
 class FakeGitHub:
     """Фейковый GitHub: REST-выдача по фикстурам, вызовы записываются."""
@@ -94,24 +146,24 @@ class FakeGitHub:
         self,
         issues: list[dict[str, Any]] | None = None,
         comments: dict[int, list[dict[str, Any]]] | None = None,
-        runs: list[dict[str, Any]] | None = None,
-        runs_by_repo: dict[str, list[dict[str, Any]]] | None = None,
+        events: dict[int, list[dict[str, Any]]] | None = None,
         pulls: list[dict[str, Any]] | None = None,
         tree: list[dict[str, Any]] | None = None,
     ) -> None:
         self.issues = issues or []
         self.comments = comments or {}
-        self.runs = runs or []
-        self.runs_by_repo = runs_by_repo or {}
+        self.events = events or {}
         self.pulls = pulls or []
         self.tree = tree or []
         self.posts: list[tuple[str, Any]] = []
         self.patches: list[tuple[str, Any]] = []
         self.created_pulls: list[dict[str, Any]] = []
         self.updated_pulls: list[tuple[int, dict[str, Any]]] = []
+        self.requested_paths: list[str] = []
 
     # ------------------------------------------------------------------ read
     def get(self, path: str, **kwargs: Any) -> Any:
+        self.requested_paths.append(path)
         if "/issues?" in path:
             wanted = ""
             for part in path.split("?", 1)[1].split("&"):
@@ -121,11 +173,9 @@ class FakeGitHub:
                 issue for issue in self.issues
                 if not wanted or wanted in {label["name"] for label in issue.get("labels", [])}
             ]
-        if "/actions/runs" in path:
-            for repo, repo_runs in self.runs_by_repo.items():
-                if f"/repos/{repo}/actions/runs" in path:
-                    return {"total_count": len(repo_runs), "workflow_runs": repo_runs}
-            return {"total_count": len(self.runs), "workflow_runs": self.runs}
+        if "/issues/" in path and "/events" in path:
+            number = int(path.split("/issues/", 1)[1].split("/", 1)[0])
+            return list(self.events.get(number, []))
         if "/git/trees/" in path:
             return {"tree": self.tree, "truncated": False}
         if "/git/commits/" in path:
@@ -182,8 +232,15 @@ class FakeGitHub:
 
 def facts_for_day(gh: FakeGitHub, day: str = DAY) -> dict[str, Any]:
     return chronicle.collect_day_facts(
-        gh, issue_repo="o/core", diary_issue=15, day=day
+        gh, issue_repo="o/core", diary_issue=15, day=day, targets=TARGETS
     )
+
+
+def repo_of(facts: dict[str, Any], alias: str) -> dict[str, Any]:
+    for group in facts.get("repos") or []:
+        if group.get("alias") == alias:
+            return group
+    raise AssertionError(f"repo {alias!r} not in facts: {[g.get('alias') for g in facts.get('repos') or []]}")
 
 
 class ParseMergeSummaryTest(unittest.TestCase):
@@ -209,82 +266,156 @@ class ParseMergeSummaryTest(unittest.TestCase):
         self.assertEqual(chronicle.parse_failure_error("ничего"), "")
 
 
-class CollectDayFactsTest(unittest.TestCase):
+class GroupingByRepoTest(unittest.TestCase):
+    """Факты дня разложены по репозиториям (P4.6)."""
+
     def setUp(self) -> None:
         self.gh = FakeGitHub(
             issues=[
-                make_issue(24, "Починить favicon", ["harness:done"],
-                           closed_at="2026-12-07T10:00:00Z"),
-                make_issue(25, "Старая задача", ["harness:done"],
-                           closed_at="2026-12-01T10:00:00Z"),
-                make_issue(26, "Упавшая задача", ["harness:failed"],
-                           closed_at="2026-12-07T11:00:00Z"),
+                make_issue(24, "Починить favicon", ["target:sandbox", "harness:done"],
+                           closed_at="2026-12-07T10:00:00Z", state="closed"),
+                make_issue(30, "Сверстать ленту", ["target:fain", "harness:task"],
+                           created_at="2026-12-07T08:00:00Z"),
+                make_issue(31, "Задача lab", ["target:lab", "harness:done"],
+                           closed_at="2026-12-07T09:00:00Z", state="closed"),
             ],
             comments={
                 24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z",
                       "html_url": "https://github.com/o/core/issues/24#c1"}],
-                26: [{"body": FAILURE_BODY, "created_at": "2026-12-07T11:01:00Z",
-                      "html_url": "https://github.com/o/core/issues/26#c1"}],
                 15: [{"body": VERDICT_BODY, "created_at": "2026-12-07T09:00:00Z",
                       "html_url": "https://github.com/o/core/issues/15#c1",
                       "user": {"login": "bot"}}],
             },
-            runs=[{"id": 478, "name": "daily", "status": "completed",
-                   "conclusion": "success", "created_at": "2026-12-07T06:00:00Z",
-                   "html_url": "https://github.com/o/core/actions/runs/478"}],
+            events={
+                30: [
+                    make_event("labeled", "2026-12-07T08:05:00Z", label="harness:active"),
+                    make_event("cross-referenced", "2026-12-07T08:30:00Z", pull={
+                        "html_url": "https://github.com/o/fain/pull/4",
+                        "title": "Лента новостей",
+                        "pull_request": {"url": "https://api.github.com/pulls/4"},
+                    }),
+                ],
+            },
         )
+        self.facts = facts_for_day(self.gh)
 
-    def test_only_issues_closed_that_day(self) -> None:
-        facts = facts_for_day(self.gh)
-        self.assertEqual([task["number"] for task in facts["tasks"]], [24])
-        self.assertEqual([failure["number"] for failure in facts["failures"]], [26])
+    def test_facts_grouped_by_repository(self) -> None:
+        aliases = [group["alias"] for group in self.facts["repos"]]
+        self.assertIn("sandbox", aliases)
+        self.assertIn("lab", aliases)
+        self.assertIn("fain", aliases)
+        self.assertEqual(self.facts["version"], 2)
 
-    def test_task_carries_final_block(self) -> None:
-        facts = facts_for_day(self.gh)
-        task = facts["tasks"][0]
+    def test_task_lands_in_its_repo_section(self) -> None:
+        sandbox = repo_of(self.facts, "sandbox")
+        self.assertEqual([task["number"] for task in sandbox["tasks"]], [24])
+        self.assertEqual(repo_of(self.facts, "lab")["tasks"][0]["number"], 31)
+        self.assertEqual(repo_of(self.facts, "fain")["tasks"][0]["number"], 30)
+
+    def test_task_lifecycle_events_are_kept(self) -> None:
+        fain = repo_of(self.facts, "fain")
+        kinds = [event["kind"] for event in fain["tasks"][0]["events"]]
+        self.assertIn("создана", kinds)
+        self.assertIn("взята в работу", kinds)
+        self.assertIn("PR", kinds)
+
+    def test_closed_task_carries_final_block(self) -> None:
+        task = repo_of(self.facts, "sandbox")["tasks"][0]
         self.assertEqual(task["merge_sha"], "cd0725a0556")
         self.assertIn("Задача: Починить favicon", task["done"])
         self.assertIn("Verify: build=ok", task["verified"])
         self.assertIn("PR", task["summary"])
 
-    def test_verdict_and_diary_and_runs(self) -> None:
-        facts = facts_for_day(self.gh)
-        self.assertEqual(len(facts["verdicts"]), 1)
-        self.assertEqual(facts["verdicts"][0]["project"], "sandbox")
-        self.assertEqual(facts["verdicts"][0]["verdict"], "done ✅")
-        self.assertEqual(len(facts["diary"]), 1)
-        self.assertEqual(facts["diary"][0]["kind"], "вердикт тест-юзера")
-        self.assertEqual([run["id"] for run in facts["runs"]], [478])
+    def test_verdict_lands_in_project_section(self) -> None:
+        verdicts = repo_of(self.facts, "sandbox")["verdicts"]
+        self.assertEqual(len(verdicts), 1)
+        self.assertEqual(verdicts[0]["verdict"], "done ✅")
+        self.assertEqual(verdicts[0]["project"], "sandbox")
+
+    def test_failure_lands_in_repo_section(self) -> None:
+        gh = FakeGitHub(
+            issues=[make_issue(26, "Упавшая задача", ["target:lab", "harness:failed"],
+                               closed_at="2026-12-07T11:00:00Z", state="closed")],
+            comments={26: [{"body": FAILURE_BODY, "created_at": "2026-12-07T11:01:00Z"}]},
+        )
+        facts = facts_for_day(gh)
+        failures = repo_of(facts, "lab")["failures"]
+        self.assertEqual([item["number"] for item in failures], [26])
+        self.assertEqual(failures[0]["error"], "RuntimeError: agent timeout")
 
     def test_other_day_has_no_facts(self) -> None:
         facts = facts_for_day(self.gh, OTHER_DAY)
-        self.assertEqual(facts["tasks"], [])
-        self.assertEqual(facts["runs"], [])
+        for group in facts["repos"]:
+            self.assertEqual(group["tasks"], [])
+            self.assertEqual(group["failures"], [])
 
-    def test_runs_from_extra_repos(self) -> None:
-        """Прогоны target/work-репозиториев попадают в день."""
+    def test_title_prefix_fallback_groups_by_project(self) -> None:
+        """Issue без лейбла `target:<alias>` группируется по префиксу `[alias]`.
+
+        Так же, как в `scripts/dispatch.py`: старые issue, созданные до
+        появления лейбла, не должны теряться в секции `core`.
+        """
         gh = FakeGitHub(
-            runs=[],
-            runs_by_repo={
-                "o/core": [{"id": 1, "name": "daily", "created_at": "2026-12-07T06:00:00Z",
-                            "html_url": "u1"}],
-                "o/lab": [{"id": 2, "name": "agent", "created_at": "2026-12-07T07:00:00Z",
-                           "html_url": "u2"}],
+            issues=[make_issue(41, "[sandbox] Починить favicon", ["harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
+        )
+        facts = facts_for_day(gh)
+        self.assertEqual([task["number"] for task in repo_of(facts, "sandbox")["tasks"]], [41])
+        # пустая секция `core` в файл дня не попадает
+        self.assertNotIn("core", [group["alias"] for group in facts["repos"]])
+
+
+class NoiseTest(unittest.TestCase):
+    """Фонового шума в хронике нет (P4.6)."""
+
+    def setUp(self) -> None:
+        self.gh = FakeGitHub(
+            issues=[make_issue(24, "Починить favicon", ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
+            comments={
+                24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z"}],
+                15: [
+                    {"body": DIGEST_BODY, "created_at": "2026-12-07T07:00:00Z",
+                     "html_url": "https://github.com/o/core/issues/15#c1"},
+                    {"body": HEALTH_BODY, "created_at": "2026-12-07T07:30:00Z",
+                     "html_url": "https://github.com/o/core/issues/15#c2"},
+                ],
             },
         )
-        facts = chronicle.collect_day_facts(
-            gh, issue_repo="o/core", diary_issue=15, day=DAY, run_repos=["o/lab"]
-        )
-        self.assertEqual(sorted(run["id"] for run in facts["runs"]), [1, 2])
-        repos = {run["repo"] for run in facts["runs"]}
-        self.assertEqual(repos, {"o/core", "o/lab"})
+        self.facts = facts_for_day(self.gh)
+
+    def test_no_actions_runs_are_collected(self) -> None:
+        self.assertNotIn("runs", self.facts)
+        self.assertFalse([p for p in self.gh.requested_paths if "/actions/runs" in p])
+
+    def test_no_diary_noise_in_facts(self) -> None:
+        self.assertNotIn("diary", self.facts)
+        blob = json.dumps(self.facts, ensure_ascii=False)
+        self.assertNotIn("Дневной дайджест", blob)
+        self.assertNotIn("Harness: health", blob)
+
+    def test_no_noise_sections_in_markdown(self) -> None:
+        text = chronicle.render_day_markdown(self.facts)
+        self.assertNotIn("## Прогоны", text)
+        self.assertNotIn("## Дневник", text)
+        self.assertNotIn("дайджест", text.lower())
+        self.assertNotIn("health", text.lower())
+
+    def test_no_noise_on_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chronicle.write_day(root, self.facts)
+            text = chronicle.build_site(root).read_text(encoding="utf-8")
+        self.assertNotIn("Прогоны", text)
+        self.assertNotIn("дайджест", text.lower())
+        self.assertNotIn("прогонов", text.lower())
 
 
 class DayFileTest(unittest.TestCase):
     def setUp(self) -> None:
         self.gh = FakeGitHub(
-            issues=[make_issue(24, "Починить favicon", ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[make_issue(24, "Починить favicon", ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
             comments={24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z"}]},
         )
         self.facts = facts_for_day(self.gh)
@@ -306,8 +437,8 @@ class DayFileTest(unittest.TestCase):
             self.assertEqual(first, second)
             self.assertEqual(text_first, text_second)
             # ни одного дубля заголовка/секции
-            self.assertEqual(text_second.count("### #24"), 1)
-            self.assertEqual(text_second.count("## Закрытые задачи"), 1)
+            self.assertEqual(text_second.count("#### #24"), 1)
+            self.assertEqual(text_second.count("### Задачи"), 1)
             self.assertEqual(len(list(root.rglob("*.md"))), 1)
 
     def test_idempotent_when_facts_grow(self) -> None:
@@ -318,25 +449,23 @@ class DayFileTest(unittest.TestCase):
             self.gh.comments[15] = [{
                 "body": VERDICT_BODY, "created_at": "2026-12-07T09:00:00Z",
                 "html_url": "u",
-            }, {
-                "body": "# Дневной дайджест 2026-12-07\n\nочередь: 1",
-                "created_at": "2026-12-07T07:00:00Z", "html_url": "u2",
             }]
             facts = facts_for_day(self.gh)
             path = chronicle.write_day(root, facts)
             text = path.read_text(encoding="utf-8")
-            self.assertEqual(text.count("## Дневник"), 1)
-            self.assertIn("дайджест", text)
+            self.assertEqual(text.count("### Вердикты тестирующего юзера"), 1)
+            self.assertIn("done", text)
             self.assertEqual(len(list(root.rglob("*.md"))), 1)
 
     def test_markdown_has_human_sections(self) -> None:
         text = chronicle.render_day_markdown(self.facts)
         self.assertIn("# Хроника 2026-12-07", text)
+        self.assertIn("## sandbox (`o/sandbox`)", text)
         self.assertIn("**Сделано**", text)
         self.assertIn("**Проверено**", text)
         self.assertIn("**Осталось**", text)
-        self.assertIn("## Вердикты тестирующего юзера", text)
-        self.assertIn("## Прогоны", text)
+        self.assertIn("### Вердикты тестирующего юзера", text)
+        self.assertIn("живой сайт: https://example.test/sandbox/", text)
 
     def test_parse_day_file_roundtrip(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -345,16 +474,45 @@ class DayFileTest(unittest.TestCase):
             day, facts, raw = chronicle.parse_day_file(path)
             self.assertEqual(day, DAY)
             self.assertIsNotNone(facts)
-            self.assertEqual(facts["tasks"][0]["number"], 24)
+            self.assertEqual(facts["version"], 2)
+            self.assertEqual(repo_of(facts, "sandbox")["tasks"][0]["number"], 24)
             self.assertIn(chronicle.DAY_MARKER, raw)
+
+    def test_legacy_v1_day_file_is_still_readable(self) -> None:
+        """Старые опубликованные дни (маркер v1) не теряются."""
+        legacy = {
+            "date": "2026-12-01",
+            "issue_repo": "o/core",
+            "diary_issue": 15,
+            "tasks": [{"number": 5, "title": "Старая задача", "url": "u", "summary": "PR"}],
+            "failures": [],
+            "verdicts": [],
+            "runs": [{"id": 1}],
+            "diary": [{"kind": "дайджест", "excerpt": "очередь"}],
+        }
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "2026-12-01.md"
+            path.write_text(
+                "# Хроника 2026-12-01\n\n"
+                + chronicle.LEGACY_DAY_MARKER
+                + "\n\n```json\n"
+                + json.dumps(legacy, ensure_ascii=False)
+                + "\n```\n",
+                encoding="utf-8",
+            )
+            day, facts, _raw = chronicle.parse_day_file(path)
+        self.assertEqual(day, "2026-12-01")
+        self.assertIsNotNone(facts)
+        self.assertEqual(facts["tasks"][0]["number"], 5)
 
 
 class RedactTest(unittest.TestCase):
     def test_env_secret_is_redacted_in_day_file(self) -> None:
         secret = "super-secret-token-value"
         gh = FakeGitHub(
-            issues=[make_issue(24, "Задача с токеном " + secret, ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[make_issue(24, "Задача с токеном " + secret,
+                               ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
             comments={24: [{"body": "### Сделано\n\n- " + secret,
                             "created_at": "2026-12-07T10:01:00Z"}]},
         )
@@ -367,8 +525,8 @@ class RedactTest(unittest.TestCase):
     def test_high_confidence_pattern_is_redacted(self) -> None:
         token = "ghp_" + "a" * 30
         gh = FakeGitHub(
-            issues=[make_issue(24, "Задача", ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[make_issue(24, "Задача", ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
             comments={24: [{"body": "### Сделано\n\n- " + token,
                             "created_at": "2026-12-07T10:01:00Z"}]},
         )
@@ -380,8 +538,8 @@ class RedactTest(unittest.TestCase):
     def test_site_does_not_leak_secret(self) -> None:
         secret = "nvapi-" + "b" * 40
         gh = FakeGitHub(
-            issues=[make_issue(24, "Задача " + secret, ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[make_issue(24, "Задача " + secret, ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
         )
         facts = facts_for_day(gh)
         with tempfile.TemporaryDirectory() as tmp:
@@ -395,53 +553,32 @@ class RedactTest(unittest.TestCase):
 class SiteTest(unittest.TestCase):
     def setUp(self) -> None:
         self.gh = FakeGitHub(
-            issues=[make_issue(24, "Починить favicon", ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[
+                make_issue(24, "Починить favicon", ["target:sandbox", "harness:done"],
+                           closed_at="2026-12-07T10:00:00Z", state="closed"),
+                make_issue(31, "Задача lab", ["target:lab", "harness:done"],
+                           closed_at="2026-12-07T09:00:00Z", state="closed"),
+            ],
             comments={24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z"}]},
         )
 
-    def test_site_has_navigation_and_cards(self) -> None:
+    def test_site_groups_by_repo_then_days(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             chronicle.write_day(root, facts_for_day(self.gh, DAY))
             chronicle.write_day(root, facts_for_day(self.gh, OTHER_DAY))
             index = chronicle.build_site(root)
             text = index.read_text(encoding="utf-8")
-        self.assertIn("2026-12", text)
-        self.assertIn("2026-11", text)
-        self.assertIn('id="d-2026-12-07"', text)
-        self.assertIn('id="d-2026-11-30"', text)
+        # секции репозиториев
+        self.assertIn('id="r-sandbox"', text)
+        self.assertIn('id="r-lab"', text)
+        # дни внутри секции репозитория
+        self.assertIn('id="d-sandbox-2026-12-07"', text)
+        self.assertIn('id="d-lab-2026-12-07"', text)
+        # навигация: репозиторий → дни
+        self.assertIn('href="#r-sandbox"', text)
+        self.assertIn('href="#d-sandbox-2026-12-07"', text)
         self.assertIn("Починить favicon", text)
-        # P4.6: навигация по репозиториям, а не по месяцам
-        self.assertIn('href="#m-core"', text)
-        self.assertIn('href="#d-2026-12-07"', text)
-
-    def test_noisy_workflows_excluded_from_facts(self) -> None:
-        gh = FakeGitHub(runs=[
-            {"id": 1, "name": "core / health", "status": "completed",
-             "conclusion": "success", "created_at": "2026-12-07T06:00:00Z",
-             "html_url": "https://github.com/o/core/actions/runs/1"},
-            {"id": 2, "name": "ci", "status": "completed",
-             "conclusion": "success", "created_at": "2026-12-07T06:01:00Z",
-             "html_url": "https://github.com/o/core/actions/runs/2"},
-            {"id": 3, "name": "work / agent", "status": "completed",
-             "conclusion": "success", "created_at": "2026-12-07T06:02:00Z",
-             "html_url": "https://github.com/o/core/actions/runs/3"},
-        ])
-        facts = facts_for_day(gh)
-        names = [r["name"] for r in facts["runs"]]
-        self.assertEqual(names, ["work / agent"])
-
-    def test_day_repos_groups_by_repo(self) -> None:
-        gh = FakeGitHub(runs_by_repo={
-            "o/sandbox": [{"id": 1, "name": "work / agent", "status": "completed",
-                           "conclusion": "success", "created_at": "2026-12-07T06:00:00Z",
-                           "html_url": "https://github.com/o/sandbox/actions/runs/1"}],
-        })
-        facts = chronicle.collect_day_facts(
-            gh, issue_repo="o/core", diary_issue=15, day=DAY, run_repos=["o/sandbox"]
-        )
-        self.assertIn("o/sandbox", chronicle.day_repos(facts))
 
     def test_site_is_self_contained(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -479,8 +616,11 @@ class SiteTest(unittest.TestCase):
 class SyncTest(unittest.TestCase):
     def _tree(self, root: Path) -> None:
         chronicle.write_day(root, {
-            "date": DAY, "issue_repo": "o/core", "diary_issue": 15,
-            "tasks": [], "failures": [], "verdicts": [], "runs": [], "diary": [],
+            "version": 2, "date": DAY, "issue_repo": "o/core", "diary_issue": 15,
+            "repos": [{
+                "alias": "sandbox", "repo": "o/sandbox", "live_url": "", "founding_issue": 0,
+                "tasks": [], "failures": [], "verdicts": [],
+            }],
         })
 
     def test_sync_creates_branch_commit_and_pr(self) -> None:
@@ -698,8 +838,8 @@ class SyncTest(unittest.TestCase):
 class CliTest(unittest.TestCase):
     def _gh(self) -> FakeGitHub:
         return FakeGitHub(
-            issues=[make_issue(24, "Починить favicon", ["harness:done"],
-                               closed_at="2026-12-07T10:00:00Z")],
+            issues=[make_issue(24, "Починить favicon", ["target:sandbox", "harness:done"],
+                               closed_at="2026-12-07T10:00:00Z", state="closed")],
             comments={24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z"}]},
         )
 
@@ -707,7 +847,8 @@ class CliTest(unittest.TestCase):
         gh = self._gh()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "chronicle"
-            with mock.patch.object(chronicle, "GitHub", return_value=gh):
+            with mock.patch.object(chronicle, "GitHub", return_value=gh), \
+                    mock.patch.object(chronicle, "load_target_manifests", return_value=TARGETS):
                 code = chronicle.main([
                     "day", "--issue-repo", "o/core", "--diary-issue", "15",
                     "--date", DAY, "--out", str(out),
@@ -723,6 +864,7 @@ class CliTest(unittest.TestCase):
         buffer = io.StringIO()
         with tempfile.TemporaryDirectory() as tmp:
             with mock.patch.object(chronicle, "GitHub", return_value=gh), \
+                    mock.patch.object(chronicle, "load_target_manifests", return_value=TARGETS), \
                     contextlib.redirect_stdout(buffer):
                 code = chronicle.main([
                     "day", "--issue-repo", "o/core", "--date", DAY,
@@ -731,12 +873,14 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         payload = json.loads(buffer.getvalue().split("\nchronicle day written")[0])
         self.assertEqual(payload["date"], DAY)
+        self.assertEqual(payload["version"], 2)
 
     def test_site_cli_writes_index(self) -> None:
         gh = self._gh()
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "chronicle"
-            with mock.patch.object(chronicle, "GitHub", return_value=gh):
+            with mock.patch.object(chronicle, "GitHub", return_value=gh), \
+                    mock.patch.object(chronicle, "load_target_manifests", return_value=TARGETS):
                 chronicle.main([
                     "day", "--issue-repo", "o/core", "--date", DAY, "--out", str(out),
                 ])
@@ -778,13 +922,6 @@ class CliTest(unittest.TestCase):
             args = parser.parse_args(["sync"])
         self.assertEqual(args.repo, "org/other")
 
-    def test_run_repo_option_is_repeatable(self) -> None:
-        parser = chronicle.build_parser()
-        args = parser.parse_args([
-            "day", "--run-repo", "o/lab", "--run-repo", "o/fain",
-        ])
-        self.assertEqual(args.run_repo, ["o/lab", "o/fain"])
-
     def test_sync_prune_is_opt_in(self) -> None:
         parser = chronicle.build_parser()
         self.assertFalse(parser.parse_args(["sync"]).prune)
@@ -805,6 +942,18 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len(gh.created_pulls), 1)
         self.assertIn("2026-12/2026-12-07.md", gh.created_pulls[0]["body"])
         self.assertNotIn("README.md", gh.created_pulls[0]["body"])
+
+
+class TargetManifestTest(unittest.TestCase):
+    def test_manifests_are_read_from_core_targets(self) -> None:
+        manifests = chronicle.load_target_manifests()
+        aliases = {item["alias"] for item in manifests}
+        self.assertIn("sandbox", aliases)
+        self.assertIn("core", aliases)
+        sandbox = next(item for item in manifests if item["alias"] == "sandbox")
+        self.assertEqual(sandbox["repo"], "free-autonomy-harness/harness-sandbox")
+        self.assertEqual(sandbox["founding_issue"], 13)
+        self.assertIn("harness-sandbox", sandbox["live_url"])
 
 
 if __name__ == "__main__":

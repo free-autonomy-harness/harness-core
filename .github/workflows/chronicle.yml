@@ -1,5 +1,7 @@
 name: core / chronicle
 # P4.1 «Хроника»: помесячный архив «что сделал харнес» + статический сайт.
+# P4.6 «Хроника v2»: факты сгруппированы по репозиториям (внутри — дни),
+# фонового шума (прогоны Actions, дайджест, health) в хронике нет.
 #
 # Шаги:
 #   0) restore — вернуть уже опубликованное дерево хроники (иначе сайт
@@ -7,9 +9,10 @@ name: core / chronicle
 #      шаг необязательный);
 #   1) day  — собрать факты дня из harness-core (закрытые harness:done с их
 #      финальным блоком «Сделано/Проверено/Осталось», провалы, вердикты
-#      тест-юзера, прогоны, комментарии дневника #15) → YYYY-MM/YYYY-MM-DD.md;
+#      тест-юзера) → YYYY-MM/YYYY-MM-DD.md;
 #   2) site — собрать единый index.html по дереву месячных md (без внешних
-#      зависимостей, поиск по тексту встроен в страницу);
+#      зависимостей, поиск по тексту встроен в страницу; сайт группирует
+#      по репозиториям, внутри — по дням);
 #   3) sync — положить дерево в репозиторий-хронику через ветку+PR и
 #      автоматически squash-merge своего PR (автономный режим с 2026-12-08;
 #      sync аддитивен — опубликованные дни не стираются).
@@ -87,8 +90,7 @@ jobs:
           echo "name=${CHRONICLE_REPO##*/}" >> "$GITHUB_OUTPUT"
           echo "full=$CHRONICLE_REPO" >> "$GITHUB_OUTPUT"
 
-      # Чтение фактов: дневник, issues и прогоны harness-core
-      # (issues: read + actions: read).
+      # Чтение фактов: дневник и issues harness-core (issues: read).
       - name: Core read token
         id: core-token
         uses: actions/create-github-app-token@v2
@@ -98,7 +100,6 @@ jobs:
           owner: ${{ github.repository_owner }}
           repositories: ${{ github.event.repository.name }}
           permission-issues: read
-          permission-actions: read
 
       # Запись в репозиторий-хронику: ветка + PR (contents: write,
       # pull_requests: write). Merge не делается — это делает оператор.

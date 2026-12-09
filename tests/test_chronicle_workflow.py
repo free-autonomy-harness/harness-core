@@ -92,7 +92,9 @@ class ChronicleWorkflowTest(unittest.TestCase):
     def test_app_tokens_have_least_privilege(self) -> None:
         core = self._step("Core read token")
         self.assertEqual(core["with"]["permission-issues"], "read")
-        self.assertEqual(core["with"]["permission-actions"], "read")
+        # Прогоны Actions в хронику больше не попадают (P4.6) — права на
+        # actions не нужны.
+        self.assertNotIn("permission-actions", core["with"])
         chronicle = self._step("Chronicle write token")
         self.assertEqual(chronicle["with"]["permission-contents"], "write")
         self.assertEqual(chronicle["with"]["permission-pull-requests"], "write")

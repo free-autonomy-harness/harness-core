@@ -11,14 +11,20 @@
 - ``site`` — из дерева месячных md собрать один статический ``index.html``;
 - ``sync`` — положить дерево в репозиторий-хронику через ветку+PR.
 
-Что попадает в день (только факты, без решений):
+Что попадает в день (P4.6 «Хроника v2» — только факты, без шума):
 
-- закрытые issue с ``harness:done`` и их финальный блок
-  «Сделано/Проверено/Осталось» (пишет ``core/publish/run.py``);
+- секция на каждый репозиторий (target-репо из ``core/targets/*.yml`` +
+  ``harness-core``), внутри — дни;
+- по репозиторию: задачи тест-юзера (создана/взята/PR/merge) и закрытые
+  ``harness:done`` с их финальным блоком «Сделано/Проверено/Осталось»
+  (пишет ``core/publish/run.py``);
 - провалы с ``harness:failed`` и текст ошибки;
-- вердикты тестирующего юзера (маркер ``<!-- test-user:verdict -->``);
-- прогоны Actions за день (run id, workflow, conclusion);
-- свежие комментарии дневника (#15).
+- вердикты тестирующего юзера (маркер ``<!-- test-user:verdict -->``).
+
+Чего в хронике нет (фоновый шум): прогоны Actions, «дневной дайджест»,
+комментарии дневника, dispatch-кики, health. Владелец смотрел хронику,
+чтобы видеть задачи тест-юзера по каждому проекту — прогонов там быть
+не должно.
 
 Идемпотентность: файл дня перезаписывается целиком, повторный запуск обновляет
 его, а не дописывает дубль. Контент детерминирован (без «времени сборки»), так
@@ -59,9 +65,13 @@ if str(ROOT) not in sys.path:
 from scripts.common import (  # noqa: E402
     GitHub,
     HarnessError,
+    TARGETS_DIR,
     contains_secret_value,
+    issue_labels,
+    load_target,
     redact_secret_values,
     redact_secrets,
+    target_alias,
 )
 from scripts.daily import TEST_USER_MARKER, parse_test_user_fields  # noqa: E402
 
@@ -76,9 +86,20 @@ DEFAULT_SYNC_BRANCH = "harness/chronicle"
 DONE_LABEL = "harness:done"
 FAILED_LABEL = "harness:failed"
 
+# Проект по умолчанию: харнес сам (target `core`). Всё, что не привязано
+# к target-репо, попадает в его секцию.
+TARGET_CORE_ALIAS = "core"
+
 # Маркер машинного блока в файле дня: сайт собирается из фактов, а не из
 # разбора markdown (парсер markdown ломался бы на первой же правке формата).
-DAY_MARKER = "<!-- chronicle-day v1 -->"
+#
+# v2 (P4.6): факты сгруппированы по репозиториям (alias → задачи/провалы/
+# вердикты). Старый маркер v1 остаётся в константе LEGACY_DAY_MARKER: уже
+# опубликованные дни читаются как есть (история не переписывается), но шум
+# (прогоны Actions, «дневной дайджест») на сайте больше не показывается.
+DAY_MARKER = "<!-- chronicle-day v2 -->"
+LEGACY_DAY_MARKER = "<!-- chronicle-day v1 -->"
+FACTS_VERSION = 2
 
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
@@ -92,7 +113,6 @@ MANAGED_PATTERNS = (
     re.compile(r"^index\.html$"),
 )
 
-RUNS_PER_PAGE = 100
 ISSUE_LIMIT = 200
 
 
@@ -114,12 +134,6 @@ def validate_day(value: str) -> str:
     except ValueError as exc:
         raise HarnessError(f"invalid date {value!r}: {exc}") from exc
     return raw
-
-
-def _closed_on(issue: dict[str, Any], day: str) -> bool:
-    """Issue закрыт именно в этот день (по ``closed_at``)."""
-    closed_at = str(issue.get("closed_at") or "")
-    return bool(closed_at) and closed_at[:10] == day
 
 
 def _issue_number(issue: dict[str, Any]) -> int:
@@ -225,22 +239,37 @@ def _safe_comments(gh: Any, repo: str, number: int) -> list[dict[str, Any]]:
         return []
 
 
-def list_closed_issues(
+def _safe_events(gh: Any, repo: str, number: int) -> list[dict[str, Any]]:
+    """События issue (label/closed/cross-reference) с датами.
+
+    Это источник точной хронологии задачи: когда issue взяли в работу
+    (``harness:active``), когда закрыли (``harness:done``) и когда
+    появилась ссылка на PR. Ошибка API не роняет день — событий не будет.
+    """
+    try:
+        raw = gh.get(f"/repos/{repo}/issues/{int(number)}/events?per_page=100")
+    except HarnessError:
+        return []
+    if not isinstance(raw, list):
+        return []
+    return [item for item in raw if isinstance(item, dict)]
+
+
+def list_issues_by_label(
     gh: Any,
     repo: str,
     label: str,
     day: str,
     *,
+    state: str = "all",
     limit: int = ISSUE_LIMIT,
     max_pages: int = 10,
 ) -> list[dict[str, Any]]:
-    """Закрытые issue с меткой, закрытые именно в ``day``.
+    """Issue с меткой, обновлённые не раньше ``day - 1``.
 
-    Запрос идёт через ``since`` (фильтр GitHub по ``updated_at``): у закрытого
-    issue ``updated_at >= closed_at``, поэтому issue, закрытый в этот день,
-    всегда попадает в выдачу. Граница ``since`` берётся с запасом (начало
-    предыдущих суток), потому что ``closed_at`` фильтруется только на
-    клиенте, а ``updated_at`` может быть позже закрытия.
+    Граница ``since`` берётся с запасом (начало предыдущих суток): точная
+    дата события проверяется по событиям issue, а ``updated_at`` может быть
+    позже самого дня (например, PR-ссылка обновила issue на следующий день).
 
     Pull request'ы (тот же эндпоинт) отбрасываются.
     """
@@ -248,7 +277,7 @@ def list_closed_issues(
     collected: list[dict[str, Any]] = []
     for page in range(1, max_pages + 1):
         query = urllib.parse.urlencode({
-            "state": "closed",
+            "state": state,
             "labels": label,
             "since": margin,
             "sort": "updated",
@@ -267,51 +296,123 @@ def list_closed_issues(
         collected.extend(batch)
         if len(raw) < 100 or len(collected) >= limit:
             break
-    return [item for item in collected if _closed_on(item, day)][:limit]
+    return collected[:limit]
 
 
-# P4.6: фоновые прогоны, которые НЕ должны попадать в хронику (владельцу
-# важны задачи, а не dispatch-кики/health/ci).
-NOISY_WORKFLOWS = {
-    "ci",
-    "core / health",
-    "core / dispatch",
-    "core / resume",
-    "core / state",
-    "work / check-models",
-    "work / notify",
-    "manage / settings",
-    "manage / app-permissions",
-}
+def load_target_manifests() -> list[dict[str, Any]]:
+    """Метаданные target-репозиториев из ``core/targets/*.yml``.
+
+    Chronicle показывает владельцу «проект → что сделано», поэтому для
+    каждого alias нужны: репозиторий, живая ссылка и родительское ишью.
+    Битый манифест пропускается (хроника не должна падать из-за одного
+    target'а) — но пустой список означает «секций нет».
+    """
+    manifests: list[dict[str, Any]] = []
+    for path in sorted(TARGETS_DIR.glob("*.yml")):
+        alias = path.stem
+        try:
+            data = load_target(alias)
+        except HarnessError:
+            continue
+        deployment = data.get("deployment")
+        live_url = ""
+        if isinstance(deployment, dict):
+            live_url = str(deployment.get("url") or "")
+        try:
+            founding_issue = int(data.get("founding_issue") or 0)
+        except (TypeError, ValueError):
+            founding_issue = 0
+        manifests.append({
+            "alias": str(data.get("alias") or alias),
+            "repo": str(data.get("repo") or ""),
+            "live_url": live_url,
+            "founding_issue": founding_issue,
+        })
+    return manifests
 
 
-def is_noisy_workflow(name: str) -> bool:
-    return str(name or "").strip().lower() in NOISY_WORKFLOWS
+def _issue_group_alias(issue: dict[str, Any]) -> str:
+    """Alias проекта, которому принадлежит issue.
+
+    Основной источник — лейбл ``target:<alias>`` (его ставит test-юзер и
+    dispatch). Fallback — префикс ``[alias]`` в заголовке: так же, как
+    ``scripts/dispatch.py``, — чтобы старые issue, созданные до появления
+    лейбла, не терялись в секции ``core``.
+    """
+    alias = target_alias(issue_labels(issue))
+    if alias:
+        return alias
+    match = re.match(r"\s*\[([a-z0-9_-]+)\]", str(issue.get("title") or ""), re.IGNORECASE)
+    if match:
+        return match.group(1).lower()
+    return TARGET_CORE_ALIAS
 
 
-def _repo_of_run(run: dict[str, Any]) -> str:
-    return str(run.get("repo") or "")
+def _event_rows(
+    issue: dict[str, Any],
+    events: list[dict[str, Any]],
+    day: str,
+) -> list[dict[str, Any]]:
+    """События задачи за конкретный день — то, что интересует владельца.
+
+    Отбрасывается весь фоновый шум: heartbeat прогресса, служебные
+    комментарии, повторные пины диспетчера. Остаются только факты
+    жизненного цикла: создана, взята в работу, PR, закрытие.
+    """
+    labels = set(issue_labels(issue))
+    rows: list[dict[str, Any]] = []
+    created_at = str(issue.get("created_at") or "")
+    if created_at[:10] == day:
+        rows.append({"kind": "создана", "at": created_at, "url": str(issue.get("html_url") or "")})
+    for event in events:
+        at = str(event.get("created_at") or "")
+        if at[:10] != day:
+            continue
+        name = str(event.get("event") or "")
+        label = str((event.get("label") or {}).get("name") or "")
+        if name == "labeled":
+            if label == "harness:active":
+                rows.append({"kind": "взята в работу", "at": at, "url": ""})
+            elif label in ("harness:task", "harness:continue"):
+                rows.append({"kind": "в очередь", "at": at, "url": ""})
+            elif label == "harness:done":
+                rows.append({"kind": "закрыта", "at": at, "url": ""})
+            elif label == "harness:failed":
+                rows.append({"kind": "провал", "at": at, "url": ""})
+        elif name == "closed":
+            kind = "закрыта" if "harness:done" in labels else "закрыта"
+            rows.append({"kind": kind, "at": at, "url": ""})
+        elif name == "cross-referenced":
+            source = (event.get("source") or {}).get("issue") or {}
+            if not source.get("pull_request"):
+                continue
+            rows.append({
+                "kind": "PR",
+                "at": at,
+                "url": str(source.get("html_url") or ""),
+                "title": redact_text(str(source.get("title") or "")),
+            })
+    rows.sort(key=lambda item: (str(item.get("at") or ""), str(item.get("kind") or "")))
+    return rows
 
 
-def _alias_of_task(task: dict[str, Any]) -> str:
-    title = str(task.get("title") or "")
-    if title.startswith("[") and "]" in title:
-        return title[1 : title.index("]")]
-    return ""
-
-
-def day_repos(facts: dict[str, Any]) -> list[str]:
-    """Репозитории, с которыми связан день (задачи/прогоны/вердикты)."""
-    repos: set[str] = set()
-    for run in facts.get("runs") or []:
-        repo = _repo_of_run(run)
-        if repo:
-            repos.add(repo)
-    for task in facts.get("tasks") or []:
-        alias = _alias_of_task(task)
-        if alias:
-            repos.add(alias)
-    return sorted(repos) or ["core"]
+def _task_status(rows: list[dict[str, Any]], issue: dict[str, Any]) -> str:
+    """Итоговый статус задачи по её событиям."""
+    kinds = [str(row.get("kind") or "") for row in rows]
+    labels = set(issue_labels(issue))
+    if "harness:failed" in labels:
+        return "провал"
+    if "закрыта" in kinds or "harness:done" in labels:
+        return "закрыта"
+    if "PR" in kinds:
+        return "PR"
+    if "взята в работу" in kinds:
+        return "в работе"
+    if "в очередь" in kinds:
+        return "в очереди"
+    if "создана" in kinds:
+        return "создана"
+    return "в работе"
 
 
 def collect_day_facts(
@@ -321,153 +422,193 @@ def collect_day_facts(
     diary_issue: int | None = DEFAULT_DIARY_ISSUE,
     day: str,
     issue_limit: int = ISSUE_LIMIT,
-    run_repos: list[str] | None = None,
+    targets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """Собрать факты одного дня.
+    """Собрать факты одного дня, сгруппированные по репозиториям.
 
     Возвращает словарь::
 
-        {"date": "2026-12-07", "issue_repo": "...", "diary_issue": 15,
-         "tasks": [...], "failures": [...], "verdicts": [...],
-         "runs": [...], "diary": [...]}
+        {"version": 2, "date": "2026-12-08", "issue_repo": "...",
+         "diary_issue": 15,
+         "repos": [{"alias": "sandbox", "repo": "owner/name",
+                    "live_url": "...", "founding_issue": 13,
+                    "tasks": [...], "failures": [...], "verdicts": [...]}]}
 
-    ``run_repos`` — репозитории, из которых берутся прогоны Actions (по
-    умолчанию только ``issue_repo``). Ошибка чтения одного issue не роняет
-    день: такой issue просто не попадает в отчёт (fail-soft, как в
-    ``scripts/daily.py``).
+    Без фонового шума: прогонов Actions, «дневного дайджеста» и прочих
+    комментариев дневника в фактах нет вообще. Ошибка чтения одного issue
+    не роняет день: такой issue просто не попадает в отчёт (fail-soft, как
+    в ``scripts/daily.py``).
     """
     day = validate_day(day)
+    manifests = list(targets) if targets is not None else load_target_manifests()
 
-    tasks: list[dict[str, Any]] = []
-    for issue in list_closed_issues(gh, issue_repo, DONE_LABEL, day, limit=issue_limit):
-        number = _issue_number(issue)
-        if not number:
+    groups: dict[str, dict[str, Any]] = {}
+    for manifest in manifests:
+        alias = str(manifest.get("alias") or "")
+        if not alias:
             continue
+        groups[alias] = {
+            "alias": alias,
+            "repo": str(manifest.get("repo") or ""),
+            "live_url": str(manifest.get("live_url") or ""),
+            "founding_issue": int(manifest.get("founding_issue") or 0),
+            "tasks": [],
+            "failures": [],
+            "verdicts": [],
+        }
+    if TARGET_CORE_ALIAS not in groups:
+        groups[TARGET_CORE_ALIAS] = {
+            "alias": TARGET_CORE_ALIAS,
+            "repo": issue_repo,
+            "live_url": "",
+            "founding_issue": 0,
+            "tasks": [],
+            "failures": [],
+            "verdicts": [],
+        }
+
+    # Кандидаты: issue по меткам проектов и по служебным меткам харнеса.
+    labels_to_query: list[str] = [f"target:{alias}" for alias in sorted(groups)]
+    labels_to_query += [
+        DONE_LABEL, FAILED_LABEL, "harness:task", "harness:active",
+        "harness:backlog", "harness:continue",
+    ]
+    issues: dict[int, dict[str, Any]] = {}
+    for label in labels_to_query:
+        for issue in list_issues_by_label(gh, issue_repo, label, day, limit=issue_limit):
+            number = _issue_number(issue)
+            if number:
+                issues.setdefault(number, issue)
+    # Кандидатов может быть много (история issue одного проекта), а на
+    # каждый нужны события. Режем список по времени обновления: свежие
+    # события дня важнее старых.
+    if len(issues) > issue_limit:
+        ordered = sorted(
+            issues.items(),
+            key=lambda item: str(item[1].get("updated_at") or ""),
+            reverse=True,
+        )
+        issues = dict(ordered[:issue_limit])
+
+    for number in sorted(issues):
+        issue = issues[number]
+        alias = _issue_group_alias(issue)
+        group = groups.setdefault(alias, {
+            "alias": alias,
+            "repo": "",
+            "live_url": "",
+            "founding_issue": 0,
+            "tasks": [],
+            "failures": [],
+            "verdicts": [],
+        })
+        comments = _safe_comments(gh, issue_repo, number)
+        events = _safe_events(gh, issue_repo, number)
+        rows = _event_rows(issue, events, day)
+        labels = set(issue_labels(issue))
+
         summary: dict[str, Any] = {}
-        for comment in reversed(_safe_comments(gh, issue_repo, number)):
+        for comment in reversed(comments):
             body = str(comment.get("body") or "")
             if "### Сделано" in body:
                 summary = parse_merge_summary(body)
                 break
+        error = ""
+        for comment in reversed(comments):
+            error = parse_failure_error(str(comment.get("body") or ""))
+            if error:
+                break
+
+        closed_at = str(issue.get("closed_at") or "")
+        is_failed = FAILED_LABEL in labels
+        is_done = DONE_LABEL in labels
+        touched = bool(rows) or closed_at[:10] == day
+        if not touched:
+            continue
+
+        if is_failed:
+            group["failures"].append({
+                "number": number,
+                "title": redact_text(issue.get("title") or ""),
+                "url": str(issue.get("html_url") or ""),
+                "closed_at": closed_at,
+                "error": redact_text(error),
+            })
+            continue
+
+        pr_url = str(summary.get("pr_url") or "")
+        if not pr_url:
+            for row in rows:
+                if row.get("kind") == "PR" and row.get("url"):
+                    pr_url = str(row["url"])
+                    break
         task = {
             "number": number,
             "title": redact_text(issue.get("title") or ""),
             "url": str(issue.get("html_url") or ""),
-            "closed_at": str(issue.get("closed_at") or ""),
+            "created_at": str(issue.get("created_at") or ""),
+            "closed_at": closed_at,
+            "status": _task_status(rows, issue),
+            "events": rows,
             "done": [redact_text(x) for x in summary.get("done") or []],
             "verified": [redact_text(x) for x in summary.get("verified") or []],
             "remaining": [redact_text(x) for x in summary.get("remaining") or []],
-            "pr_url": str(summary.get("pr_url") or ""),
+            "pr_url": pr_url,
             "merge_sha": str(summary.get("merge_sha") or ""),
+            "is_done": is_done,
         }
         task["summary"] = summarize_task(task)
-        tasks.append(task)
-    tasks.sort(key=lambda item: (str(item.get("closed_at") or ""), item["number"]))
+        group["tasks"].append(task)
 
-    failures: list[dict[str, Any]] = []
-    for issue in list_closed_issues(gh, issue_repo, FAILED_LABEL, day, limit=issue_limit):
-        number = _issue_number(issue)
-        if not number:
-            continue
-        error = ""
-        for comment in reversed(_safe_comments(gh, issue_repo, number)):
-            error = parse_failure_error(str(comment.get("body") or ""))
-            if error:
-                break
-        failures.append({
-            "number": number,
-            "title": redact_text(issue.get("title") or ""),
-            "url": str(issue.get("html_url") or ""),
-            "closed_at": str(issue.get("closed_at") or ""),
-            "error": redact_text(error),
-        })
-    failures.sort(key=lambda item: (str(item.get("closed_at") or ""), item["number"]))
+    for group in groups.values():
+        group["tasks"].sort(key=lambda item: (str(item.get("created_at") or ""), item["number"]))
+        group["failures"].sort(key=lambda item: (str(item.get("closed_at") or ""), item["number"]))
 
-    diary_comments: list[dict[str, Any]] = []
-    verdicts: list[dict[str, Any]] = []
+    # Вердикты тестирующего юзера — по проекту (поле «Проект»).
     if diary_issue:
         for comment in _safe_comments(gh, issue_repo, int(diary_issue)):
             body = str(comment.get("body") or "")
             created_at = str(comment.get("created_at") or "")
-            if created_at[:10] != day:
+            if created_at[:10] != day or TEST_USER_MARKER not in body:
                 continue
-            kind = "комментарий"
-            if TEST_USER_MARKER in body:
-                kind = "вердикт тест-юзера"
-            elif "# Дневной дайджест" in body:
-                kind = "дайджест"
-            elif "harness-project-report" in body:
-                kind = "проектный отчёт"
-            excerpt = ""
-            for raw_line in body.splitlines():
-                line = raw_line.strip()
-                if not line or line.startswith("<!--"):
-                    continue
-                excerpt = line
-                break
-            item = {
+            fields = parse_test_user_fields(body)
+            project = str(fields.get("project") or "").strip()
+            alias = project or TARGET_CORE_ALIAS
+            group = groups.setdefault(alias, {
+                "alias": alias,
+                "repo": "",
+                "live_url": "",
+                "founding_issue": 0,
+                "tasks": [],
+                "failures": [],
+                "verdicts": [],
+            })
+            verdict = {
                 "at": created_at,
                 "url": str(comment.get("html_url") or ""),
-                "author": str((comment.get("user") or {}).get("login") or ""),
-                "kind": kind,
-                "excerpt": redact_text(excerpt)[:280],
+                "summary": ", ".join(
+                    f"{key}={value}" for key, value in fields.items() if value
+                ),
             }
-            diary_comments.append(item)
-            if TEST_USER_MARKER in body:
-                fields = parse_test_user_fields(body)
-                verdict = {
-                    "at": created_at,
-                    "url": item["url"],
-                    "summary": ", ".join(
-                        f"{key}={value}" for key, value in fields.items() if value
-                    ),
-                }
-                verdict.update(fields)
-                verdicts.append(verdict)
-    diary_comments.sort(key=lambda item: str(item.get("at") or ""))
-    verdicts.sort(key=lambda item: str(item.get("at") or ""))
+            verdict.update(fields)
+            group["verdicts"].append(verdict)
+    for group in groups.values():
+        group["verdicts"].sort(key=lambda item: str(item.get("at") or ""))
 
-    runs: list[dict[str, Any]] = []
-    seen_run_ids: set[Any] = set()
-    for repo in [issue_repo] + list(run_repos or []):
-        if not repo:
-            continue
-        try:
-            payload = gh.get(f"/repos/{repo}/actions/runs?per_page={RUNS_PER_PAGE}")
-        except HarnessError:
-            payload = {}
-        for run in ((payload or {}).get("workflow_runs") or []):
-            created_at = str(run.get("created_at") or "")
-            if created_at[:10] != day:
-                continue
-            if is_noisy_workflow(str(run.get("name") or "")):
-                # P4.6: фоновый шум (health/dispatch/ci/notify/check-models)
-                # в хронику не попадает — владельцу важны только задачи.
-                continue
-            run_id = run.get("id")
-            if run_id in seen_run_ids:
-                continue
-            seen_run_ids.add(run_id)
-            runs.append({
-                "id": run_id,
-                "repo": repo,
-                "name": redact_text(run.get("name") or ""),
-                "status": redact_text(run.get("status") or ""),
-                "conclusion": redact_text(run.get("conclusion") or ""),
-                "created_at": created_at,
-                "url": str(run.get("html_url") or ""),
-            })
-    runs.sort(key=lambda item: str(item.get("created_at") or ""))
+    # Пустые секции в день не попадают: в файле дня остаются только
+    # репозитории, где в этот день что-то происходило. Иначе каждый день
+    # раздувался бы пустыми «Задачи — / Провалы — / Вердикты —».
+    repos = [
+        group for group in groups.values()
+        if group["tasks"] or group["failures"] or group["verdicts"]
+    ]
 
     return {
+        "version": FACTS_VERSION,
         "date": day,
         "issue_repo": issue_repo,
         "diary_issue": int(diary_issue or 0),
-        "tasks": tasks,
-        "failures": failures,
-        "verdicts": verdicts,
-        "runs": runs,
-        "diary": diary_comments,
+        "repos": sorted(repos, key=lambda group: group["alias"]),
     }
 
 
@@ -478,30 +619,49 @@ def _bullets(items: list[str], *, empty: str = "—") -> list[str]:
     return [f"- {item}" for item in items]
 
 
-def render_day_markdown(facts: dict[str, Any]) -> str:
-    """Markdown файла дня. Детерминирован: одинаковые факты → одинаковый текст."""
-    day = str(facts.get("date") or "")
-    issue_repo = str(facts.get("issue_repo") or "")
-    diary_issue = int(facts.get("diary_issue") or 0)
-    lines: list[str] = [
-        f"# Хроника {day}",
-        "",
-        f"_Источник: `{issue_repo}`, дневник #{diary_issue}. Файл генерируется "
-        "автоматически (`core/scripts/chronicle.py day`) — руками не правится._",
-        "",
-        "## Закрытые задачи",
-        "",
-    ]
+def _repo_title(group: dict[str, Any]) -> str:
+    """Заголовок секции репозитория: alias + полное имя."""
+    alias = str(group.get("alias") or "")
+    repo = str(group.get("repo") or "")
+    if repo and repo != alias:
+        return f"{alias} (`{repo}`)"
+    return alias or "core"
 
-    tasks = list(facts.get("tasks") or [])
+
+def render_repo_markdown(group: dict[str, Any]) -> list[str]:
+    """Markdown одной секции репозитория (задачи, провалы, вердикты)."""
+    alias = str(group.get("alias") or TARGET_CORE_ALIAS)
+    lines: list[str] = [f"## {_repo_title(group)}", ""]
+    live_url = str(group.get("live_url") or "")
+    founding_issue = int(group.get("founding_issue") or 0)
+    meta: list[str] = []
+    if live_url:
+        meta.append(f"живой сайт: {live_url}")
+    if founding_issue:
+        meta.append(f"родительское ишью: #{founding_issue}")
+    if meta:
+        lines.append("_" + " · ".join(meta) + "_")
+        lines.append("")
+
+    tasks = list(group.get("tasks") or [])
+    lines.extend(["### Задачи", ""])
     if tasks:
         for task in tasks:
-            lines.append(f"### #{task['number']} {task.get('title') or ''}".rstrip())
+            title = f"#{task.get('number')} {task.get('title') or ''}".rstrip()
+            lines.append(f"#### {title}")
             lines.append("")
             lines.append(f"- Issue: {task.get('url') or '—'}")
+            lines.append(f"- Статус: {task.get('status') or '—'}")
             if task.get("pr_url"):
                 sha = f" (`{task['merge_sha']}`)" if task.get("merge_sha") else ""
                 lines.append(f"- PR: {task['pr_url']}{sha}")
+            events = list(task.get("events") or [])
+            if events:
+                trail = " → ".join(
+                    f"{event.get('kind') or ''} {str(event.get('at') or '')[:16]}"
+                    for event in events
+                )
+                lines.append(f"- События: {trail}")
             lines.append(f"- Итог: {task.get('summary') or '—'}")
             lines.append("")
             lines.append("**Сделано**")
@@ -519,11 +679,11 @@ def render_day_markdown(facts: dict[str, Any]) -> str:
     else:
         lines.extend(["—", ""])
 
-    lines.extend(["## Провалы и найденные баги", ""])
-    failures = list(facts.get("failures") or [])
+    lines.extend(["### Провалы и найденные баги", ""])
+    failures = list(group.get("failures") or [])
     if failures:
         for failure in failures:
-            lines.append(f"### #{failure['number']} {failure.get('title') or ''}".rstrip())
+            lines.append(f"#### #{failure['number']} {failure.get('title') or ''}".rstrip())
             lines.append("")
             lines.append(f"- Issue: {failure.get('url') or '—'}")
             lines.append(f"- Ошибка: {failure.get('error') or '—'}")
@@ -531,50 +691,47 @@ def render_day_markdown(facts: dict[str, Any]) -> str:
     else:
         lines.extend(["—", ""])
 
-    lines.extend(["## Вердикты тестирующего юзера", ""])
-    verdicts = list(facts.get("verdicts") or [])
+    lines.extend(["### Вердикты тестирующего юзера", ""])
+    verdicts = list(group.get("verdicts") or [])
     if verdicts:
-        lines.append("| проект | вердикт | расхождений | задач | ссылка |")
-        lines.append("|---|---|---|---|---|")
+        lines.append("| вердикт | расхождений | задач | ссылка |")
+        lines.append("|---|---|---|---|")
         for verdict in verdicts:
             link = verdict.get("url") or ""
             lines.append(
-                f"| {verdict.get('project') or '—'} | {verdict.get('verdict') or '—'} "
-                f"| {verdict.get('mismatches') or '—'} | {verdict.get('tasks') or '—'} "
-                f"| {link or '—'} |"
+                f"| {verdict.get('verdict') or '—'} | {verdict.get('mismatches') or '—'} "
+                f"| {verdict.get('tasks') or '—'} | {link or '—'} |"
             )
         lines.append("")
     else:
         lines.extend(["—", ""])
+    return lines
 
-    lines.extend(["## Прогоны", ""])
-    runs = list(facts.get("runs") or [])
-    if runs:
-        lines.append("| run | workflow | status | conclusion | ссылка |")
-        lines.append("|---|---|---|---|---|")
-        for run in runs:
-            lines.append(
-                f"| {run.get('id') or '—'} | {run.get('name') or '—'} "
-                f"| {run.get('status') or '—'} | {run.get('conclusion') or '—'} "
-                f"| {run.get('url') or '—'} |"
-            )
-        lines.append("")
-    else:
-        lines.extend(["—", ""])
 
-    lines.extend(["## Дневник", ""])
-    diary = list(facts.get("diary") or [])
-    if diary:
-        for item in diary:
-            link = f"[{item.get('url') or 'комментарий'}]({item.get('url')})" if item.get("url") else "—"
-            author = f" — {item['author']}" if item.get("author") else ""
-            lines.append(
-                f"- `{str(item.get('at') or '')[:16]}` {item.get('kind') or 'комментарий'}"
-                f"{author}: {item.get('excerpt') or '—'} {link}"
-            )
-        lines.append("")
+def render_day_markdown(facts: dict[str, Any]) -> str:
+    """Markdown файла дня. Детерминирован: одинаковые факты → одинаковый текст.
+
+    Структура v2: секция на каждый репозиторий, внутри — его задачи,
+    провалы и вердикты тест-юзера. Фонового шума (прогоны Actions,
+    «дневной дайджест») в файле нет.
+    """
+    day = str(facts.get("date") or "")
+    issue_repo = str(facts.get("issue_repo") or "")
+    diary_issue = int(facts.get("diary_issue") or 0)
+    lines: list[str] = [
+        f"# Хроника {day}",
+        "",
+        f"_Источник: `{issue_repo}`, дневник #{diary_issue}. Файл генерируется "
+        "автоматически (`core/scripts/chronicle.py day`) — руками не правится._",
+        "",
+    ]
+
+    repos = list(facts.get("repos") or [])
+    if repos:
+        for group in repos:
+            lines.extend(render_repo_markdown(group))
     else:
-        lines.extend(["—", ""])
+        lines.extend(["## Проекты", "", "—", ""])
 
     lines.append(DAY_MARKER)
     lines.append("")
@@ -600,12 +757,22 @@ def write_day(root: Path, facts: dict[str, Any]) -> Path:
 
 
 def parse_day_file(path: Path) -> tuple[str, dict[str, Any] | None, str]:
-    """Прочитать файл дня: (дата, факты из json-блока, сырой текст)."""
+    """Прочитать файл дня: (дата, факты из json-блока, сырой текст).
+
+    Поддерживаются оба маркера: ``v2`` (текущий формат, факты по
+    репозиториям) и ``v1`` (уже опубликованные дни — их история не
+    переписывается, а сайт продолжает их показывать).
+    """
     raw = Path(path).read_text(encoding="utf-8")
     day = Path(path).stem
-    if DAY_MARKER not in raw:
+    marker = ""
+    for candidate in (DAY_MARKER, LEGACY_DAY_MARKER):
+        if candidate in raw:
+            marker = candidate
+            break
+    if not marker:
         return day, None, raw
-    payload = raw.split(DAY_MARKER, 1)[1]
+    payload = raw.split(marker, 1)[1]
     match = re.search(r"```json\s*(.*?)\s*```", payload, re.DOTALL)
     if not match:
         return day, None, raw
@@ -629,48 +796,100 @@ def _link(url: str, label: str = "") -> str:
     return f'<a href="{_esc(url)}">{_esc(label or url)}</a>'
 
 
+def day_repos(entry: dict[str, Any]) -> list[dict[str, Any]]:
+    """Секции репозиториев одного дня.
+
+    v2-файлы уже сгруппированы по репозиториям. Старые (v1) дни приводим
+    к тому же виду: их факты относятся к harness-core, а фоновые разделы
+    (прогоны Actions, «дневной дайджест») не переносятся — владельцу они
+    не нужны, и в новых днях их нет.
+    """
+    facts = entry.get("facts")
+    if not facts:
+        return []
+    repos = facts.get("repos")
+    if isinstance(repos, list):
+        return [group for group in repos if isinstance(group, dict)]
+    tasks = list(facts.get("tasks") or [])
+    failures = list(facts.get("failures") or [])
+    verdicts = list(facts.get("verdicts") or [])
+    if not tasks and not failures and not verdicts:
+        return []
+    return [{
+        "alias": TARGET_CORE_ALIAS,
+        "repo": str(facts.get("issue_repo") or ""),
+        "live_url": "",
+        "founding_issue": 0,
+        "tasks": tasks,
+        "failures": failures,
+        "verdicts": verdicts,
+    }]
+
+
 def render_site(days: list[dict[str, Any]]) -> str:
-    """Единый статический ``index.html``: навигация по месяцам/дням + поиск.
+    """Единый статический ``index.html``: репозитории → дни + поиск.
 
     ``days`` — список словарей ``{"date", "facts", "raw"}`` (см.
     ``parse_day_file``). Внешних зависимостей нет: CSS и JS встроены, поиск —
-    фильтрация карточек по тексту.
+    фильтрация карточек по тексту. Фонового шума (прогоны Actions,
+    комментарии дневника) на сайте нет.
     """
-    # P4.6: сайт группируется по репозиториям, внутри — по дням (не по месяцам).
-    by_repo: dict[str, list[dict[str, Any]]] = {}
-    for day in days:
-        facts = day.get("facts") or {}
-        for repo in day_repos(facts):
-            by_repo.setdefault(repo, []).append(day)
-    repo_order = sorted(by_repo)
+    # Репозитории → дни: индексируем факты по alias'у.
+    repo_days: dict[str, list[dict[str, Any]]] = {}
+    repo_meta: dict[str, dict[str, Any]] = {}
+    for entry in days:
+        for group in day_repos(entry):
+            alias = str(group.get("alias") or TARGET_CORE_ALIAS)
+            repo_meta.setdefault(alias, group)
+            repo_days.setdefault(alias, []).append({
+                "date": str(entry.get("date") or ""),
+                "group": group,
+                "raw": str(entry.get("raw") or ""),
+            })
+    repo_order = sorted(repo_days)
+    for alias in repo_order:
+        repo_days[alias].sort(key=lambda item: item["date"], reverse=True)
 
     nav_items: list[str] = []
-    for repo in repo_order:
-        entries = sorted(by_repo[repo], key=lambda item: str(item.get("date") or ""), reverse=True)
+    for alias in repo_order:
+        meta = repo_meta.get(alias) or {}
+        entries = repo_days[alias]
         links = " · ".join(
-            _link(f"#d-{entry.get('date')}", str(entry.get("date"))) for entry in entries
+            _link(f"#d-{_esc(alias)}-{_esc(item['date'])}", item["date"]) for item in entries
         )
         nav_items.append(
-            f'<li><a class="month" href="#m-{_esc(repo)}">{_esc(repo)}</a> '
+            f'<li><a class="repo" href="#r-{_esc(alias)}">{_esc(alias)}</a> '
             f'<span class="days">{links}</span></li>'
         )
 
     body: list[str] = []
     total_tasks = 0
     total_verdicts = 0
-    total_runs = 0
-    for repo in repo_order:
-        body.append(f'<section class="month-block" id="m-{_esc(repo)}">')
-        body.append(f'<h2>{_esc(repo)}</h2>')
-        entries = sorted(by_repo[repo], key=lambda item: str(item.get("date") or ""), reverse=True)
-        for entry in entries:
-            body.extend(_render_day_card(_filter_entry_repo(entry, repo)))
+    total_failures = 0
+    for alias in repo_order:
+        meta = repo_meta.get(alias) or {}
+        body.append(f'<section class="repo-block" id="r-{_esc(alias)}">')
+        title = alias
+        repo = str(meta.get("repo") or "")
+        if repo and repo != alias:
+            title = f"{alias} — {repo}"
+        body.append(f"<h2>{_esc(title)}</h2>")
+        extra: list[str] = []
+        live_url = str(meta.get("live_url") or "")
+        if live_url:
+            extra.append(_link(live_url, "живой сайт"))
+        founding_issue = int(meta.get("founding_issue") or 0)
+        if founding_issue:
+            extra.append(f"родительское ишью: #{founding_issue}")
+        if extra:
+            body.append(f'<p class="meta">{" · ".join(extra)}</p>')
+        for item in repo_days[alias]:
+            body.extend(_render_day_card(alias, item))
+            group = item["group"]
+            total_tasks += len(group.get("tasks") or [])
+            total_verdicts += len(group.get("verdicts") or [])
+            total_failures += len(group.get("failures") or [])
         body.append("</section>")
-        for entry in entries:
-            facts = entry.get("facts") or {}
-            total_tasks += len(facts.get("tasks") or [])
-            total_verdicts += len(facts.get("verdicts") or [])
-            total_runs += len(facts.get("runs") or [])
 
     return f"""<!DOCTYPE html>
 <html lang="ru">
@@ -689,10 +908,10 @@ h1 {{ margin: 0 0 .35rem; font-size: 1.6rem; }}
 nav {{ padding: .9rem 1.25rem; border-bottom: 1px solid #8884; }}
 nav ul {{ margin: 0; padding: 0; list-style: none; }}
 nav li {{ margin: .2rem 0; font-size: .92rem; }}
-nav .month {{ font-weight: 600; margin-right: .5rem; }}
+nav .repo {{ font-weight: 600; margin-right: .5rem; }}
 nav .days {{ opacity: .85; }}
 main {{ padding: 1.25rem; max-width: 62rem; margin: 0 auto; }}
-.month-block h2 {{ margin: 1.8rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #8884; }}
+.repo-block h2 {{ margin: 1.8rem 0 .6rem; padding-bottom: .3rem; border-bottom: 1px solid #8884; }}
 .day-card {{ border: 1px solid #8884; border-radius: 10px; padding: .9rem 1.1rem; margin: 0 0 1rem; }}
 .day-card h3 {{ margin: 0 0 .5rem; font-size: 1.12rem; }}
 .day-card h4 {{ margin: .8rem 0 .3rem; font-size: .95rem; opacity: .8; }}
@@ -708,8 +927,8 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 <body>
 <header>
 <h1>Хроника harness</h1>
-<p class="meta">Дней: {len(days)} · репозиториев: {len(repo_order)} · закрытых задач: {total_tasks} ·
-вердиктов тест-юзера: {total_verdicts} · прогонов: {total_runs}</p>
+<p class="meta">Репозиториев: {len(repo_order)} · дней: {len(days)} · задач: {total_tasks} ·
+провалов: {total_failures} · вердиктов тест-юзера: {total_verdicts}</p>
 <input id="q" type="search" placeholder="Поиск по дате или тексту…" aria-label="Поиск по хронике">
 </header>
 <nav><ul>
@@ -728,7 +947,7 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
       var haystack = (card.getAttribute("data-search") || "") + " " + card.textContent.toLowerCase();
       card.classList.toggle("hidden", query !== "" && haystack.indexOf(query) === -1);
     }});
-    Array.prototype.slice.call(document.querySelectorAll(".month-block")).forEach(function (block) {{
+    Array.prototype.slice.call(document.querySelectorAll(".repo-block")).forEach(function (block) {{
       var visible = block.querySelectorAll(".day-card:not(.hidden)").length;
       block.classList.toggle("hidden", visible === 0 && query !== "");
     }});
@@ -740,72 +959,40 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 """
 
 
-def _filter_entry_repo(entry: dict[str, Any], repo: str) -> dict[str, Any]:
-    """Карточка дня под конкретным репо: только его факты."""
-    facts = entry.get("facts")
-    if not facts:
-        return entry
-    filtered = dict(facts)
-
-    def _belongs(task: dict[str, Any]) -> bool:
-        alias = _alias_of_task(task)
-        # задачи без [alias] в заголовке — core-ишью (harness-core), иначе
-        # фильтр терял бы их из карточки совсем
-        return alias == repo or (not alias and repo == "core")
-
-    filtered["runs"] = [r for r in facts.get("runs") or [] if _repo_of_run(r) == repo]
-    filtered["tasks"] = [t for t in facts.get("tasks") or [] if _belongs(t)]
-    filtered["failures"] = [f for f in facts.get("failures") or [] if _belongs(f)]
-    return {"date": entry.get("date"), "facts": filtered, "raw": entry.get("raw")}
-
-
-def _render_day_card(entry: dict[str, Any]) -> list[str]:
-    """Карточка дня для сайта."""
-    day = str(entry.get("date") or "")
-    facts = entry.get("facts")
-    if not facts:
-        raw = str(entry.get("raw") or "")
-        return [
-            f'<article class="day-card" id="d-{_esc(day)}">',
-            f"<h3>{_esc(day)}</h3>",
-            f'<div class="empty"><pre>{_esc(raw)}</pre></div>',
-            "</article>",
-        ]
-
-    tasks = list(facts.get("tasks") or [])
-    failures = list(facts.get("failures") or [])
-    verdicts = list(facts.get("verdicts") or [])
-    # P4.6: фильтр шума и на рендере — старые файлы дней тоже чистятся,
-    # а не только новые сборки фактов.
-    runs = [r for r in (facts.get("runs") or []) if not is_noisy_workflow(str(r.get("name") or ""))]
-    diary = list(facts.get("diary") or [])
+def _render_day_card(alias: str, item: dict[str, Any]) -> list[str]:
+    """Карточка дня внутри секции репозитория."""
+    day = str(item.get("date") or "")
+    group = item.get("group") or {}
+    anchor = f"d-{alias}-{day}"
+    tasks = list(group.get("tasks") or [])
+    failures = list(group.get("failures") or [])
+    verdicts = list(group.get("verdicts") or [])
 
     haystack = " ".join(
-        [day]
+        [day, alias]
         + [str(task.get("title") or "") for task in tasks]
         + [str(task.get("summary") or "") for task in tasks]
-        + [str(item.get("excerpt") or "") for item in diary]
+        + [str(task.get("status") or "") for task in tasks]
         + [str(verdict.get("summary") or "") for verdict in verdicts]
     )
 
     parts: list[str] = [
-        f'<article class="day-card" id="d-{_esc(day)}" data-search="{_esc(haystack)}">',
+        f'<article class="day-card" id="{_esc(anchor)}" data-search="{_esc(haystack)}">',
         f"<h3>{_esc(day)}</h3>",
         '<div class="counts">'
         f"<span>задач: {len(tasks)}</span>"
         f"<span>провалов: {len(failures)}</span>"
         f"<span>вердиктов: {len(verdicts)}</span>"
-        f"<span>прогонов: {len(runs)}</span>"
-        f"<span>комментариев: {len(diary)}</span>"
         "</div>",
     ]
 
     if tasks:
-        parts.append("<h4>Закрытые задачи</h4><ul>")
+        parts.append("<h4>Задачи</h4><ul>")
         for task in tasks:
             title = f"#{task.get('number')} {task.get('title') or ''}".strip()
             link = _link(str(task.get("url") or ""), title)
-            parts.append(f"<li>{link} — {_esc(task.get('summary') or '')}</li>")
+            status = f" — {_esc(task.get('status') or '')}" if task.get("status") else ""
+            parts.append(f"<li>{link}{status} — {_esc(task.get('summary') or '')}</li>")
         parts.append("</ul>")
     if failures:
         parts.append("<h4>Провалы и найденные баги</h4><ul>")
@@ -820,26 +1007,8 @@ def _render_day_card(entry: dict[str, Any]) -> list[str]:
         parts.append("<h4>Вердикты тестирующего юзера</h4><ul>")
         for verdict in verdicts:
             parts.append(
-                f"<li>{_esc(verdict.get('project') or '—')} — "
-                f"{_esc(verdict.get('verdict') or '—')} "
+                f"<li>{_esc(verdict.get('verdict') or '—')} "
                 f"(расхождений: {_esc(verdict.get('mismatches') or '—')})</li>"
-            )
-        parts.append("</ul>")
-    if runs:
-        parts.append("<h4>Прогоны</h4><ul>")
-        for run in runs:
-            parts.append(
-                f"<li>{_link(str(run.get('url') or ''), str(run.get('id') or '—'))} — "
-                f"{_esc(run.get('name') or '—')} ({_esc(run.get('conclusion') or '—')})</li>"
-            )
-        parts.append("</ul>")
-    if diary:
-        parts.append("<h4>Дневник</h4><ul>")
-        for item in diary:
-            parts.append(
-                f"<li>{_esc(str(item.get('at') or '')[:16])} — "
-                f"{_esc(item.get('kind') or 'комментарий')}: "
-                f"{_esc(item.get('excerpt') or '—')}</li>"
             )
         parts.append("</ul>")
 
@@ -1179,7 +1348,6 @@ def _cmd_day(args: argparse.Namespace) -> int:
         issue_repo=args.issue_repo,
         diary_issue=args.diary_issue,
         day=args.date,
-        run_repos=list(args.run_repo or []),
     )
     path = write_day(args.out, facts)
     if args.json:
@@ -1246,10 +1414,6 @@ def build_parser() -> argparse.ArgumentParser:
                      help="день YYYY-MM-DD (пусто = сегодня, UTC)")
     day.add_argument("--out", type=Path, default=Path("chronicle"),
                      help="корень дерева хроники (по умолчанию ./chronicle)")
-    day.add_argument("--run-repo", action="append", default=[],
-                     metavar="owner/name",
-                     help="дополнительный репозиторий для прогонов Actions "
-                          "(можно повторять; по умолчанию только --issue-repo)")
     day.add_argument("--json", action="store_true", help="печатать факты JSON-ом")
     day.set_defaults(func=_cmd_day)
 
