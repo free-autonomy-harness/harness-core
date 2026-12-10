@@ -1014,6 +1014,7 @@ def publish(args: argparse.Namespace) -> int:
                 rules=rules,
                 patch_bytes=patch.stat().st_size,
                 kernel_paths=list(manifest.get("kernel_paths", [])),
+                allow_paths=list(manifest.get("allow_guard_paths", [])),
                 use_gitleaks=True,
                 patch_path=patch,
             )

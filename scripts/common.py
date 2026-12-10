@@ -1111,6 +1111,22 @@ def load_target(alias: str) -> dict[str, Any]:
     else:
         data["profile"] = ""
 
+    # Точечные исключения guard'а для target'а: доверенные workflow-файлы,
+    # которые агенту разрешено создать (например, часовой news-update.yml).
+    # Только точный путь под .github/workflows/, без глобов и '..'.
+    allow_guard_paths = data.get("allow_guard_paths", [])
+    if not isinstance(allow_guard_paths, list):
+        raise HarnessError(f"target {alias}: allow_guard_paths must be a list")
+    for entry in allow_guard_paths:
+        if not isinstance(entry, str) or not re.fullmatch(
+            r"\.github/workflows/[A-Za-z0-9_.-]+\.ya?ml", entry
+        ):
+            raise HarnessError(
+                f"target {alias}: allow_guard_paths entry must be an exact "
+                f".github/workflows/*.yml path (got {entry!r})"
+            )
+    data["allow_guard_paths"] = allow_guard_paths
+
     # Опциональный post-deploy gate после merge (deployment на merge_sha +
     # live smoke до record_success/close issue).
     deployment = data.get("deployment")

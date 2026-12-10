@@ -1,9 +1,12 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from guard.check import load_rules
+from scripts import common
 from scripts.common import TARGETS_DIR, load_target, matches_any, target_alias
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -53,6 +56,11 @@ class TargetsTest(unittest.TestCase):
         manifest = load_target("fain")
         self.assertEqual(manifest["profile"], "static-site")
         self.assertEqual(manifest["profiles"], [])
+        # Единственное разрешение guard'а: часовой воркер ленты (core#54).
+        self.assertEqual(
+            manifest["allow_guard_paths"],
+            [".github/workflows/news-update.yml"],
+        )
         self.assertEqual(load_target("lab")["profile"], "node-app")
 
     def test_core_kernel_paths(self) -> None:
@@ -60,6 +68,20 @@ class TargetsTest(unittest.TestCase):
         self.assertIn("guard/", manifest["kernel_paths"])
         self.assertIn(".github/", manifest["kernel_paths"])
         self.assertTrue(manifest["require_native_ci"])
+
+    def test_allow_guard_paths_rejects_globs_and_outside_workflows(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for bad in (".github/workflows/*.yml", "../outside.yml", "scripts/x.py"):
+                with self.subTest(entry=bad):
+                    (root / "t.yml").write_text(
+                        "repo: o/r\nbranch: main\n"
+                        f"allow_guard_paths:\n  - '{bad}'\n",
+                        encoding="utf-8",
+                    )
+                    with mock.patch.object(common, "TARGETS_DIR", root):
+                        with self.assertRaises(common.HarnessError):
+                            load_target("t")
 
     def test_matches_any(self) -> None:
         self.assertTrue(matches_any(".env.local", [".env*"]))

@@ -43,7 +43,13 @@ class GuardTest(unittest.TestCase):
         patch.write_text(diff, encoding="utf-8")
         return patch, patch.stat().st_size
 
-    def run_guard(self, *, target: str = "sandbox", labels: set[str] | None = None):
+    def run_guard(
+        self,
+        *,
+        target: str = "sandbox",
+        labels: set[str] | None = None,
+        allow_paths: list[str] | None = None,
+    ):
         patch, size = self.stage()
         return check(
             self.repo,
@@ -52,6 +58,7 @@ class GuardTest(unittest.TestCase):
             rules=RULES,
             patch_bytes=size,
             kernel_paths=["guard/", "verify/", ".github/"],
+            allow_paths=allow_paths or [],
             use_gitleaks=False,
             patch_path=patch,
         )
@@ -88,6 +95,26 @@ class GuardTest(unittest.TestCase):
         (self.repo / "README.md").write_text("hello\n", encoding="utf-8")
         report = self.run_guard()
         self.assertTrue(report["ok"], report["violations"])
+
+    def test_manifest_workflow_path_allowed(self) -> None:
+        # fain объявляет ровно один доверенный workflow (news-update.yml).
+        wf = self.repo / ".github" / "workflows" / "news-update.yml"
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: news\non: {}\n", encoding="utf-8")
+        report = self.run_guard(
+            target="fain", allow_paths=[".github/workflows/news-update.yml"]
+        )
+        self.assertTrue(report["ok"], report["violations"])
+
+    def test_other_workflow_still_denied(self) -> None:
+        wf = self.repo / ".github" / "workflows" / "evil.yml"
+        wf.parent.mkdir(parents=True)
+        wf.write_text("name: evil\non: {}\n", encoding="utf-8")
+        report = self.run_guard(
+            target="fain", allow_paths=[".github/workflows/news-update.yml"]
+        )
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("evil.yml" in v for v in report["violations"]))
 
     def test_env_file_denied(self) -> None:
         (self.repo / ".env").write_text("SECRET=1\n", encoding="utf-8")

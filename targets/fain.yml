@@ -9,6 +9,11 @@ auto_labels:
   - allow-assets
   # Агенту можно добавлять unit-тесты (node --test, без зависимостей).
   - allow-tests
+# Точечное разрешение guard'а: часовой воркер обновления ленты — часть
+# продукта fain (задача core#54), а не произвольный workflow. Только этот
+# файл; любые другие .github/workflows/** по-прежнему запрещены.
+allow_guard_paths:
+  - .github/workflows/news-update.yml
 require_native_ci: false
 require_external_verify: true
 # Статический сайт на чистом JS: профиль `static-site` — без npm ci/типов/

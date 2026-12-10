@@ -13,7 +13,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -142,6 +142,7 @@ def check(
     rules: dict[str, Any],
     patch_bytes: int,
     kernel_paths: list[str],
+    allow_paths: Iterable[str] = (),
     use_gitleaks: bool = True,
     patch_path: Path | None = None,
 ) -> dict[str, Any]:
@@ -169,7 +170,12 @@ def check(
         violations.append(f"too many changed lines: {total_lines} > {limits.get('max_lines')}")
 
     for path in paths:
-        exempt = matches_any(path, allow_deny_paths)
+        # Точечные исключения из манифеста target'а (allow_guard_paths):
+        # например, объявленный workflow автообновления ленты. Только точные
+        # пути из манифеста, не глобальные шаблоны — проверяет load_target.
+        exempt = matches_any(path, allow_deny_paths) or matches_any(
+            path, list(allow_paths)
+        )
         # .github/workflows в target запрещены; в core это kernel-путь.
         if target != "core" and not exempt and matches_any(path, deny_paths):
             violations.append(f"denied path: {path}")
