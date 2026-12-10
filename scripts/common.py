@@ -793,9 +793,24 @@ class GitHub:
         quoted = urllib.parse.quote(name, safe="")
         try:
             self.delete(f"/repos/{repo}/issues/{number}/labels/{quoted}")
+            return
         except GitHubError as exc:
-            if exc.status != 404:
+            if exc.status == 404:
+                return
+            if exc.status < 500:
                 raise
+        # GitHub отдаёт 500 на DELETE метки с ':' (живой факт 2026-12-10:
+        # `harness:failed` в issue #51 — падал весь dispatch comment-команд).
+        # Удаляем через PATCH списка меток: тот же результат без битого
+        # endpoint'а. Гонка с параллельным добавлением метки теоретически
+        # возможна, но короче, чем оставлять команду невыполненной.
+        issue = self.get_issue(repo, number)
+        labels = [
+            label["name"]
+            for label in issue.get("labels") or []
+            if isinstance(label, dict) and label.get("name") != name
+        ]
+        self.update_issue(repo, number, labels=labels)
 
     # ----------------------------------------------------------------- actions
     def dispatch_workflow(self, repo: str, workflow: str, ref: str, inputs: dict[str, Any]) -> None:

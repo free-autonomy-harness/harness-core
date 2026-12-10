@@ -9,6 +9,8 @@ from unittest import mock
 from scripts.common import (
     PROGRESS_MARKER,
     STATE_MARKER,
+    GitHub,
+    GitHubError,
     extract_marked_json,
     state_comment,
     state_extra,
@@ -138,6 +140,27 @@ class CommonTest(unittest.TestCase):
             ],
         )
         api.add_labels.assert_called_once_with("o/r", 10, ["harness:failed"])
+
+    def test_remove_label_falls_back_to_patch_on_500(self) -> None:
+        # GitHub отдаёт 500 на DELETE метки с ':' (живой факт: issue #51,
+        # harness:failed) — метка должна сниматься через PATCH labels.
+        gh = GitHub(token="t0k")
+        issue = {"labels": [{"name": "harness:failed"}, {"name": "target:core"}]}
+        with mock.patch.object(
+            gh, "delete", side_effect=GitHubError(500, "", "https://api.github.com/x")
+        ), mock.patch.object(gh, "get_issue", return_value=issue), \
+             mock.patch.object(gh, "update_issue") as update:
+            gh.remove_label("o/r", 7, "harness:failed")
+        update.assert_called_once_with("o/r", 7, labels=["target:core"])
+
+    def test_remove_label_reraises_non_5xx(self) -> None:
+        gh = GitHub(token="t0k")
+        with mock.patch.object(
+            gh, "delete", side_effect=GitHubError(403, "", "https://api.github.com/x")
+        ), mock.patch.object(gh, "get_issue") as get_issue:
+            with self.assertRaises(GitHubError):
+                gh.remove_label("o/r", 7, "harness:failed")
+        get_issue.assert_not_called()
 
     def test_state_comment_shows_subagent_count(self) -> None:
         text = state_comment(
