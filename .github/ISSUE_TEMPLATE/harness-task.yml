@@ -1,6 +1,5 @@
 name: Harness task
 description: Одна задача для автономного harness
-title: "[sandbox] "
 labels:
   - allow-deps
   - allow-assets
@@ -9,8 +8,9 @@ body:
     id: target
     attributes:
       label: Target
+      description: fain — лента новостей; core — сам харнес. Также можно префиксом [alias] в title или лейблом target:<alias>.
       options:
-        - sandbox
+        - fain
         - core
     validations:
       required: true

@@ -29,9 +29,14 @@ class TaskAuthorsTest(unittest.TestCase):
         # Template should NOT auto-apply harness:task label (user must add it manually)
         # But it MAY have other labels like allow-deps, allow-assets for sandbox
         self.assertNotIn("harness:task", template)
-        # Check it has the expected default labels for sandbox
+        # Check it has the expected default labels for the task form
         self.assertIn("allow-deps", template)
         self.assertIn("allow-assets", template)
+        # Ручной выбор target должен предлагать живые target'ы, а не удалённый
+        # sandbox (владелец 2026-12-10: «доступны только core и sandbox»).
+        self.assertIn("fain", template)
+        self.assertIn("core", template)
+        self.assertNotIn("sandbox", template)
 
 
 class TrustedBotAuthorsTest(unittest.TestCase):
