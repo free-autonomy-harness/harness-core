@@ -45,9 +45,10 @@
 - `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
   конвейер пишет state сам.
 - `targets/` — манифесты target-репозиториев. Прод: `fain.yml`
-  (`free-autonomy-harness/harness-fain`, учредительное issue #25).
-  `sandbox.yml`/`lab.yml` — архивные (`enabled: false`, репо удалены
-  2026-12-09): из прод-цикла `core / daily` исключаются, в тестах — нет.
+  (`harness-fain`, учредительное issue #25) и `console.yml`
+  (`harness-console`, issue #48). `sandbox.yml`/`lab.yml` — архивные
+  (`enabled: false`, репо удалены 2026-12-09): из прод-цикла `core / daily`
+  исключаются, в тестах — нет.
 - `scripts/issues_cleanup.py` + `.github/workflows/issues-cleanup.yml` — гигиена
   ishью: харнес сам закрывает хлам (A/B-эксперименты по возрасту от
   `created_at`, упавшие/dry-run по давности, ishью с удалённым target-репо),

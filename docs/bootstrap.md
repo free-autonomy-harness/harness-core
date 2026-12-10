@@ -122,6 +122,7 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `allow-deps` | разрешить менять зависимости |
 | `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
 | `target:fain` | target fain (`harness-fain`) |
+| `target:console` | target console (`harness-console`) |
 | `target:core` | target core |
 
 ## 5. Branch protection

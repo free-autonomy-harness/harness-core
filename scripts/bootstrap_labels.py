@@ -30,6 +30,7 @@ LABELS = {
     "allow-tests": "Разрешить менять tests",
     "allow-deps": "Разрешить менять dependency-файлы",
     "target:fain": "Target: fain (harness-fain)",
+    "target:console": "Target: console (harness-console)",
     "target:core": "Target: core",
 }
 

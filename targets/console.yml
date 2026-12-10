@@ -1,0 +1,46 @@
+# Консоль harness: веб-панель владельца (OAuth GitHub, хроника, задачи).
+# Репозиторий создан автоматически (target: console, template: vite);
+# манифест добавлен, чтобы задачи target:console доходили до агента.
+alias: console
+repo: free-autonomy-harness/harness-console
+branch: main
+# Учредительное ишью — bootstrap Vite-приложения консоли (harness-core#48).
+founding_issue: 48
+# Bootstrap-проект: зависимости и тесты нужны с первого PR.
+auto_labels:
+  - allow-deps
+  - allow-tests
+require_native_ci: false
+require_external_verify: true
+# Vite-приложение: npm ci, typecheck, unit-coverage, production build.
+profile: node-app
+deployment:
+  kind: github-pages
+  url: https://free-autonomy-harness.github.io/harness-console/
+  workflow_name: Deploy to GitHub Pages
+  artifact_dir: dist
+  node_version: "22"
+  base_path: /harness-console/
+  workflow_names:
+    - pages build and deployment
+    - Deploy to GitHub Pages
+verify:
+  - name: readme-exists
+    run: test -s README.md
+    timeout_seconds: 60
+  - name: no-generated-artifacts
+    run: |
+      test ! -d node_modules
+      test ! -d dist
+      test ! -d build
+      test ! -d coverage
+    timeout_seconds: 60
+  - name: no-client-secrets
+    run: |
+      if grep -RInE '(import\.meta\.env|process\.env)\.[A-Z_]*(KEY|TOKEN|SECRET)|VITE_[A-Z_]*(KEY|TOKEN|SECRET)|(NVIDIA|OPENAI|ANTHROPIC)_API_KEY' \
+        --include='*.js' --include='*.jsx' --include='*.ts' --include='*.tsx' --include='*.html' \
+        --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist \
+        --exclude-dir=build --exclude-dir=coverage --exclude-dir=.next --exclude-dir=.turbo . ; then
+        echo "client-side secret reference found"; exit 1
+      fi
+    timeout_seconds: 60
