@@ -9,11 +9,12 @@
 
 - `harness-core` — диспетчер, проверки, publish;
 - `harness-work` — worker и model chain;
-- `harness-sandbox` — пустой target для первого прогона;
-- `harness-verify` — отдельный внешний проверяющий `external / verify`.
+- `harness-verify` — отдельный внешний проверяющий `external / verify`;
+- `manage-settings` — доверенные workflow'ы управления репо и правами.
 
-Репозитории должны иметь ветку `main`. В `harness-sandbox` достаточно
-`.gitkeep`; README появится в первой задаче.
+Target-репозитории (например, `harness-fain`) не создаются вручную: их
+создаёт `manage / repo-new` (`mode=create`) по задаче, манифест —
+`core/targets/<alias>.yml`. Репозитории должны иметь ветку `main`.
 
 ## 2. GitHub App `free-autonomy-harness-bot`
 
@@ -120,13 +121,12 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `allow-tests` | разрешить менять tests |
 | `allow-deps` | разрешить менять зависимости |
 | `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
-| `target:sandbox` | target sandbox |
-| `target:lab` | target lab (`harness-lab`) |
+| `target:fain` | target fain (`harness-fain`) |
 | `target:core` | target core |
 
 ## 5. Branch protection
 
-Для `harness-core` и `harness-sandbox`:
+Для `harness-core` и target-репо (например, `harness-fain`):
 
 - Require a pull request before merging.
 - Require status checks:
@@ -159,12 +159,12 @@ git remote add origin git@github.com:free-autonomy-harness/harness-core.git && g
 cd ../work && git init -b main && git add -A && git commit -m "work: hermes model chain"
 git remote add origin git@github.com:free-autonomy-harness/harness-work.git && git push -u origin main
 
-cd ../sandbox && git init -b main && git add -A && git commit -m "sandbox: init"
-git remote add origin git@github.com:free-autonomy-harness/harness-sandbox.git && git push -u origin main
+cd ../verify && git init -b main && git add -A && git commit -m "verify: external verifier"
+git remote add origin git@github.com:free-autonomy-harness/harness-verify.git && git push -u origin main
 ```
 
-Сначала запушьте `sandbox`, затем `core` и `work`: `core/dispatch` читает
-base SHA из target.
+Сначала запушьте `verify` и создайте target-репо: `core/dispatch` читает
+base SHA из target, а `external/verify` — из verify.
 
 ## 7. Smoke моделей
 
@@ -179,8 +179,8 @@ watchdog описан в `docs/architecture.md`.
 
 1. `HARNESS_DRY_RUN=true` в `harness-core`.
 2. Создайте issue:
-   - title: `[sandbox] Add README`
-   - labels: `harness:task`, `target:sandbox`
+   - title: `[<alias>] Add README`
+   - labels: `harness:task`, `target:<alias>`
    - body:
      ```
      Details: Create README.md with project name and how to run.
@@ -197,7 +197,7 @@ watchdog описан в `docs/architecture.md`.
 
 С `HARNESS_DRY_RUN=false` создайте ту же задачу. Ожидаемый результат:
 
-- PR в `harness-sandbox` с `README.md`;
+- PR в target-репо (`harness-fain` или ваш alias) с `README.md`;
 - status `harness/verify` = success;
 - squash merge;
 - issue закрыт с `harness:done`.

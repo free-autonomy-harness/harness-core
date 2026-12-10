@@ -49,13 +49,13 @@
 | `harness:needs-approval` | kernel PR ждёт ручного approve |
 | `harness:needs-labels` | не failure: guard ждёт `allow-deps` / `allow-tests` |
 | `harness:publish` | повтор publish для уже созданного PR; для continue-задачи используйте ручной `core / publish` с run_id |
-| `target:<alias>` | какой проект: например `sandbox`, `lab`, `fain`, `core` |
+| `target:<alias>` | какой проект: например `fain`, `core` |
 
 Прогресс внутри issue — один комментарий «Harness: что происходит»
 (`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у каждого
 состояние `pending / running / done / failed / skipped` и ссылки на runs и PR.
 
-### PR и check runs (`harness-sandbox` / `harness-lab` / `harness-fain`)
+### PR и check runs (`harness-fain` / `harness-core`)
 
 PR живёт в target-репо, а не в `harness-core`. На вкладке PR смотрите diff и
 checks:
@@ -127,7 +127,8 @@ selected: harness-work + harness-verify), `REVIEWER_APP_ID` ← `APP_ID`
    access for permissions requested are not granted to this installation»
    (живой факт 2026-12-08, run `48052221458` — checks был read, поднят до
    write). Выдача прав — только UI GitHub.
-   доступная этому репозиторию: ваш логин GitHub. Actor-гейт
+   **Значение `HARNESS_OPERATOR` — учётная запись GitHub, доступная этому
+   репозиторию**: ваш логин GitHub. Actor-гейт
    `manage / harness-edit-merge` разрешает ручной запуск только этому логину;
    не задана или не совпала — красный шаг без merge.
 
@@ -291,13 +292,13 @@ Dry-run PR сами по себе не доказывают качество mer
 | Ручной approve kernel PR (`harness:needs-approval`) | PR в `core`, затрагивающий kernel-пути (`guard/`, `verify/`, `publish/`, `.github/`, `targets/`, `scripts/common.py`, `scripts/dispatch.py`, `scripts/notify.py`, `scripts/resume.py`, `scripts/usage.py`, `scripts/import_tasks.py`, `scripts/bootstrap_labels.py`, `scripts/check_config.py`) или `.github/workflows/**` | **сознательное ручное действие** по конструкции guard: такие PR не мержатся авто-merge'ем, `core/publish` останавливается и ставит `harness:needs-approval` | Открыть PR в `core` → проверить diff → merge вручную → закрыть issue (лейбл `harness:needs-approval` снимает publish в своём merge-пути; при ручном merge он остаётся на закрытой issue) | **сделано** (механизм живой; частота — по мере правок core) |
 | `core / resume` | после глобальной паузы (`HARNESS_PAUSED=true`) или серии блокировок | **не автоматизировано** — действие глобальное (снимает паузу, сбрасывает счётчики, возвращает failed/blocked/dry-run в очередь), решение «сейчас чинить всё» — за владельцем | Actions → `core / resume` → Run workflow. Перед запуском: понимать, что это снимает `HARNESS_DRY_RUN=false` глобально | **сделано** (инструмент есть; вызывается по факту сбоя) |
 | `/harness retry` в issue | после падения задачи (`harness:failed`) | **не автоматизировано** — команда в issue от автора-участника org; решение «повторить» за владельцем | Комментарий `/harness retry` в issue задачи (или добавить лейбл `harness:task` вручную). Внимание: в dry-run-состоянии команда игнорируется — там нужен `core / resume` | **сделано** (команда разбирается в `core/scripts/dispatch.py`) |
-| Лейблы `allow-tests` / `allow-deps` (`harness:needs-labels`) | guard требует явного разрешения менять тесты/зависимости | **не автоматизировано** — это разовое решение по конкретному патчу (в `core/targets/sandbox.yml` `auto_labels` разрешает заранее; для остальных target — нет) | Добавить нужный лейбл в issue → повторить `core / publish` с тем же `run_id` | **сделано** (живой пример: fain — publish `47895214928` потребовал `allow-deps`) |
+| Лейблы `allow-tests` / `allow-deps` (`harness:needs-labels`) | guard требует явного разрешения менять тесты/зависимости | **не автоматизировано** — это разовое решение по конкретному патчу; манифест target может разрешить заранее через `auto_labels` (для fain — `allow-tests`/`allow-assets`), иначе лейбл ставит оператор | Добавить нужный лейбл в issue → повторить `core / publish` с тем же `run_id` | **сделано** (живой пример: fain — publish `47895214928` потребовал `allow-deps`) |
 | Новый target: манифест `core/targets/<alias>.yml` + запись в `manage-settings/settings.yml` | при создании нового проекта | **частично API-возможно, частично руками**: репо и первое issue создаёт `manage / repo-new` (`mode=create`), protection подхватывается сам (`discover_repositories: true` → `default_protection`), но (1) `core/targets/` — kernel-путь core → PR требует ручного approve, (2) `manage-settings/settings.yml` не может менять агент (репо иммунно) → PR в manage-settings делает человек, (3) Pages-блок нового репо в `settings.yml` `apply_pages` не покрывает (обходятся только явные записи списка) | 1) `manage / repo-new` (`mode=create`, `name`, `alias`) → 2) PR в `core` с `targets/<alias>.yml` → approve → merge → 3) PR в `manage-settings` с блоком репо в `settings.yml` (protection + `pages: enabled, build_type: workflow`) → merge → 4) scaffold доставляет deploy-workflow | **не автоматизировано** — для lab шаги делались по частям: манифест `core/targets/lab.yml` (merged `core@1f868ad`), блок репо в `settings.yml` (merged `manage-settings@376d571`), protection (manage run `47391621543`) |
 | Служебный лист (хроника, будущие интеграции): создать репо + Pages | при появлении нового служебного листа | **API-возможно** — `manage / repo-new` с `template=leaf` делает всё: public-репо с `auto_init` (README) + Pages «Deploy from a branch» (`main`, `/`); без first_issue, target-лейблов/variables и манифеста `core/targets/<alias>.yml` | `manage / repo-new` (`template=leaf`, `name`) | **сделано** (CV123 → OK: живой прогон `harness-leaf-test` — репо создан, Pages source main /, target-обвязки нет; тестовый репо после проверки удалён) |
 | Хроника (P4.1): создать `harness-chronicle`, поставить App, включить Pages | один раз | **API-возможно** через `manage / repo-new` (`template=leaf`); установка App — UI | `manage / repo-new` (`template=leaf`) → Install App на `harness-chronicle` (`contents: write`, `pull_requests: write`) → Pages | **сделано** (2026-12-08): репо создано, App установлен, Pages живёт — https://free-autonomy-harness.github.io/harness-chronicle/; PR #1 смержен, в дереве main `2026-12/2026-12-08.md` и `index.html` (CV117) |
 | Хроника: merge PR хроники | раньше — каждый день | **больше не ручной** — с 2026-12-08 автономный режим: cron ежечасно (`17 * * * *`), `sync --merge` мержит свой PR сам; при dirty — fail-soft (PR остаётся открытым, следующий прогон смержит) | Ничего делать не нужно. Если PR завис (fail-soft не сработал) — открыть PR в `harness-chronicle` (ветка `harness/chronicle`), проверить diff, смержить | **сделано** (CV121 = OK, commit `941b52a`) |
 | Запуск мета-редактора `core / harness-edit` | когда в память попал новый урок, который хочется превратить в правку харнеса | **не автоматизировано** — workflow поддерживает `workflow_dispatch` и `repository_dispatch`, но отправителя события типа `harness-edit` в коде нет (в репозиториях встречаются только `meta-review`, `verify-ref`, `verify-live`, `verify-patch`): живой прогон 2026-12-08 (CV122) был ручным запуском | Actions → `core / harness-edit` → Run workflow (`lesson_id`, `component`, `patch_file`/`inline_diff`) → дальше ревьюер и merger отработают сами | **не автоматизировано** (см. кандидат «авто-отправка dispatch после публикации урока») |
-| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в `harness-sandbox`/`harness-lab`/`harness-fain` пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — отдельная задача (workflow в `core`, обновляющий `data/news.json` PR-ом) | **сделано** (правило записано в плане, нарушение уже было и откачено коммитом `8fe14a44c6`) |
+| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в target-репо пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — задача `harness-core#54`: workflow `.github/workflows/news-update.yml` живёт в fain и добавляется harness-PR | **сделано** (правило записано в плане, нарушение откачено коммитом `8fe14a44c6`; задача #54 поставлена) |
 
 ## Автоматизируемо — кандидаты
 
@@ -333,19 +334,13 @@ Dry-run PR сами по себе не доказывают качество mer
 
 ## Расхождения план↔код↔доки (зафиксировать, не чинить здесь)
 
-1. **Права App: README против журнала плана.** `manage-settings/README.md`
-   (строка 79) пишет, что `pull_requests: write` и `checks: write` «ещё не
-   выданы» в UI; журнал `core/docs/CAPABILITIES.md` (CV79, запись
-   2026-12-06) фиксирует выдачу `pulls: write` живьём (run `47627002710`).
-   Про `checks: write` Admin App подтверждения выдачи в доках нет, хотя живой
-   merge мета-правок 2026-12-08 (run `48067435843`) прошёл. Факт снимает
+1. ~~**Права App: README против журнала плана.**~~ **Исправлено 2026-12-10:**
+   README обновлён по живым фактам (pulls — run `47627002710`, checks —
+   merge run `48067435843`); окончательный факт добирает
    `manage / app-permissions`.
-2. **`core/docs/bootstrap.md` устарел по правам бота.** В bootstrap у
-   `free-autonomy-harness-bot` стоит `Checks: Read-only` и «Install App на
-   `harness-core`, `harness-work`, `harness-sandbox`, `harness-verify`»; факт
-   2026-12-08: checks поднят до write (run `48052221458`), App установлен на
-   все репо (runbook §3). Документ, по которому оператор делает первичную
-   установку, учит неверному минимуму.
+2. ~~**`core/docs/bootstrap.md` устарел по правам бота.**~~ **Исправлено
+   2026-12-10:** checks write и установка App на все репо уже в документе,
+   sandbox/lab заменены на target-репо, актуальные labels и первый push.
 3. **PAT для Pages не упомянут в runbook §3.** Раздел 3 перечисляет секреты и
    права App, но разовый PAT-шаг (`build_type=workflow` для сайта, созданного
    `GITHUB_TOKEN`) там не описан, хотя он есть в плане (блок «Окружение vs
@@ -380,12 +375,8 @@ Dry-run PR сами по себе не доказывают качество mer
    журнал фиксируют живой approve (run `48052174129` → `48067435843` → merge)
    и живой reject (PR `harness-work#3`, merge отклонён). Реестр append-only:
    правильный ход — новая строка, а не переписывание CV110.
-10. **Текст runbook §3 «Harness²» местами сбит.** После правки 2026-12-08
-    (`a7877b3`) в пункт 3 (`HARNESS_OPERATOR`) вставлен абзац про права бота, и
-    начало фразы потерялось: после «…Выдача прав — только UI GitHub.» идёт
-    «доступная этому репозиторию: ваш логин GitHub…» — предложение о значении
-    переменной не читается. Раздел этот переписывается; чек-лист выше
-    фиксирует правильную формулировку.
+10. ~~**Текст runbook §3 «Harness²» местами сбит.**~~ **Исправлено 2026-12-10:**
+    восстановлено предложение о значении `HARNESS_OPERATOR` в §3.
 11. **`core / app-check` нигде не упомянут в доках.** Это единственный
     workflow, печатающий фактический `GET /installation/repositories`
     (покрытие App), но ни runbook (§6 «с чего начать день»), ни план его не
