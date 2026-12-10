@@ -531,11 +531,27 @@ TRIAGE_SYSTEM_PROMPT = """\
 
 
 def known_targets() -> list[str]:
-    """Доступные target'ы: имена файлов core/targets/*.yml (для промпта)."""
+    """Живые target'ы для промпта: `enabled: false` (архив/фикстура) не зовём.
+
+    Манифесты удалённых sandbox/lab остаются фикстурами тестов, но triage не
+    должен предлагать их модели: задача ушла бы в несуществующий репо.
+    """
+    names: list[str] = []
     try:
-        return sorted(path.stem for path in TARGETS_DIR.glob("*.yml") if path.is_file())
+        paths = sorted(TARGETS_DIR.glob("*.yml"))
     except OSError:
-        return []
+        return names
+    for path in paths:
+        if not path.is_file():
+            continue
+        try:
+            manifest = load_target(path.stem)
+        except HarnessError:
+            continue
+        if manifest.get("enabled") is False:
+            continue
+        names.append(path.stem)
+    return names
 
 
 def build_triage_prompt(text: str) -> str:
@@ -916,13 +932,22 @@ def triage_issue(
     if action == "label":
         alias = str(decision["target"]).strip()
         try:
-            load_target(alias)
+            manifest = load_target(alias)
         except HarnessError as exc:
             clarify_issue(
                 api,
                 core_repo,
                 number,
                 f"LLM ({source}) предложил target `{alias}`, но он не резолвится: {exc}",
+            )
+            return None
+        if manifest.get("enabled") is False:
+            clarify_issue(
+                api,
+                core_repo,
+                number,
+                f"LLM ({source}) предложил target `{alias}`, но он архивирован "
+                "(`enabled: false`) — репозиторий удалён; выберите живой target",
             )
             return None
         extra = [item for item in decision["labels"] if item in TRIAGE_ALLOWED_LABELS]
@@ -1079,6 +1104,16 @@ def main() -> int:
         except HarnessError as exc:
             fail_issue(api, core_repo, number, str(exc))
             api.comment(core_repo, number, f"Неизвестный target: {exc}")
+            continue
+        if manifest.get("enabled") is False:
+            fail_issue(api, core_repo, number, f"target {target!r} архивирован (enabled: false)")
+            api.comment(
+                core_repo,
+                number,
+                f"Target `{target}` помечен `enabled: false` (архив/фикстура): "
+                "репозиторий удалён. Выберите живой target — файл `core/targets/*.yml` "
+                "с `enabled: true` (по умолчанию).",
+            )
             continue
 
         # Авто-выдача allow-deps по телу задачи (явное намерение оператора) —

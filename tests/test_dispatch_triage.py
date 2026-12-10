@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -17,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import dispatch  # noqa: E402
+from scripts import common, dispatch  # noqa: E402
 from scripts.common import HarnessError  # noqa: E402
 
 
@@ -151,6 +152,17 @@ class TriageIssueBranchTest(unittest.TestCase):
         self.api.add_labels.assert_not_called()
         self.api.comment.assert_called_once()
         self.assertIn("не резолвится", self.api.comment.call_args[0][2])
+
+    def test_archived_target_clarifies(self) -> None:
+        # sandbox/lab остались фикстурами с enabled: false — triage не должен
+        # отправлять туда задачу (репозиториев больше нет).
+        with mock.patch.object(dispatch, "_llm_triage", return_value={
+            "action": "label", "target": "sandbox", "repo_name": "", "labels": [],
+        }), mock.patch.object(dispatch, "load_target", return_value={"enabled": False}):
+            alias = dispatch.triage_issue(self.api, "o/core", 7, issue(7), [])
+        self.assertIsNone(alias)
+        self.api.add_labels.assert_not_called()
+        self.assertIn("архив", self.api.comment.call_args[0][2])
 
     def test_llm_unavailable_clarifies(self) -> None:
         with mock.patch.object(dispatch, "_llm_triage", return_value=None):
@@ -302,6 +314,23 @@ class IssueTargetFromBodyTest(unittest.TestCase):
 
     def test_missing_body(self) -> None:
         self.assertIsNone(dispatch.issue_target_from_body({}))
+
+
+class KnownTargetsTest(unittest.TestCase):
+    def test_skips_disabled_and_invalid_manifests(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "live.yml").write_text(
+                "repo: o/live\nbranch: main\n", encoding="utf-8"
+            )
+            (root / "archived.yml").write_text(
+                "enabled: false\nrepo: o/old\nbranch: main\n", encoding="utf-8"
+            )
+            (root / "broken.yml").write_text("repo: o/broken\n", encoding="utf-8")
+            # load_target живёт в common и читает свой TARGETS_DIR.
+            with mock.patch.object(dispatch, "TARGETS_DIR", root), \
+                 mock.patch.object(common, "TARGETS_DIR", root):
+                self.assertEqual(dispatch.known_targets(), ["live"])
 
 
 class CountAutocreatedTodayTest(unittest.TestCase):
