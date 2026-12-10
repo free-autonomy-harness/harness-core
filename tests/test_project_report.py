@@ -398,6 +398,9 @@ class LoadProjectsTest(unittest.TestCase):
                 encoding="utf-8",
             )
             (root / "broken.yml").write_text("[]\n", encoding="utf-8")
+            (root / "archived.yml").write_text(
+                "enabled: false\nalias: old\nrepo: o/old\n", encoding="utf-8"
+            )
             projects = load_projects(root)
             self.assertEqual(len(projects), 1)
             self.assertEqual(projects[0]["alias"], "sandbox")

@@ -172,6 +172,10 @@ def load_projects(targets_dir: Path) -> list[dict[str, Any]]:
         doc = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
         if not isinstance(doc, dict) or not doc.get("repo"):
             continue
+        # Архивные target'ы (sandbox/lab) — фикстуры: их репозиториев нет,
+        # отчёт не должен ходить в 404 на каждом прогоне.
+        if doc.get("enabled") is False:
+            continue
         deployment = doc.get("deployment") or {}
         projects.append({
             "alias": str(doc.get("alias") or path.stem),
