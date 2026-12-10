@@ -1162,10 +1162,6 @@ def repo_name(full_name: str) -> str:
     return full_name.split("/", 1)[-1]
 
 
-def repo_owner(full_name: str) -> str:
-    return full_name.split("/", 1)[0]
-
-
 def matches_any(path: str, patterns: Iterable[str]) -> bool:
     normalized = path.replace("\\", "/")
     if normalized.startswith("./"):
@@ -1314,5 +1310,3 @@ def fail(message: str, code: int = 1) -> int:
     return code
 
 
-def is_int(value: str) -> bool:
-    return bool(re.fullmatch(r"\d+", str(value).strip()))
