@@ -1304,7 +1304,7 @@ def label_color(name: str) -> str:
         "harness:dry-run": "F9D0C4",
         "allow-tests": "C2E0C6",
         "allow-deps": "C2E0C6",
-        "target:sandbox": "BFD4F2",
+        "target:fain": "BFD4F2",
         "target:core": "BFD4F2",
     }.get(name, "EDEDED")
 

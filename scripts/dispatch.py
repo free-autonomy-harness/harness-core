@@ -1189,7 +1189,6 @@ def main() -> int:
                     "base_sha": base_sha,
                     "issue_repo": core_repo,
                     "target_repo": target_repo,
-                    "target_branch": base_branch,
                     # work/agent отклоняет патч, если проверки target не прошли,
                     # и пробует следующий маршрут до вызова publish.
                     "verify_json": verify_payload(manifest),

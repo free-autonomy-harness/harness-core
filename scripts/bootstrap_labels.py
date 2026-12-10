@@ -29,8 +29,7 @@ LABELS = {
     "harness:publish": "Перезапустить publish для уже созданного PR",
     "allow-tests": "Разрешить менять tests",
     "allow-deps": "Разрешить менять dependency-файлы",
-    "target:sandbox": "Target: sandbox",
-    "target:lab": "Target: lab (harness-lab)",
+    "target:fain": "Target: fain (harness-fain)",
     "target:core": "Target: core",
 }
 

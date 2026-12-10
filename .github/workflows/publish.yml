@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
     inputs:
       target:
-        description: target alias (sandbox, core)
+        description: target alias (fain, core)
         required: true
         type: string
       issue:
