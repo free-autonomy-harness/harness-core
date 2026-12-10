@@ -49,7 +49,7 @@
 | `harness:needs-approval` | kernel PR ждёт ручного approve |
 | `harness:needs-labels` | не failure: guard ждёт `allow-deps` / `allow-tests` |
 | `harness:publish` | повтор publish для уже созданного PR; для continue-задачи используйте ручной `core / publish` с run_id |
-| `target:<alias>` | какой проект: например `fain`, `core` |
+| `target:<alias>` | какой проект (например `fain`, `core`); без лейбла/префикса target выбирает авто-triage по тексту задачи (CV144) — лейбл или `[alias]` в title это ручной override |
 
 Прогресс внутри issue — один комментарий «Harness: что происходит»
 (`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у каждого
@@ -298,7 +298,7 @@ Dry-run PR сами по себе не доказывают качество mer
 | Хроника (P4.1): создать `harness-chronicle`, поставить App, включить Pages | один раз | **API-возможно** через `manage / repo-new` (`template=leaf`); установка App — UI | `manage / repo-new` (`template=leaf`) → Install App на `harness-chronicle` (`contents: write`, `pull_requests: write`) → Pages | **сделано** (2026-12-08): репо создано, App установлен, Pages живёт — https://free-autonomy-harness.github.io/harness-chronicle/; PR #1 смержен, в дереве main `2026-12/2026-12-08.md` и `index.html` (CV117) |
 | Хроника: merge PR хроники | раньше — каждый день | **больше не ручной** — с 2026-12-08 автономный режим: cron ежечасно (`17 * * * *`), `sync --merge` мержит свой PR сам; при dirty — fail-soft (PR остаётся открытым, следующий прогон смержит) | Ничего делать не нужно. Если PR завис (fail-soft не сработал) — открыть PR в `harness-chronicle` (ветка `harness/chronicle`), проверить diff, смержить | **сделано** (CV121 = OK, commit `941b52a`) |
 | Запуск мета-редактора `core / harness-edit` | когда в память попал новый урок, который хочется превратить в правку харнеса | **не автоматизировано** — workflow поддерживает `workflow_dispatch` и `repository_dispatch`, но отправителя события типа `harness-edit` в коде нет (в репозиториях встречаются только `meta-review`, `verify-ref`, `verify-live`, `verify-patch`): живой прогон 2026-12-08 (CV122) был ручным запуском | Actions → `core / harness-edit` → Run workflow (`lesson_id`, `component`, `patch_file`/`inline_diff`) → дальше ревьюер и merger отработают сами | **не автоматизировано** (см. кандидат «авто-отправка dispatch после публикации урока») |
-| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в target-репо пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — задача `harness-core#54`: workflow `.github/workflows/news-update.yml` живёт в fain и добавляется harness-PR | **сделано** (правило записано в плане, нарушение откачено коммитом `8fe14a44c6`; задача #54 поставлена) |
+| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в target-репо пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — задача `harness-core#54`: workflow `.github/workflows/news-update.yml` живёт в fain и добавляется harness-PR | **сделано** (правило записано в плане, нарушение откачено коммитом `8fe14a44c6`; задача #54 **выполнена** — PR `harness-fain#5` смержен 2026-12-10 через `allow_guard_paths`, CV142) |
 
 ## Автоматизируемо — кандидаты
 

@@ -179,7 +179,9 @@ watchdog описан в `docs/architecture.md`.
 ## 8. Phase 0: dry-run
 
 1. `HARNESS_DRY_RUN=true` в `harness-core`.
-2. Создайте issue:
+2. Создайте issue (target можно не задавать — авто-triage определит его по
+   тексту задачи, CV144; `[<alias>]` в title или лейбл `target:<alias>` —
+   явный override):
    - title: `[<alias>] Add README`
    - labels: `harness:task`, `target:<alias>`
    - body:
