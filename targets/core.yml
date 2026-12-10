@@ -18,7 +18,6 @@ kernel_paths:
   - "scripts/notify.py"
   - "scripts/resume.py"
   - "scripts/usage.py"
-  - "scripts/import_tasks.py"
   - "scripts/bootstrap_labels.py"
   - "scripts/check_config.py"
 verify:
