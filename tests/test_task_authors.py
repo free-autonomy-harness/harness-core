@@ -32,10 +32,12 @@ class TaskAuthorsTest(unittest.TestCase):
         # Check it has the expected default labels for the task form
         self.assertIn("allow-deps", template)
         self.assertIn("allow-assets", template)
-        # Ручной выбор target должен предлагать живые target'ы, а не удалённый
-        # sandbox (владелец 2026-12-10: «доступны только core и sandbox»).
-        self.assertIn("fain", template)
-        self.assertIn("core", template)
+        # Target больше не выбирается руками в форме (владелец 2026-12-10):
+        # его определяет triage лёгкой моделью по тексту задачи. Ручной
+        # override — только префикс [alias] в title или лейбл target:<alias>.
+        self.assertNotIn("type: dropdown", template)
+        self.assertNotIn("id: target", template)
+        self.assertIn("triage", template)
         self.assertNotIn("sandbox", template)
 
 

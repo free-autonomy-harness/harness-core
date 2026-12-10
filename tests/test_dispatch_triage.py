@@ -316,6 +316,30 @@ class IssueTargetFromBodyTest(unittest.TestCase):
         self.assertIsNone(dispatch.issue_target_from_body({}))
 
 
+class TriageModelTest(unittest.TestCase):
+    def test_default_is_lightweight_nemotron(self) -> None:
+        # Самодетект target/лейблов — дешёвый вызов лёгкой модели, не agent chain.
+        self.assertEqual(
+            dispatch.DEFAULT_TRIAGE_MODEL,
+            "nvidia/nemotron-3.5-super-vl-120b-a12b",
+        )
+
+    def test_env_overrides_model(self) -> None:
+        seen = {}
+
+        def fake_call(text, *, model, api_key):
+            seen["model"] = model
+            return '{"action": "label", "target": "fain", "repo_name": "", "labels": []}'
+
+        with mock.patch.dict(os.environ, {
+            "NVIDIA_API_KEY": "k",
+            dispatch.TRIAGE_MODEL_ENV: "custom/model",
+        }), mock.patch.object(dispatch, "call_triage_model", side_effect=fake_call):
+            decision = dispatch._llm_triage("обновить ленту")
+        self.assertEqual(seen["model"], "custom/model")
+        self.assertEqual(decision["target"], "fain")
+
+
 class KnownTargetsTest(unittest.TestCase):
     def test_skips_disabled_and_invalid_manifests(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

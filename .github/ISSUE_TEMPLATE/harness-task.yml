@@ -1,19 +1,16 @@
 name: Harness task
-description: Одна задача для автономного harness
+description: Одна задача для автономного harness (target определяет triage по тексту)
 labels:
   - allow-deps
   - allow-assets
 body:
-  - type: dropdown
-    id: target
+  - type: markdown
     attributes:
-      label: Target
-      description: fain — лента новостей; core — сам харнес. Также можно префиксом [alias] в title или лейблом target:<alias>.
-      options:
-        - fain
-        - core
-    validations:
-      required: true
+      value: |
+        Target и нужные лейблы выбирает автоматический triage по тексту задачи
+        (лёгкая модель NVIDIA). Явный override при необходимости: префикс
+        `[alias]` в заголовке или лейбл `target:<alias>`. Задачи принимаются
+        только от участников/коллабораторов и доверенных ботов харнеса.
   - type: textarea
     id: details
     attributes:

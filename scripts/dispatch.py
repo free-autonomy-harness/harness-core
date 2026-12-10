@@ -448,7 +448,9 @@ def promote_subissues(api: GitHub, repo: str) -> list[int]:
 # фраза создания репо → LLM (строгий JSON, fail-soft) → clarify. НИКОГДА не
 # молчим: любой неуспех — вопрос оператору в issue, затем fail_issue.
 TRIAGE_MODEL_ENV = "HARNESS_TRIAGE_MODEL"
-DEFAULT_TRIAGE_MODEL = "nvidia/z-ai/glm-5.3-flash"
+# Лёгкая модель для самодетекта target/лейблов (решение владельца 2026-12-10):
+# один короткий JSON-вызов на ишью без явного target, без запуска агента.
+DEFAULT_TRIAGE_MODEL = "nvidia/nemotron-3.5-super-vl-120b-a12b"
 NVIDIA_TRIAGE_URL = "https://integrate.api.nvidia.com/v1/chat/completions"
 # Ответ triage — один маленький JSON: токенов нужно немного, лимит сдерживает
 # и стоимость, и попытку модели «расписать» решение вместо JSON.
@@ -898,7 +900,7 @@ def triage_issue(
     Порядок решения:
     1. Детерминированно: явная фраза создания репо в title/body → имя из
        markdown-кода, кавычек или голого `harness-<slug>`; модель не зовётся.
-    2. LLM (env HARNESS_TRIAGE_MODEL, default z-ai/glm-5.3-flash): строгий
+    2. LLM (env HARNESS_TRIAGE_MODEL, default nemotron-3.5-super-vl): строгий
        JSON {"action", "target", "repo_name", "labels"}; нет ключа/сети/
        валидного ответа — fail-soft к clarify.
     3. action=label: alias обязан резолвиться load_target() — тогда лейбл
