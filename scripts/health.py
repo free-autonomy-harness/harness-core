@@ -114,7 +114,9 @@ def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
         )
 
 
-DEFAULT_NEWS_STALE_MINUTES = 180
+# Живой факт 2026-12-11: часовой cron fain пропадает на часы; в 17:30
+# прошло 163 мин, но kick не сработал. Порог 90 мин — восстановление в пределах 1.5 ч.
+DEFAULT_NEWS_STALE_MINUTES = 90
 NEWS_WORKFLOW = "news-update.yml"
 NEWS_WORKFLOW_NAME = "Update news"
 

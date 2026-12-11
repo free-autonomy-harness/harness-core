@@ -28,16 +28,22 @@ class FakeGitHub:
 class NewsWatchdogTest(unittest.TestCase):
     now = datetime(2026, 12, 11, 14, 0, tzinfo=timezone.utc)
 
-    def run_watchdog(self, api: FakeGitHub, **kwargs):
-        with mock.patch.dict(
-            health.os.environ,
-            {
-                "NEWS_WATCHDOG": "1",
-                "NEWS_REPO": "owner/fain",
-                "NEWS_BRANCH": "main",
-            },
-            clear=False,
-        ):
+    def run_watchdog(
+        self,
+        api: FakeGitHub,
+        *,
+        env_overrides: dict[str, str] | None = None,
+        **kwargs,
+    ):
+        env = {
+            "NEWS_WATCHDOG": "1",
+            "NEWS_REPO": "owner/fain",
+            "NEWS_BRANCH": "main",
+            "NEWS_STALE_MINUTES": "",
+        }
+        if env_overrides:
+            env.update(env_overrides)
+        with mock.patch.dict(health.os.environ, env, clear=False):
             return health.news_watchdog(api, now=self.now, **kwargs)
 
     def test_stale_successful_run_kicks_exactly_once(self) -> None:
@@ -47,12 +53,12 @@ class NewsWatchdogTest(unittest.TestCase):
                     "name": "Update news",
                     "status": "completed",
                     "conclusion": "success",
-                    "updated_at": "2026-12-11T10:00:00Z",
+                    "updated_at": "2026-12-11T12:00:00Z",
                 }
             ]
         )
 
-        result = self.run_watchdog(api, stale_minutes=180)
+        result = self.run_watchdog(api)
 
         self.assertIn("stale → kicked", result or "")
         self.assertEqual(
@@ -72,7 +78,46 @@ class NewsWatchdogTest(unittest.TestCase):
             ]
         )
 
-        result = self.run_watchdog(api, stale_minutes=180)
+        result = self.run_watchdog(api)
+
+        self.assertIsNone(result)
+        self.assertEqual(api.dispatches, [])
+
+    def test_default_threshold_is_ninety_minutes(self) -> None:
+        self.assertEqual(health.DEFAULT_NEWS_STALE_MINUTES, 90)
+
+    def test_default_threshold_kicks_after_ninety_one_minutes(self) -> None:
+        api = FakeGitHub(
+            [
+                {
+                    "name": "Update news",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "updated_at": "2026-12-11T12:29:00Z",
+                }
+            ]
+        )
+
+        result = self.run_watchdog(api)
+
+        self.assertIn("stale → kicked", result or "")
+        self.assertEqual(len(api.dispatches), 1)
+
+    def test_news_stale_minutes_environment_override_still_works(self) -> None:
+        api = FakeGitHub(
+            [
+                {
+                    "name": "Update news",
+                    "status": "completed",
+                    "conclusion": "success",
+                    "updated_at": "2026-12-11T12:29:00Z",
+                }
+            ]
+        )
+
+        # The default threshold is 90 minutes, but an explicit override is
+        # still honored by the watchdog.
+        result = self.run_watchdog(api, env_overrides={"NEWS_STALE_MINUTES": "120"})
 
         self.assertIsNone(result)
         self.assertEqual(api.dispatches, [])
@@ -91,7 +136,7 @@ class NewsWatchdogTest(unittest.TestCase):
                     ]
                 )
 
-                result = self.run_watchdog(api, stale_minutes=180)
+                result = self.run_watchdog(api)
 
                 self.assertIn("active news-update run", result or "")
                 self.assertEqual(api.dispatches, [])
@@ -114,7 +159,7 @@ class NewsWatchdogTest(unittest.TestCase):
             ]
         )
 
-        self.run_watchdog(api, stale_minutes=180)
+        self.run_watchdog(api)
 
         self.assertEqual(len(api.dispatches), 1)
 
@@ -125,7 +170,7 @@ class NewsWatchdogTest(unittest.TestCase):
                     error=GitHubError(status, "denied", "https://api.github.com/test")
                 )
 
-                result = self.run_watchdog(api, stale_minutes=180)
+                result = self.run_watchdog(api)
 
                 self.assertIn("warning", result or "")
                 self.assertIn(str(status), result or "")
@@ -170,7 +215,7 @@ class NewsWatchdogTest(unittest.TestCase):
 
                 api.dispatch_workflow = fail_dispatch  # type: ignore[method-assign]
 
-                result = self.run_watchdog(api, stale_minutes=180)
+                result = self.run_watchdog(api)
 
                 self.assertIn("dispatch failed", result or "")
                 self.assertIn(str(status), result or "")
