@@ -1,0 +1,51 @@
+# Отдельный лист P4/P6: Telegram FAH-инфлюенсер (посты в канал от имени FAH).
+# Репозиторий ещё не создан: манифест подготовлен к созданию через
+# `manage / repo-new` (template=leaf, public, auto_init → ветка main с README,
+# без первого issue и target-лейблов на этапе bootstrap). Лист не target
+# очереди задач сам по себе, но манифест валиден для verify, чтобы PR'ы
+# харнеса в fah-influencer проходили fail-closed проверки.
+alias: influencer
+repo: free-autonomy-harness/fah-influencer
+branch: main
+auto_labels:
+  - allow-tests
+# Python-коннектор без node-профиля: проверки задаются явно ниже.
+# require_native_ci: leaf создаётся пустым (только README), CI появится
+# вместе с кодом; require_external_verify: лист не деплоится на Pages.
+require_native_ci: false
+require_external_verify: false
+verify:
+  - name: readme-exists
+    run: test -s README.md
+    timeout_seconds: 60
+  # Python-коннектор: тесты в tests/. На пустом репо (нет tests/) команда
+  # падает — fail-closed до появления кода коннектора.
+  - name: connector-tests
+    run: python3 -m unittest discover -s tests -q
+    timeout_seconds: 180
+  - name: no-generated-artifacts
+    run: |
+      test ! -d __pycache__
+      test ! -d tests/__pycache__
+      test ! -d .pytest_cache
+      test ! -d dist
+      test ! -d build
+    timeout_seconds: 60
+  # Клиентские секреты: репо — серверный Python-коннектор, клиентского JS
+  # быть не должно; любые обращения к секретам из клиентского кода/бандла — fail.
+  - name: no-client-secrets
+    run: |
+      if grep -RInE 'import\.meta\.env\.[A-Z_]*(KEY|TOKEN|SECRET)|VITE_[A-Z_]*(KEY|TOKEN|SECRET)' \
+        --include='*.js' --include='*.jsx' --include='*.ts' --include='*.tsx' --include='*.html' --include='*.mjs' \
+        --exclude-dir=.git --exclude-dir=node_modules --exclude-dir=dist \
+        --exclude-dir=build --exclude-dir=coverage . ; then
+        echo "client-side secret reference found"; exit 1
+      fi
+    timeout_seconds: 60
+  - name: no-hardcoded-secrets
+    run: |
+      if grep -RInE '(TELEGRAM|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*(KEY|TOKEN|SECRET)[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_-]{16,}' \
+        --exclude-dir=.git --exclude-dir=__pycache__ . ; then
+        echo "hardcoded secret found"; exit 1
+      fi
+    timeout_seconds: 60

@@ -63,6 +63,43 @@ class TargetsTest(unittest.TestCase):
         )
         self.assertEqual(load_target("lab")["profile"], "node-app")
 
+    def test_influencer_manifest(self) -> None:
+        # Leaf-модуль Telegram FAH-инфлюенсера: репо fah-influencer создаётся
+        # через manage / repo-new (template=leaf); манифест fail-closed.
+        manifest = load_target("influencer")
+        self.assertEqual(manifest["alias"], "influencer")
+        self.assertEqual(manifest["repo"], "free-autonomy-harness/fah-influencer")
+        self.assertEqual(manifest["branch"], "main")
+        self.assertEqual(manifest["auto_labels"], ["allow-tests"])
+        self.assertFalse(manifest["require_native_ci"])
+        self.assertFalse(manifest["require_external_verify"])
+        # Не node-app/static-site: профиль и Pages-деплой не задаются.
+        self.assertEqual(manifest["profile"], "")
+        self.assertEqual(manifest["profiles"], [])
+        self.assertNotIn("deployment", manifest)
+        verify_names = [check["name"] for check in manifest["verify"]]
+        self.assertEqual(
+            verify_names,
+            [
+                "readme-exists",
+                "connector-tests",
+                "no-generated-artifacts",
+                "no-client-secrets",
+                "no-hardcoded-secrets",
+            ],
+        )
+        for check in manifest["verify"]:
+            self.assertGreaterEqual(check["timeout_seconds"], 60)
+            self.assertTrue(check["run"].strip())
+        # Коннектор-тесты — fail-closed: без tests/ команда падает.
+        connector = next(c for c in manifest["verify"] if c["name"] == "connector-tests")
+        self.assertIn("unittest discover -s tests", connector["run"])
+        # Лейбл target:influencer зарегистрирован в bootstrap_labels.
+        from scripts import bootstrap_labels
+
+        self.assertIn("target:influencer", bootstrap_labels.LABELS)
+        self.assertIn("fah-influencer", bootstrap_labels.LABELS["target:influencer"])
+
     def test_core_kernel_paths(self) -> None:
         manifest = load_target("core")
         self.assertIn("guard/", manifest["kernel_paths"])

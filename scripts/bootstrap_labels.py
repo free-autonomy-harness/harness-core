@@ -32,6 +32,7 @@ LABELS = {
     "target:fain": "Target: fain",
     "target:console": "Target: console (harness-console)",
     "target:integrations": "Target: integrations (fah-connection)",
+    "target:influencer": "Target: influencer (fah-influencer)",
     "target:core": "Target: core",
 }
 
