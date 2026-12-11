@@ -164,6 +164,26 @@ fail-closed шаги ревьюера и merger'а.
 `news-update.yml` читает `secrets.NVIDIA_API_KEY`; без ключа fail-soft — пост уходит
 без секции 🤖, живой анализ ждёт заводки секрета).
 
+### Influencer
+
+Leaf-проект `influencer` (репо `free-autonomy-harness/influencer`) — Telegram
+FAH-инфлюенсер: 3 поста/день плюс ответы на replies в канале. Это отдельный
+пользовательский проект, **не** `fah-connection` и **не** fain. Репо создано
+через `manage / repo-new` 2026-12-11 (issue харнеса #84);
+target-манифест в core добавляет Inkling — **in-flight, merge не утверждать**.
+
+Ручные шаги владельца:
+- завести в репо `influencer` секреты **`TELEGRAM_BOT_TOKEN`** и
+  **`TELEGRAM_CHAT_ID`** (названия как в fain);
+- добавить бота админом канала Telegram.
+
+Правило: не трогать fain и существующий fain TG-канал; секреты только через
+env/secrets репозитория; модуль `influencer` отключается независимо от
+остального.
+
+Статус: **не сделано / в работе** — в `influencer` ещё нет кода, секреты
+владельца не заведены.
+
 ## 4. Живой A/B P1.3
 
 Как устроен (факт 2026-12-06/07, `HARNESS_RECOVERY_AND_MEMORY_PLAN.md`, P1.3):
