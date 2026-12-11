@@ -40,6 +40,13 @@ deny_content_patterns:
   - 'VITE_[A-Z_]*(KEY|TOKEN|SECRET)'
   - '(process\.env|import\.meta\.env)\.[A-Z_]*(NVIDIA|OPENAI|ANTHROPIC)[A-Z_]*(KEY|TOKEN)'
 
+# Серверные Node-скрипты и тесты могут читать секреты из env; реальные
+# значения по-прежнему ловит gitleaks.
+content_scan_exclude_paths:
+  - "scripts/**"
+  - "test/**"
+  - "tests/**"
+
 # Требуют label allow-tests.
 protected_tests:
   - "tests/**"

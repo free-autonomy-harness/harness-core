@@ -202,6 +202,35 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("client-side secret" in v for v in report["violations"]))
 
+    def test_server_node_script_may_read_secret_from_env(self) -> None:
+        scripts = self.repo / "scripts"
+        scripts.mkdir()
+        (scripts / "update_news.mjs").write_text(
+            "const apiKey = process.env.NVIDIA_API_KEY;\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertTrue(report["ok"], report["violations"])
+
+    def test_client_script_may_not_read_secret_from_env(self) -> None:
+        js = self.repo / "js"
+        js.mkdir()
+        (js / "main.js").write_text(
+            "const apiKey = process.env.NVIDIA_API_KEY;\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("client-side secret" in v for v in report["violations"]))
+
+    def test_client_source_may_not_expose_vite_secret(self) -> None:
+        src = self.repo / "src"
+        src.mkdir()
+        (src / "App.tsx").write_text(
+            "const apiKey = import.meta.env.VITE_NVIDIA_API_KEY;\n", encoding="utf-8"
+        )
+        report = self.run_guard()
+        self.assertFalse(report["ok"])
+        self.assertTrue(any("client-side secret" in v for v in report["violations"]))
+
     def test_rename_of_denied_path_is_detected(self) -> None:
         workflows = self.repo / ".github" / "workflows"
         workflows.mkdir(parents=True)

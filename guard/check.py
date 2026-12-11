@@ -104,19 +104,54 @@ def numstat(repo: Path) -> tuple[dict[str, tuple[int | None, int | None]], int]:
     return stats, total
 
 
-def added_lines(patch_path: Path | None) -> list[str]:
-    """Строки, добавленные патчем (без заголовков diff)."""
+def _diff_target_path(header: str) -> str | None:
+    """Извлечь путь назначения из заголовка `+++ b/path` unified diff."""
+    value = header.rstrip("\r")
+    if value == "/dev/null":
+        return None
+    # Старые unified diff могут дописывать timestamp через tab.
+    value = value.split("\t", 1)[0]
+    if value.startswith("b/"):
+        return value[2:]
+    if value.startswith("a/"):
+        return value[2:]
+    # Необычные пути Git цитирует. Их нельзя надёжно разобрать здесь, поэтому
+    # такие строки сканируются без исключения (fail closed).
+    return None
+
+
+def added_lines_with_paths(patch_path: Path | None) -> list[tuple[str | None, str]]:
+    """Добавленные строки патча вместе с путём файла-источника."""
     if not patch_path or not patch_path.exists():
         return []
-    lines: list[str] = []
+    result: list[tuple[str | None, str]] = []
+    current_path: str | None = None
+    in_hunk = False
     for line in patch_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        if line.startswith("diff --git "):
+            current_path = None
+            in_hunk = False
+            continue
+        # `+++ b/file` — заголовок только до первого hunk. Внутри hunk такая
+        # строка уже является добавленным содержимым исходника.
+        if not in_hunk and line.startswith("+++ "):
+            current_path = _diff_target_path(line[4:])
+            continue
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
         # Заголовки diff — `+++ b/file` / `+++/dev/null`; добавленная строка
         # исходника, начинающаяся с `++`, даёт diff-строку `+++...` без пробела.
         if line.startswith("+") and not (
             line.startswith("+++ ") or line == "+++/dev/null"
         ):
-            lines.append(line[1:])
-    return lines
+            result.append((current_path, line[1:]))
+    return result
+
+
+def added_lines(patch_path: Path | None) -> list[str]:
+    """Строки, добавленные патчем (без заголовков diff)."""
+    return [line for _, line in added_lines_with_paths(patch_path)]
 
 
 def gitleaks(repo: Path) -> list[str]:
@@ -218,13 +253,16 @@ def check(
             approval_paths.append(path)
 
     patterns = [str(p) for p in rules.get("deny_content_patterns", []) if str(p).strip()]
+    content_scan_exclude_paths = list(rules.get("content_scan_exclude_paths", []) or [])
     if patterns and patch_path:
         try:
             compiled = [(p, re.compile(p)) for p in patterns]
         except re.error as exc:
             violations.append(f"invalid deny_content_patterns: {exc}")
         else:
-            for line in added_lines(patch_path):
+            for path, line in added_lines_with_paths(patch_path):
+                if path is not None and matches_any(path, content_scan_exclude_paths):
+                    continue
                 for source, regex in compiled:
                     if regex.search(line):
                         violations.append(f"client-side secret pattern: {source}")
