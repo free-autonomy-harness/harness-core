@@ -298,7 +298,7 @@ Dry-run PR сами по себе не доказывают качество mer
 | Переменная `HARNESS_OPERATOR` (manage-settings, repo или org) | перед первым живым прогоном мета-редактора | **не автоматизировано** — actor-гейт намеренно fail-closed: значение = логин человека, которому разрешён ручной запуск merger'а | `manage-settings` → Settings → Variables → `HARNESS_OPERATOR` = ваш логин GitHub. Не задана или не совпала — красный шаг без merge | **сделано** (2026-12-08, значение `beassaf01`) |
 | Переменная `REVIEW_MODEL` (harness-verify + manage-settings) | если ревьюер не отвечает (пустой ответ модели, 429) | **не автоматизировано** — выбор модели ревьюера в переменной репозитория; харнес не переключает её сам | `harness-verify`/`manage-settings` → Settings → Variables → `REVIEW_MODEL` = `nvidia/<model>` | **сделано** (2026-12-08: выставлен `minimaxai/minimax-m3.1-flash` — на kimi ревьюер возвращал «NVIDIA API returned an empty answer») |
 | Kill switch `HARNESS_META_EDIT_PAUSE` | вето на любые merge мета-правок; снятие паузы | **сознательное ручное действие** (не баг автоматизации): значение `true` в manage-settings или в целевом репо запрещает `manage / harness-edit-merge` сливать PR; строгие значения только `true`/`false`, всё прочее = пауза | `manage-settings` (и/или целевой репо) → Variables → `HARNESS_META_EDIT_PAUSE` = `true`; снятие = `false` или удаление переменной | **сделано** (не задана = не на паузе; чтение с ошибкой = merge запрещён) |
-| Ручной approve kernel PR (`harness:needs-approval`) | PR в `core`, затрагивающий kernel-пути (`guard/`, `verify/`, `publish/`, `.github/`, `targets/`, `scripts/common.py`, `scripts/dispatch.py`, `scripts/notify.py`, `scripts/resume.py`, `scripts/usage.py`, `scripts/bootstrap_labels.py`, `scripts/check_config.py`) или `.github/workflows/**` | **сознательное ручное действие** по конструкции guard: такие PR не мержатся авто-merge'ем, `core/publish` останавливается и ставит `harness:needs-approval` | Открыть PR в `core` → проверить diff → merge вручную → закрыть issue (лейбл `harness:needs-approval` снимает publish в своём merge-пути; при ручном merge он остаётся на закрытой issue) | **сделано** (механизм живой; частота — по мере правок core) |
+| Kernel PR в core (`harness/issue-*`) | PR в `core`, затрагивающий kernel-пути (`guard/`, `verify/`, `publish/`, `.github/`, `targets/`, `scripts/common.py`, …) или `.github/workflows/**` | **по умолчанию ручного действия не нужно**: `core/publish` dispatch'ит `meta-review` (независимый AI-ревьюер, harness-verify) и `manage / kernel-merge` (`manage-settings`) — PR мержится автоматически, если вердикт ревьюера = success (check run `meta-review` на head SHA, App ревьюера) и все гейты зелёные (`harness/verify` + `external/verify` + нативный `test`, без immune-путей, kill switches выключены). `HARNESS_KERNEL_AUTO_MERGE=false` — отключить; fallback при недоступности контура — `harness:needs-approval` (ручной merge, шаги прежние) | Не требуется (контур отрабатывает сам). Вмешательство: PR остаётся открытым → смотрите check run `meta-review` и комментарий merger'а; при нужде — ручной merge как раньше | **сделано (код)**; живой прогон контура впереди (PR core#59 — первый кандидат, отправлен на meta-review 2026-12-11) |
 | `core / resume` | после глобальной паузы (`HARNESS_PAUSED=true`) или серии блокировок | **не автоматизировано** — действие глобальное (снимает паузу, сбрасывает счётчики, возвращает failed/blocked/dry-run в очередь), решение «сейчас чинить всё» — за владельцем | Actions → `core / resume` → Run workflow. Перед запуском: понимать, что это снимает `HARNESS_DRY_RUN=false` глобально | **сделано** (инструмент есть; вызывается по факту сбоя) |
 | `/harness retry` в issue | после падения задачи (`harness:failed`) | **не автоматизировано** — команда в issue от автора-участника org; решение «повторить» за владельцем | Комментарий `/harness retry` в issue задачи (или добавить лейбл `harness:task` вручную). Внимание: в dry-run-состоянии команда игнорируется — там нужен `core / resume` | **сделано** (команда разбирается в `core/scripts/dispatch.py`) |
 | Лейблы `allow-tests` / `allow-deps` (`harness:needs-labels`) | guard требует явного разрешения менять тесты/зависимости | **не автоматизировано** — это разовое решение по конкретному патчу; манифест target может разрешить заранее через `auto_labels` (для fain — `allow-tests`/`allow-assets`), иначе лейбл ставит оператор | Добавить нужный лейбл в issue → повторить `core / publish` с тем же `run_id` | **сделано** (живой пример: fain — publish `47895214928` потребовал `allow-deps`) |
@@ -358,12 +358,19 @@ Dry-run PR сами по себе не доказывают качество mer
 - [x] авто — мета-правки Harness²: ревьюер-модель (approve/reject) и merger
   работают без человека (CV122), хроника мержит свой PR сама (CV121,
   cron ежечасно + `sync --merge`).
-- [ ] ручное — approve kernel-PR в core (`harness:needs-approval`): guard
-  сознательно не даёт авто-merge защищённых путей (`core/targets/core.yml`,
-  `.github/workflows/**`) — это право вето владельца. Гипотеза: не
-  автоматизировать сам approve; ослабить частоту — пересмотром списка
-  kernel-путей (например, доки в kernel-путях мержить авто), но только
-  отдельной задачей с явным решением владельца.
+- [x] авто — kernel-PR в core: `core/publish` dispatch'ит `meta-review`
+  (независимый AI-ревьюер, harness-verify; ревьюер вне контура агента) и
+  `manage / kernel-merge` (`manage-settings`, доверенный мерджер). Merge
+  только при зелёном `meta-review` на head SHA (App ревьюера), зелёных
+  `harness/verify` + `external/verify` + нативном `test`, без immune-путей
+  (`manage-settings/`, `verify/`) и с выключенными kill switches; rebase —
+  один, с полным перезапуском гейтов и свежим вердиктом на новом head SHA.
+  Выключатель: `HARNESS_KERNEL_AUTO_MERGE=false`. Fallback при недоступности
+  контура (нет `VERIFY_REPO`/`VERIFY_TOKEN`/`MANAGE_TOKEN` или dispatch не
+  ушёл) — прежний `harness:needs-approval`. Гипотеза 2026-12-10 «не
+  автоматизировать сам approve» пересмотрена владельцем 2026-12-11:
+  автоматизируется не approve, а независимое ревью + доверенный merge.
+  Живой прогон впереди; `PR core#59` — первый кандидат.
 - [ ] ручное — merge dry-run PR (`HARNESS_DRY_RUN`): решение «этот PR
   годится» принимает оператор (`core / publish` с `force_merge=true`),
   `core / resume` PR не мержит. Гипотеза: авто-merge dry-run PR после

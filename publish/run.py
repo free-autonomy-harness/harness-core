@@ -579,6 +579,148 @@ def record_approval(
     # Approve — не успешное завершение задачи: счётчик ошибок не сбрасываем.
 
 
+def kernel_auto_merge_enabled() -> bool:
+    """HARNESS_KERNEL_AUTO_MERGE: по умолчанию включён; пустое/мусор — default."""
+    raw = env("HARNESS_KERNEL_AUTO_MERGE", "true").strip().lower()
+    if not raw:
+        return True
+    return raw in {"1", "true", "yes", "on"}
+
+
+def dispatch_kernel_merge(
+    core: GitHub,
+    target_api: GitHub,
+    issue_repo: str,
+    issue_number: int,
+    *,
+    target_repo: str,
+    pr: dict[str, Any],
+    head: str,
+    approval_paths: list[str],
+    run_url: str | None,
+) -> bool:
+    """Dispatch независимого AI-review и доверенного merge вместо ручного approve.
+
+    Два события:
+      1. `meta-review` в harness-verify (payload: repo/pr/head_sha) —
+         check run `meta-review` на head SHA ставит независимый ревьюер;
+      2. `kernel-merge` в manage-settings (payload: repo/pr/head_sha/issue) —
+         доверенный мерджер сливает PR только при зелёных гейтах
+         (review success от App ревьюера, harness/verify + external/verify +
+         native `test`, immune-пути, kill switches).
+
+    Возвращает True, если оба dispatch'а отправлены. Иначе False — вызывающий
+    код обязан откатиться к record_approval (needs-approval), чтобы контур
+    не завис молча.
+    """
+    verify_repo = env("VERIFY_REPO").strip()
+    verify_token = env("VERIFY_TOKEN").strip()
+    manage_repo = env("HARNESS_MANAGE_REPO").strip() or (
+        f"{target_repo.split('/', 1)[0]}/manage-settings"
+    )
+    manage_token = env("MANAGE_TOKEN").strip()
+    missing = [
+        name
+        for name, value in (
+            ("VERIFY_REPO", verify_repo),
+            ("VERIFY_TOKEN", verify_token),
+            ("MANAGE_TOKEN", manage_token),
+        )
+        if not value
+    ]
+    if missing:
+        log(
+            "kernel auto-merge отключён: не заданы "
+            + ", ".join(missing)
+            + " — fallback на needs-approval"
+        )
+        return False
+
+    pr_number = int(pr["number"])
+    pr_url = str(pr.get("html_url") or "")
+    head_sha = str(head)
+    try:
+        GitHub(verify_token).post(
+            f"/repos/{verify_repo}/dispatches",
+            {
+                "event_type": "meta-review",
+                "client_payload": {
+                    "repo": target_repo,
+                    "pr": pr_number,
+                    "head_sha": head_sha,
+                },
+            },
+        )
+        log(f"meta-review dispatched: {verify_repo} for {target_repo}#{pr_number} @ {head_sha[:12]}")
+    except Exception as exc:  # noqa: BLE001 — dispatch не должен ронять publish
+        log(f"cannot dispatch meta-review for {target_repo}#{pr_number}: {exc}")
+        return False
+    try:
+        GitHub(manage_token).post(
+            f"/repos/{manage_repo}/dispatches",
+            {
+                "event_type": "kernel-merge",
+                "client_payload": {
+                    "repo": target_repo,
+                    "pr": pr_number,
+                    "head_sha": head_sha,
+                    "issue": issue_number,
+                    "issue_repo": issue_repo,
+                },
+            },
+        )
+        log(f"kernel-merge dispatched: {manage_repo} for {target_repo}#{pr_number} @ {head_sha[:12]}")
+    except Exception as exc:  # noqa: BLE001 — dispatch не должен ронять publish
+        log(f"cannot dispatch kernel-merge for {target_repo}#{pr_number}: {exc}")
+        return False
+
+    paths = "\n".join(f"- `{p}`" for p in approval_paths) or "- (не определены)"
+    body = (
+        "## Harness: kernel PR — независимый AI review → trusted merge\n\n"
+        f"PR: {pr_url}\n\n"
+        "Патч затрагивает kernel-пути core:\n"
+        f"{paths}\n\n"
+        "Вместо ручного approve запущен контур:\n"
+        "1. `verify / meta-review` — независимый AI-ревьюер ставит check run "
+        "`meta-review` на head SHA (дифф против задачи из issue, immune-пути запрещены);\n"
+        "2. `manage / kernel-merge` — доверенный мерджер: сольёт PR только при "
+        "`meta-review` = success от App ревьюера, зелёных `harness/verify` + "
+        "`external/verify` + нативном `test`, отсутствии immune-путей и "
+        "выключенных kill switch (`HARNESS_META_EDIT_PAUSE` / `HARNESS_PAUSED`).\n\n"
+        "Ручной merge не требуется. Если ревью отклонит PR или гейт не пройдёт — "
+        "PR останется открытым, причина будет в check run / комментарии в PR."
+    )
+    if run_url:
+        body += f"\n\nRun: {run_url}"
+    try:
+        core.comment(issue_repo, issue_number, body)
+        for label in ("harness:active", "harness:task", "harness:continue", "harness:dry-run", "harness:needs-labels"):
+            core.remove_label(issue_repo, issue_number, label)
+    except HarnessError as exc:
+        log(f"cannot comment kernel merge dispatch on issue: {exc}")
+    try:
+        target_api.post(
+            f"/repos/{target_repo}/issues/{pr_number}/comments",
+            {
+                "body": (
+                    "kernel PR: запущен независимый AI review → trusted merge "
+                    "(`verify / meta-review` + `manage / kernel-merge`). "
+                    "Ручной merge не требуется; статус — в check run `meta-review`."
+                )
+            },
+        )
+    except Exception as exc:  # noqa: BLE001 — комментарий в PR не критичен
+        log(f"cannot comment kernel merge dispatch on PR: {exc}")
+    upsert_progress(
+        core,
+        issue_repo,
+        issue_number,
+        merge={"state": "running", "detail": "независимый AI review → trusted merge"},
+        done={"state": "running", "detail": "kernel PR: ждём ревью и доверенный merge"},
+    )
+    return True
+
+
 def post_state(
     core: GitHub,
     repo: str,
@@ -1455,6 +1597,20 @@ def publish(args: argparse.Namespace) -> int:
             return 0
 
         if guard_report.get("requires_approval"):
+            if kernel_auto_merge_enabled() and dispatch_kernel_merge(
+                core,
+                target_api,
+                issue_repo,
+                args.issue,
+                target_repo=target_repo,
+                pr=pr,
+                head=head,
+                approval_paths=list(guard_report.get("approval_paths", [])),
+                run_url=publish_url,
+            ):
+                return 0
+            # Fallback: kernel auto-merge отключён или dispatch не удался —
+            # контур не должен зависать молча.
             record_approval(
                 core,
                 issue_repo,

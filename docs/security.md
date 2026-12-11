@@ -57,7 +57,12 @@
   - max 300 файлов / 2 МБ патча / 20k строк;
   - gitleaks по дереву (v8.30.1 в publish workflow);
 - gitleaks в `work/agent` (ранний скан workspace до artifact);
-  - kernel paths core -> `requires_approval`, PR без auto-merge.
+  - kernel paths core -> `requires_approval`: publish dispatch'ит независимый AI-review
+    (`meta-review` в harness-verify) и `manage / kernel-merge` (`manage-settings`) —
+    merge только при зелёных гейтах (вердикт App ревьюера, `harness/verify` +
+    `external/verify` + нативный `test`, без immune-путей `manage-settings/`/`verify/`,
+    kill switches `HARNESS_META_EDIT_PAUSE`/`HARNESS_PAUSED` выключены); при недоступности
+    контура — fallback на `harness:needs-approval`. Выключатель: `HARNESS_KERNEL_AUTO_MERGE=false`.
 
 ## Ключи моделей
 

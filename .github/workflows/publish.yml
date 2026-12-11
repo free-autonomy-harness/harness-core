@@ -84,6 +84,35 @@ jobs:
           repositories: ${{ steps.verify.outputs.name }}
           # repository_dispatch требует Contents: write (одних Actions недостаточно).
           permission-contents: write
+
+      # Токен на manage-settings для dispatch `kernel-merge` (ядро: kernel PRs).
+      # continue-on-error: если App не установлен на manage-settings или токен
+      # не создался — publish не падает, а publish/run.py откатывается на
+      # needs-approval (fail-soft для владельца, а не красный прогон).
+      - name: Manage repo name
+        id: manage
+        env:
+          MANAGE_REPO: ${{ vars.HARNESS_MANAGE_REPO }}
+        run: |
+          repo="${MANAGE_REPO:-${{ github.repository_owner }}/manage-settings}"
+          case "$repo" in
+            */*) ;;
+            *) echo "HARNESS_MANAGE_REPO must be owner/name, got $repo" >&2; exit 1 ;;
+          esac
+          echo "repo=$repo" >> "$GITHUB_OUTPUT"
+          echo "name=${repo##*/}" >> "$GITHUB_OUTPUT"
+
+      - name: Manage token (dispatch kernel-merge)
+        id: manage-token
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ steps.manage.outputs.name }}
+          # repository_dispatch требует Contents: write (одних Actions недостаточно).
+          permission-contents: write
           permission-actions: write
 
       - name: Core token (issues, variables)
@@ -150,6 +179,9 @@ jobs:
           WORK_REPO: ${{ inputs.work_repo }}
           VERIFY_REPO: ${{ vars.HARNESS_VERIFY_REPO }}
           VERIFY_TOKEN: ${{ steps.verify-token.outputs.token }}
+          MANAGE_REPO: ${{ steps.manage.outputs.repo }}
+          MANAGE_TOKEN: ${{ steps.manage-token.outputs.token }}
+          HARNESS_KERNEL_AUTO_MERGE: ${{ vars.HARNESS_KERNEL_AUTO_MERGE }}
           WORK_RUN_URL: ${{ github.server_url }}/${{ inputs.work_repo }}/actions/runs/${{ inputs.run_id }}
           PUBLISH_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           VERIFY_WAIT_SECONDS: "2400"

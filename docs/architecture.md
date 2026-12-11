@@ -85,7 +85,9 @@
      `core/dispatch`. Ранний label-event видит active и выходит, поэтому следующий
      прогон не стартует до готовности state; cron остаётся резервным wake-up;
    - dry-run: PR без merge (`force_merge=true` обходит);
-   - kernel core: PR + `harness:needs-approval`, без merge;
+   - kernel core: PR → независимый AI review (`meta-review` в harness-verify) →
+     доверенный merge (`manage / kernel-merge`); при недоступности контура —
+     fallback на `harness:needs-approval` (ручной merge);
    - иначе wait CI -> squash merge -> post-merge verify -> post-deploy gate;
    - post-deploy gate (`publish/deploy.py`, только при `deployment` в манифесте
      target): ждать Actions deployment на `merge_sha` (имена workflow из
