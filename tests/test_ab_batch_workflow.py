@@ -39,6 +39,7 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertEqual(inputs["target"]["default"], "fain")
         self.assertEqual(str(inputs["max_pairs"]["default"]), "1")
         self.assertIs(inputs["dry_run"]["default"], True)
+        self.assertIs(inputs["create_issues"]["default"], False)
         self.assertTrue(inputs["confirm"]["required"])
 
     def test_confirm_gate_fails_fast_before_checkout_and_tokens(self) -> None:
@@ -78,6 +79,7 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertEqual(env["TARGET"], "${{ inputs.target }}")
         self.assertEqual(env["MAX_PAIRS"], "${{ inputs.max_pairs }}")
         self.assertEqual(env["DRY_RUN"], "${{ inputs.dry_run }}")
+        self.assertEqual(env["CREATE_ISSUES"], "${{ inputs.create_issues }}")
         run = step["run"]
         self.assertIn("python scripts/ab_batch.py", run)
         self.assertIn("--pairs-file", run)
@@ -85,6 +87,8 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertIn("--dry-run", run)
         self.assertIn("--no-dry-run", run)
         self.assertIn("--max-pairs", run)
+        self.assertIn("--create-issues", run)
+        self.assertIn('CREATE_ISSUES" = "true" ] && [ -n "$PAIRS"', run)
 
     def test_single_ab_batch_invocation(self) -> None:
         invocations = sum(

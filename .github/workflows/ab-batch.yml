@@ -44,6 +44,11 @@ on:
         required: false
         type: boolean
         default: true
+      create_issues:
+        description: "Создать/переиспользовать issue для new_pairs манифеста (без harness:task, без дублей)"
+        required: false
+        type: boolean
+        default: false
       confirm:
         description: "Обязательное подтверждение: впишите run-ab"
         required: true
@@ -121,10 +126,15 @@ jobs:
           TARGET: ${{ inputs.target }}
           MAX_PAIRS: ${{ inputs.max_pairs }}
           DRY_RUN: ${{ inputs.dry_run }}
+          CREATE_ISSUES: ${{ inputs.create_issues }}
         run: |
           set -euo pipefail
           if ! [[ "$MAX_PAIRS" =~ ^[0-9]+$ ]]; then
             echo "max_pairs должен быть неотрицательным целым, получено: $MAX_PAIRS" >&2
+            exit 1
+          fi
+          if [ "$CREATE_ISSUES" = "true" ] && [ -n "$PAIRS" ]; then
+            echo "create_issues применяется к new_pairs из pairs_file и несовместим с override pairs" >&2
             exit 1
           fi
           args=(--model-route "$MODEL_ROUTE" --target "$TARGET" --max-pairs "$MAX_PAIRS" --report ab_batch_report.json)
@@ -137,6 +147,9 @@ jobs:
             args+=(--dry-run)
           else
             args+=(--no-dry-run)
+          fi
+          if [ "$CREATE_ISSUES" = "true" ]; then
+            args+=(--create-issues)
           fi
           python scripts/ab_batch.py "${args[@]}" 2>&1 | tee ab_batch.log
 
