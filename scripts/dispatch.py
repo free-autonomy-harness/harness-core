@@ -340,15 +340,30 @@ def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
                 fresh.append(item)
 
     applied = 0
+    failed_ids: list[int] = []
     for comment in sorted(fresh, key=lambda item: int(item.get("id") or 0)):
         try:
             if apply_scanned_comment(api, core_repo, comment):
                 applied += 1
         except (GitHubError, HarnessError) as exc:
-            log(f"comment rescue: комментарий {comment.get('id')} пропущен: {str(exc)[:160]}")
+            comment_id = int(comment.get("id") or 0)
+            # 404/410 — перманентно битый комментарий (issue удалён): пропуск
+            # обработан, watermark можно двигать. 5xx/сеть/таймаут — временный
+            # сбой: watermark НЕ должен обогнать его, иначе команда потеряна
+            # ровно так же, как в исходном инциденте #48.
+            if isinstance(exc, GitHubError) and exc.status in (404, 410):
+                log(f"comment rescue: комментарий {comment_id} пропущен навсегда: {exc.status}")
+            else:
+                failed_ids.append(comment_id)
+                log(f"comment rescue: комментарий {comment_id} отложен до следующего прогона: {str(exc)[:160]}")
 
     ids = [int(item["id"]) for item in comments if isinstance(item.get("id"), int)]
     new_watermark = max([watermark, *ids])
+    if failed_ids:
+        # Не продвигаемся мимо самой ранней временной ошибки. Уже применённые
+        # команды после неё следующий прогон применит повторно — это безопасно:
+        # apply_issue_command идемпотентен (guards dry-run/active/blocked/done).
+        new_watermark = min(new_watermark, min(failed_ids) - 1)
     if new_watermark > watermark:
         try:
             api.set_variable(core_repo, COMMENT_WATERMARK_VAR, str(new_watermark))

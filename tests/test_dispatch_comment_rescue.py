@@ -243,6 +243,48 @@ class RescueCommentCommandsTest(unittest.TestCase):
         rescued = dispatch.rescue_comment_commands(self.api, "o/r")
         self.assertEqual(rescued, 1)
         self.api.add_labels.assert_any_call("o/r", 49, ["harness:continue"])
+        # 404 — перманентный пропуск: watermark идёт вперёд.
+        self.api.set_variable.assert_called_once_with("o/r", WATERMARK_VAR, "111")
+
+    def test_transient_failure_holds_watermark(self) -> None:
+        """502/таймаут не должен потерять команду: watermark остаётся до неё."""
+        self.api.get_variable.return_value = "100"
+        self.api.repo_issue_comments.return_value = [
+            repo_comment(110, 48, "/harness retry"),
+            repo_comment(111, 49, "/harness continue"),
+        ]
+
+        def get_issue(repo: str, number: int) -> dict:
+            if number == 48:
+                raise GitHubError(502, "bad gateway", "url")
+            return {"number": number, "labels": [{"name": "target:core"}]}
+
+        self.api.get_issue.side_effect = get_issue
+        rescued = dispatch.rescue_comment_commands(self.api, "o/r")
+        self.assertEqual(rescued, 1)
+        self.api.add_labels.assert_any_call("o/r", 49, ["harness:continue"])
+        # 110 отложен: следующий прогон начнёт с 109, а не с 111.
+        self.api.set_variable.assert_called_once_with("o/r", WATERMARK_VAR, "109")
+
+    def test_permanent_and_transient_mix_uses_earliest_transient(self) -> None:
+        self.api.get_variable.return_value = "100"
+        self.api.repo_issue_comments.return_value = [
+            repo_comment(110, 404, "/harness run"),   # перманентный 404
+            repo_comment(111, 48, "/harness retry"),  # временный 503
+            repo_comment(112, 49, "/harness continue"),
+        ]
+
+        def get_issue(repo: str, number: int) -> dict:
+            if number == 404:
+                raise GitHubError(404, "not found", "url")
+            if number == 48:
+                raise GitHubError(503, "unavailable", "url")
+            return {"number": number, "labels": [{"name": "target:core"}]}
+
+        self.api.get_issue.side_effect = get_issue
+        rescued = dispatch.rescue_comment_commands(self.api, "o/r")
+        self.assertEqual(rescued, 1)
+        self.api.set_variable.assert_called_once_with("o/r", WATERMARK_VAR, "110")
 
 
 class MainRunsRescueTest(unittest.TestCase):
