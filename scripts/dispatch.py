@@ -891,6 +891,29 @@ def _llm_triage(text: str) -> dict[str, Any] | None:
     return decision
 
 
+# Высокоуровневый fallback, если LLM недоступна: однозначные слова проекта.
+# Не заменяет модель для неоднозначных задач — те по-прежнему clarify.
+TARGET_KEYWORDS: tuple[tuple[str, tuple[str, ...]], ...] = (
+    # Специфичные листья — раньше общего слова telegram/новости.
+    ("integrations", ("integration", "интеграц", "коннектор")),
+    ("fain", ("fain", "лент", "новост", "telegram", "телеграм")),
+    ("console", ("console", "консол")),
+    ("core", (
+        "harness", "харнес", "dispatch", "guard", "publish", "core", "ядр",
+        "хроник", "chronicle", "дневник", "runbook",
+    )),
+)
+
+
+def deterministic_target(text: str) -> str:
+    """Очевидный target по ключевым словам; пусто, если однозначности нет."""
+    lowered = str(text or "").lower()
+    for alias, keywords in TARGET_KEYWORDS:
+        if any(keyword in lowered for keyword in keywords):
+            return alias
+    return ""
+
+
 def triage_issue(
     api: GitHub, core_repo: str, number: int, issue: dict[str, Any], labels: list[str]
 ) -> str | None:
@@ -902,7 +925,8 @@ def triage_issue(
        markdown-кода, кавычек или голого `harness-<slug>`; модель не зовётся.
     2. LLM (env HARNESS_TRIAGE_MODEL, default nemotron-3.5-super-vl): строгий
        JSON {"action", "target", "repo_name", "labels"}; нет ключа/сети/
-       валидного ответа — fail-soft к clarify.
+       валидного ответа — детерминированный fallback `deterministic_target`
+       по однозначным словам проекта, и только затем clarify.
     3. action=label: alias обязан резолвиться load_target() — тогда лейбл
        `target:<alias>` (+ разрешённые labels) и возврат alias; иначе clarify.
     4. action=create_repo: гейты (выключатель, дневной кап, имя), доверенное
@@ -926,6 +950,18 @@ def triage_issue(
     else:
         decision = _llm_triage(text)
         source = "LLM"
+        if decision is None:
+            # Без NVIDIA_API_KEY/сети очевидные задачи не должны вставать:
+            # сначала детерминированный target, clarify — только для неоднозначных.
+            alias = deterministic_target(text)
+            if alias:
+                decision = {
+                    "action": "label",
+                    "target": alias,
+                    "repo_name": "",
+                    "labels": [],
+                }
+                source = "детерминированные ключевые слова"
         if decision is None:
             clarify_issue(api, core_repo, number, TRIAGE_FALLBACK_REASON)
             return None

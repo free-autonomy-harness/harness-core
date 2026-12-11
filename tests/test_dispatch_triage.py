@@ -192,6 +192,36 @@ class TriageIssueBranchTest(unittest.TestCase):
         self.assertIn("детерминированная", creator.call_args[0][4])
 
 
+class DeterministicTargetTest(unittest.TestCase):
+    def test_obvious_projects(self) -> None:
+        self.assertEqual(dispatch.deterministic_target("Починить ленту новостей"), "fain")
+        self.assertEqual(dispatch.deterministic_target("Console OAuth"), "console")
+        self.assertEqual(dispatch.deterministic_target("Telegram-коннектор"), "integrations")
+        self.assertEqual(dispatch.deterministic_target("Ссылка на сайте хроники"), "core")
+        self.assertEqual(dispatch.deterministic_target("что-то неясное"), "")
+
+    def test_llm_unavailable_uses_deterministic_fallback(self) -> None:
+        api = mock.MagicMock()
+        with mock.patch.object(dispatch, "_llm_triage", return_value=None), \
+             mock.patch.object(dispatch, "load_target", return_value={}):
+            alias = dispatch.triage_issue(
+                api, "o/core", 61,
+                issue(61, body="Добавить ссылку на сайт хроники"), [],
+            )
+        self.assertEqual(alias, "core")
+        api.add_labels.assert_any_call("o/core", 61, ["target:core"])
+        api.comment.assert_not_called()
+
+    def test_llm_unavailable_unknown_still_clarifies(self) -> None:
+        api = mock.MagicMock()
+        with mock.patch.object(dispatch, "_llm_triage", return_value=None):
+            alias = dispatch.triage_issue(
+                api, "o/core", 7, issue(7, body="что-то совсем неясное"), [],
+            )
+        self.assertIsNone(alias)
+        api.comment.assert_called_once()
+
+
 class LlmTriageTest(unittest.TestCase):
     def test_no_api_key_fails_soft(self) -> None:
         env = {k: v for k, v in os.environ.items() if k != "NVIDIA_API_KEY"}
