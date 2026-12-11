@@ -1,0 +1,30 @@
+# Отдельный лист P4.2: коннекторы внешних сервисов (Telegram и др.).
+# Репо создано 2026-12-09; манифест добавлен 2026-12-11, чтобы харнес
+# развивал коннекторы через issue → PR, не раздувая core/work.
+alias: integrations
+repo: free-autonomy-harness/harness-integrations
+branch: main
+auto_labels:
+  - allow-tests
+# Python-коннекторы без node-профиля: проверки задаются явно ниже.
+require_native_ci: false
+require_external_verify: false
+verify:
+  - name: readme-exists
+    run: test -s README.md
+    timeout_seconds: 60
+  - name: telegram-connector-tests
+    run: python3 -m unittest connectors/telegram/test_send.py -q
+    timeout_seconds: 120
+  - name: no-python-artifacts
+    run: |
+      test ! -d connectors/telegram/__pycache__
+      test ! -d .pytest_cache
+    timeout_seconds: 60
+  - name: no-client-secrets
+    run: |
+      if grep -RInE '(TELEGRAM|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*(KEY|TOKEN|SECRET)[[:space:]]*[:=][[:space:]]*["'"'"'][A-Za-z0-9_-]{16,}' \
+        --exclude-dir=.git --exclude-dir=__pycache__ . ; then
+        echo "hardcoded secret found"; exit 1
+      fi
+    timeout_seconds: 60
