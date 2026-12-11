@@ -1,0 +1,161 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$id": "fah://core/scripts/module_manifest.schema.json",
+  "title": "FAH module manifest (module.yml)",
+  "description": "Контракт манифеста модуля-плагина fah (P8.1). Модуль = отдельный репо-плагин, подключается динамически через fah-connection (шина: события сначала в event-store, затем console/модули) и modules.json без правок ядра. Авторитетный валидатор — scripts/module_manifest.py (fail-closed, без сети и без запуска entrypoint); эта схема — машиночитаемое зеркало для внешних инструментов и редакторов. Схема registry modules.json — #/definitions/modulesRegistry. Python-валидатор дополнительно отвергает: секретоподобные ключи/значения на любой глубине, интерполяции ($, backtick, имена required_secrets) в command-healthcheck, traversal и symlink-выход за корень модуля, дубликаты YAML/JSON-ключей, слишком большие файлы и глубокую вложенность.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["name", "kind", "entrypoint", "healthcheck"],
+  "properties": {
+    "name": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$",
+      "description": "Имя модуля, совпадает с именем репо-плагина (fah-* для инфраструктурных листьев)."
+    },
+    "kind": {
+      "type": "string",
+      "enum": ["connector", "ui", "workflow"],
+      "description": "connector — интеграция с внешним сервисом через шину; ui — интерфейс (console и т.п.); workflow — автоматизация поверх событий."
+    },
+    "entrypoint": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 512,
+      "pattern": "^(?:[A-Za-z0-9_.@+-]+/)*[A-Za-z0-9_.@+-]+$",
+      "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" },
+      "description": "Безопасный относительный posix-путь внутрь репо модуля (файл существует): без '..', '.', '/', '\\', './'-префикса, Windows-диска и выхода за корень модуля (в т.ч. через symlink)."
+    },
+    "enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Отключённый модуль остаётся валидной записью registry (enabled=false)."
+    },
+    "subscribe": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "default": [],
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,126}(\\.\\*)?$",
+        "description": "Имя события шины; в подписке разрешён хвостовой wildcard-сегмент '.*' (например telegram.*)."
+      }
+    },
+    "publish": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "default": [],
+      "items": {
+        "type": "string",
+        "pattern": "^[a-z0-9][a-z0-9._-]{0,126}$",
+        "description": "Точное имя события шины; wildcard запрещён — публикуют конкретное событие."
+      }
+    },
+    "required_secrets": {
+      "type": "array",
+      "maxItems": 64,
+      "uniqueItems": true,
+      "default": [],
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Z][A-Z0-9_]*$",
+        "description": "Только ИМЕНА секретов; значения запрещены — их в окружение кладёт шина/раннер."
+      }
+    },
+    "healthcheck": {
+      "oneOf": [
+        { "type": "string", "minLength": 1 },
+        { "$ref": "#/definitions/healthcheckCommand" },
+        { "$ref": "#/definitions/healthcheckHttp" },
+        { "$ref": "#/definitions/healthcheckTcp" }
+      ],
+      "description": "Обязателен. Строка/команда без интерполяций, argv без shell, или структурный http/tcp. Валидация без исполнения — запуск делает шина в своём sandbox."
+    }
+  },
+  "definitions": {
+    "healthcheckCommand": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type"],
+      "properties": {
+        "type": { "const": "command" },
+        "command": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^[^$`\\r\\n]+$",
+          "description": "Shell-строка БЕЗ интерполяций: '$', backtick, перевод строки и имена required_secrets запрещены."
+        },
+        "argv": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": { "type": "string", "minLength": 1 },
+          "description": "Исполнение без shell — интерполяции невозможны по построению."
+        }
+      }
+    },
+    "healthcheckHttp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "url"],
+      "properties": {
+        "type": { "const": "http" },
+        "url": {
+          "type": "string",
+          "minLength": 1,
+          "pattern": "^https?://[^\\s@]+$",
+          "description": "Только http/https, без userinfo и секретоподобных query-параметров (?token=... и т.п.)."
+        },
+        "expect_status": { "type": "integer", "minimum": 100, "maximum": 599, "default": 200 },
+        "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 30, "default": 5 }
+      }
+    },
+    "healthcheckTcp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["type", "host", "port"],
+      "properties": {
+        "type": { "const": "tcp" },
+        "host": { "type": "string", "minLength": 1, "maxLength": 253, "pattern": "^[A-Za-z0-9._-]+$" },
+        "port": { "type": "integer", "minimum": 1, "maximum": 65535 },
+        "timeout_seconds": { "type": "number", "exclusiveMinimum": 0, "maximum": 30, "default": 5 }
+      }
+    },
+    "modulesRegistry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["modules"],
+      "description": "Registry modules.json шины fah-connection: список уникальных enabled/disabled модулей; манифест каждой записи обязан существовать рядом с registry, имя — совпадать.",
+      "properties": {
+        "version": { "type": "integer", "const": 1 },
+        "modules": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "$ref": "#/definitions/registryEntry" }
+        }
+      }
+    },
+    "registryEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "repo"],
+      "properties": {
+        "name": { "type": "string", "pattern": "^[a-z0-9][a-z0-9_-]{1,62}$" },
+        "repo": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$",
+          "description": "owner/repo репо-плагина, без '..'."
+        },
+        "manifest": {
+          "type": "string",
+          "default": "module.yml",
+          "pattern": "^(?:[A-Za-z0-9_.@+-]+/)*module\\.(?:yml|yaml)$",
+          "not": { "pattern": "(?:^|/)\\.\\.(?:/|$)" },
+          "description": "Относительный путь к module.yml ВНУТРИ каталога registry, без '..'; файл обязан существовать."
+        },
+        "enabled": { "type": "boolean", "default": true }
+      }
+    }
+  }
+}
