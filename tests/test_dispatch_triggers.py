@@ -33,6 +33,22 @@ class DispatchTriggersTest(unittest.TestCase):
         # Даже ненадёжный cron остаётся страховкой на случай потери событий.
         self.assertTrue(self.on.get("schedule"))
 
+    def test_opened_with_task_label_starts_dispatch(self) -> None:
+        # Задача, созданная сразу с harness:task (форма/API), не должна ждать cron.
+        self.assertIn("opened", self.on["issues"]["types"])
+        self.assertIn("github.event.action == 'opened'", self.job_if)
+        self.assertIn("contains(github.event.issue.labels.*.name, 'harness:task')", self.job_if)
+
+    def test_triage_has_nvidia_key(self) -> None:
+        # LLM-triage живёт в core/dispatch: без env ключа он всегда fail-soft.
+        step = next(
+            s for s in self.doc["jobs"]["dispatch"]["steps"]
+            if s.get("name") == "Dispatch oldest task"
+        )
+        self.assertEqual(
+            step["env"]["NVIDIA_API_KEY"], "${{ secrets.NVIDIA_API_KEY }}"
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

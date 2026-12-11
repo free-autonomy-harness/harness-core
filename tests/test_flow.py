@@ -596,7 +596,9 @@ class FlowTest(unittest.TestCase):
         # Никаких edited: правки тела/сводки не должны будить очередь.
         # closed добавлен 2026-12-07 — освобождение слота после закрытия
         # активной задачи (см. tests/test_dispatch_triggers.py).
-        self.assertEqual(sorted(triggers["issues"]["types"]), ["closed", "labeled"])
+        # opened добавлен 2026-12-11 — задача, созданная сразу с harness:task,
+        # стартует без cron; edited по-прежнему запрещён.
+        self.assertEqual(sorted(triggers["issues"]["types"]), ["closed", "labeled", "opened"])
         self.assertNotIn("edited", triggers["issues"]["types"])
         self.assertEqual(triggers["issue_comment"]["types"], ["created"])
         condition = data["jobs"]["dispatch"]["if"]
