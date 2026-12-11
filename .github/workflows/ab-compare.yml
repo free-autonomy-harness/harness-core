@@ -1,0 +1,102 @@
+name: core / ab-compare
+
+# P1.4: сводный A/B-отчёт по всем артефактам `ab-batch-report`.
+# Read-only: скачивает артефакты, ничего не запускает и не меняет в target.
+
+on:
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: "Сколько последних ab-batch runs обработать (1-100)"
+        required: false
+        type: string
+        default: "100"
+      min_pairs:
+        description: "Минимум сравнимых пар для вердикта (по умолчанию 50)"
+        required: false
+        type: string
+        default: "50"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ab-compare
+  cancel-in-progress: false
+
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: App token (artifacts read)
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+          permission-actions: read
+
+      - name: Download all batch reports
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          REPO: ${{ github.repository }}
+          LIMIT: ${{ inputs.limit }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$LIMIT" =~ ^[0-9]+$ ]] || [ "$LIMIT" -lt 1 ] || [ "$LIMIT" -gt 100 ]; then
+            echo "limit должен быть 1..100, получено: $LIMIT" >&2
+            exit 1
+          fi
+          python scripts/ab_download_reports.py --repo "$REPO" --out .harness-state/ab-reports --limit "$LIMIT" | tee ab-download.log
+
+      - name: Compare baseline vs retrieved
+        env:
+          MIN_PAIRS: ${{ inputs.min_pairs }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MIN_PAIRS" =~ ^[0-9]+$ ]] || [ "$MIN_PAIRS" -lt 1 ]; then
+            echo "min_pairs должен быть положительным целым, получено: $MIN_PAIRS" >&2
+            exit 1
+          fi
+          if ! find .harness-state/ab-reports -name ab_batch_report.json -print -quit | grep -q .; then
+            echo "::warning::ab_batch_report.json не найден — сравнивать нечего"
+            exit 0
+          fi
+          python scripts/ab_compare.py .harness-state/ab-reports --format json --min-pairs "$MIN_PAIRS" --out ab_compare.json
+          python scripts/ab_compare.py .harness-state/ab-reports --format md --min-pairs "$MIN_PAIRS" --out ab_compare.md
+
+      - name: Job summary
+        if: always()
+        run: |
+          if [ -f ab_compare.md ]; then
+            cat ab_compare.md >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Нет отчётов ab_batch_report.json" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - name: Upload comparison
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-comparison
+          path: |
+            .harness-state/ab-reports/
+            ab_compare.json
+            ab_compare.md
+            ab-download.log
+          if-no-files-found: ignore
+          retention-days: 90
