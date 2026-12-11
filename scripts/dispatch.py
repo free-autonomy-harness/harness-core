@@ -192,6 +192,18 @@ def comment_label(event: dict[str, Any]) -> str | None:
     return command_from_comment(comment)
 
 
+def event_comment_id(event: dict[str, Any]) -> int | None:
+    """id комментария текущего issue_comment-события (None, если нет/битый)."""
+    comment = event.get("comment")
+    if not isinstance(comment, dict):
+        return None
+    try:
+        value = int(comment.get("id"))
+    except (TypeError, ValueError):
+        return None
+    return value if value > 0 else None
+
+
 def apply_comment_command(api: GitHub, repo: str, event: dict[str, Any]) -> bool:
     """Применить `/harness …` до обычного прохода очереди в этом же workflow."""
     label = comment_label(event)
@@ -293,7 +305,9 @@ def apply_scanned_comment(api: GitHub, repo: str, comment: dict[str, Any]) -> bo
     return apply_issue_command(api, repo, number, label)
 
 
-def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
+def rescue_comment_commands(
+    api: GitHub, core_repo: str, *, skip_comment_id: int | None = None
+) -> int:
     """Дособрать потерянные `/harness …`-команды; вернуть число применённых.
 
     Watermark — repo variable `HARNESS_COMMENT_WATERMARK` (id последнего
@@ -304,6 +318,11 @@ def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
     повторе (guards dry-run/active/blocked/done), acknowledge_manual_retry
     идемпотентен. Падение записи watermark применённые команды не теряет —
     следующий прогон пересканирует хвост в пределах окна bootstrap.
+
+    `skip_comment_id` — комментарий текущего issue_comment-события: event-путь
+    применил его в этом же прогоне, поэтому скан его не применяет повторно
+    (лишние API/upsert_progress). Watermark при этом считается по полному
+    списку комментариев, включая пропущенный: он уже обработан event-путём.
     """
     raw: Any
     try:
@@ -344,11 +363,17 @@ def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
     applied = 0
     failed_ids: list[int] = []
     for comment in sorted(fresh, key=lambda item: int(item.get("id") or 0)):
+        comment_id = int(comment.get("id") or 0)
+        if skip_comment_id is not None and comment_id == skip_comment_id:
+            # Команда этого события уже применена event-путём в текущем
+            # прогоне; второй раз не применяем. Watermark ниже всё равно
+            # учитывает её id — из списка comments, а не из счётчика applied.
+            log(f"comment rescue: комментарий {comment_id} применён event-путём — пропуск")
+            continue
         try:
             if apply_scanned_comment(api, core_repo, comment):
                 applied += 1
         except (GitHubError, HarnessError) as exc:
-            comment_id = int(comment.get("id") or 0)
             # 404/410 — перманентно битый комментарий (issue удалён): пропуск
             # обработан, watermark можно двигать. 5xx/сеть/таймаут — временный
             # сбой: watermark НЕ должен обогнать его, иначе команда потеряна
@@ -1172,16 +1197,22 @@ def main() -> int:
         core_repo, "harness:needs-labels", "fbca04", "guard ждёт allow-deps / allow-tests"
     )
 
+    skip_comment_id: int | None = None
     if env("GITHUB_EVENT_NAME") == "issue_comment":
         event_path = env("GITHUB_EVENT_PATH", required=True)
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
         apply_comment_command(api, core_repo, event)
+        # Тот же комментарий не должен примениться второй раз в rescue-скане
+        # ниже: иначе лишние get_issue/add_labels/upsert_progress на прогон.
+        skip_comment_id = event_comment_id(event)
 
     # Вариант A (инцидент #48): на ЛЮБОМ событии дособираем `/harness …`-
     # команды, потерянные отменённым или упавшим issue_comment-прогоном.
     # Скан — страховка: его сбой не должен ломать основной проход очереди.
     try:
-        rescued = rescue_comment_commands(api, core_repo)
+        rescued = rescue_comment_commands(
+            api, core_repo, skip_comment_id=skip_comment_id
+        )
         if rescued:
             log(f"comment rescue: применено {rescued} команда(ы)")
     except Exception as exc:  # noqa: BLE001 — страховка не роняет dispatch
