@@ -230,15 +230,24 @@ def check(
         if mode == "160000" and rules.get("deny_submodules", True):
             violations.append(f"submodule denied: {path}")
 
+        full = repo / path
         asset = (
             matches_any(path, rules.get("asset_paths", []))
             and "allow-assets" in labels
         )
         added, deleted = stats.get(path, (None, None))
-        if rules.get("deny_binary", True) and (added is None or deleted is None) and not asset:
+        # Удалённый бинарный файл не несёт контента в патч: удалять .pyc и
+        # прочие артефакты можно. Блокируем только бинарь, который остаётся
+        # в дереве (добавлен/изменён); иначе cleanup бинарных артефактов был
+        # бы невозможен (живой факт 2026-12-11, integrations#62).
+        if (
+            rules.get("deny_binary", True)
+            and (added is None or deleted is None)
+            and not asset
+            and full.is_file()
+        ):
             violations.append(f"binary file denied: {path}")
 
-        full = repo / path
         if full.is_file() and not full.is_symlink():
             size = full.stat().st_size
             max_file = int(

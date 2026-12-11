@@ -173,6 +173,17 @@ class GuardTest(unittest.TestCase):
         self.assertFalse(report["ok"])
         self.assertTrue(any("binary" in v for v in report["violations"]))
 
+    def test_deleted_binary_allowed(self) -> None:
+        # Удаление .pyc/бинарных артефактов — легальный cleanup, а не добавление
+        # бинарного контента (живой факт: integrations#62).
+        blob = self.repo / "cache.pyc"
+        blob.write_bytes(b"\x00\x01\x02")
+        git(self.repo, "add", "-A")
+        git(self.repo, "commit", "-qm", "add binary")
+        blob.unlink()
+        report = self.run_guard()
+        self.assertTrue(report["ok"], report["violations"])
+
     def test_generated_artifacts_denied(self) -> None:
         node = self.repo / "node_modules" / "left-pad"
         node.mkdir(parents=True)
