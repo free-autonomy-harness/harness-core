@@ -354,6 +354,22 @@ class Batch:
         return self._default_branch_cache[repo]
 
     # ---- preflight -----------------------------------------------------
+    def busy_active_issues(self) -> list[int]:
+        """Активные issue основной очереди, с которыми нельзя делить один ключ.
+
+        A/B запускает агентов напрямую, минуя dispatch-слоты. Поэтому перед
+        батчем проверяем очередь сами: иначе A/B и обычная задача начали бы
+        душить один NVIDIA key одновременно (1 ключ = 1 слот).
+        """
+        issues = self.api.list_issues(
+            self.cfg["issue_repo"], labels="harness:active", state="open", limit=50
+        )
+        return sorted(
+            int(issue["number"])
+            for issue in issues
+            if isinstance(issue, dict) and issue.get("number") is not None
+        )
+
     def preflight(self) -> bool:
         log(f"preflight: {self.cfg['model_route']} через work/check-models")
         try:
@@ -680,10 +696,20 @@ class Batch:
         stopped_by_limit = False
         failed_pair = False
         try:
-            if not self.cfg.get("skip_preflight"):
+            busy = self.busy_active_issues()
+            if busy:
+                self.status = "slot_busy"
+                self.report["busy_issues"] = busy
+                self.report["error"] = (
+                    "основная очередь занята harness:active "
+                    + ", ".join(f"#{number}" for number in busy)
+                    + "; батч не стартует, переменные не изменены"
+                )
+                log(self.report["error"])
+            elif not self.cfg.get("skip_preflight"):
                 if not self.preflight():
                     self.status = "preflight_failed"
-            if self.status != "preflight_failed":
+            if self.status not in {"preflight_failed", "slot_busy"}:
                 self.resolve_new_pairs()
                 self.save_and_set_variables()
                 for pair in self.cfg["pairs"]:

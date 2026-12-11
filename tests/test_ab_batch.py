@@ -145,10 +145,15 @@ class FakeGitHub:
     def list_issues(self, repo, *, labels=None, state="open", limit=100, **kwargs):
         states = {"open": ("open",), "closed": ("closed",), "all": ("open", "closed")}
         wanted = states.get(state, ("open",))
+        if isinstance(labels, str):
+            wanted_labels = {part.strip() for part in labels.split(",") if part.strip()}
+        else:
+            wanted_labels = set(labels or [])
         return [
             {**issue, "labels": [dict(label) for label in issue["labels"]]}
             for issue in sorted(self.issues.values(), key=lambda item: item["number"])
             if issue["state"] in wanted
+            and wanted_labels.issubset({label["name"] for label in issue["labels"]})
         ][:limit]
 
     def create_issue(self, repo, title, body, labels=None):
@@ -358,6 +363,20 @@ class BatchTest(unittest.TestCase):
         self.assertFalse(any(c["workflow"] == "agent.yml" for c in self.fake.dispatch_log))
         # переменные не выставлялись
         self.assertEqual(self.fake.variables, {})
+
+    def test_active_issue_blocks_batch_before_preflight_and_variables(self):
+        self.fake.add_issue("обычная задача", "занимает единственный слот", ["harness:active"])
+        self.fake.variables[(CORE, "HARNESS_DRY_RUN")] = "false"
+        self.fake.variables[(WORK, "HERMES_DISABLED_ROUTES")] = "kimi-k31-pro-nvidia"
+        cfg = make_config(self.tmp.name, PAIRS[:1], create_issues=True, skip_preflight=True)
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "slot_busy")
+        self.assertEqual(report["busy_issues"], [501])
+        self.assertIn("переменные не изменены", report["error"])
+        self.assertEqual(self.fake.dispatch_log, [])
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.fake.variables[(CORE, "HARNESS_DRY_RUN")], "false")
+        self.assertEqual(self.fake.variables[(WORK, "HERMES_DISABLED_ROUTES")], "kimi-k31-pro-nvidia")
 
     def test_agent_failure_stops_batch_and_pair_not_counted(self):
         self.fake.agent_conclusions.append("failure")  # baseline упадёт
