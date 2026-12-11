@@ -211,6 +211,7 @@ class Harness2ReportTest(unittest.TestCase):
         self.assertEqual(rep["status"], "error")
         self.assertTrue(rep["errors"])
         self.assertIsNone(rep["score"])
+        self.assertIsNone(rep["criteria"])
         self.assertFalse(missing.exists())
 
     def test_missing_root_via_main(self):
@@ -230,6 +231,11 @@ class Harness2ReportTest(unittest.TestCase):
         rep = self.report()
         self.assertIn(rep["status"], ("no_score", "error"))
         self.assertTrue(any("unreadable" in e or "JSON" in e for e in rep["errors"]))
+        self.assertIsNone(rep["criteria"])
+        self.assertTrue(
+            any("criteria breakdown unavailable" in error for error in rep["errors"]),
+            rep["errors"],
+        )
 
     # --- secrets -----------------------------------------------------------------
     def test_secret_never_appears_in_report(self):
@@ -277,7 +283,7 @@ class Harness2ReportTest(unittest.TestCase):
         self.assertIsNotNone(rep["wall_s"])
         self.assertGreaterEqual(rep["wall_s"], 0.0)
 
-    def test_criteria_breakdown(self):
+    def test_criteria_breakdown_present(self):
         ns = _ns(self.root)
         run_id = "jb-oc-agg1/bookkeeping_accounting_and_auditing_clerks/task1/agg1"
         model = run_id.replace("/", "__")
@@ -290,26 +296,114 @@ class Harness2ReportTest(unittest.TestCase):
         _write(ns / "judged.json", json.dumps([row]))
         _write(ns / "eval_detail" / model / "glm-x_judge.json", json.dumps(_judge_detail(model)))
         rep = self.report()
-        cb = rep["criteria_breakdown"]
-        self.assertEqual(cb["criteria_total"], 2)
-        self.assertEqual(cb["criteria_fully_passed"], 1)
-        by = {e["key"]: e for e in cb["per_criterion"]}
         self.assertEqual(
-            by["0:0"],
-            {"key": "0:0", "criterion": "criterion alpha", "passed": 1, "total": 1, "percent": 100.0, "failed_tasks": []},
-        )
-        self.assertEqual(
-            by["0:1"],
-            {"key": "0:1", "criterion": "criterion beta", "passed": 0, "total": 1, "percent": 0.0,
-             "failed_tasks": ["bookkeeping_accounting_and_auditing_clerks/task1"]},
+            rep["criteria"],
+            {
+                "passed": 1,
+                "failed": 1,
+                "total": 2,
+                "missing": ["criterion beta"],
+            },
         )
 
-    def test_criteria_breakdown_empty_without_judge_details(self):
+    def test_criteria_breakdown_can_be_embedded_in_judged_row(self):
+        ns = _ns(self.root)
+        row = _judged_row(n_passed=1, n_criteria=2)
+        row["raw"] = {
+            "criteria": [
+                {"id": "C1", "criterion": "criterion alpha", "passed": True},
+                {"id": "C2", "criterion": "criterion beta", "passed": False},
+            ]
+        }
+        _write(ns / "judged.json", json.dumps([row]))
+        rep = self.report()
+        self.assertEqual(
+            rep["criteria"],
+            {
+                "passed": 1,
+                "failed": 1,
+                "total": 2,
+                "missing": ["C2: criterion beta"],
+            },
+        )
+
+    def test_criteria_breakdown_absent_without_judge_details(self):
         _populate_graded(self.root)
         rep = self.report()
-        cb = rep["criteria_breakdown"]
-        self.assertEqual(cb["criteria_total"], 0)
-        self.assertEqual(cb["per_criterion"], [])
+        self.assertIsNone(rep["criteria"])
+        self.assertTrue(
+            any("criteria breakdown unavailable" in error for error in rep["errors"]),
+            rep["errors"],
+        )
+
+    def test_criteria_missing_items_are_capped(self):
+        ns = _ns(self.root)
+        run_id = "jb-oc-agg1/bookkeeping_accounting_and_auditing_clerks/task1/agg1"
+        model = run_id.replace("/", "__")
+        row = _judged_row(run_id=run_id, n_passed=0, n_criteria=25)
+        criteria_results = [
+            {
+                "index": index,
+                "criterion": f"failed criterion {index}",
+                "passed": False,
+                "reasoning": "long raw judge reasoning must not be copied into the report",
+                "evidence": "long raw evidence must not be copied into the report",
+            }
+            for index in range(25)
+        ]
+        detail = _judge_detail(
+            model,
+            rubrics=[
+                {
+                    "index": 0,
+                    "result": {"criteria_results": criteria_results},
+                }
+            ],
+        )
+        _write(ns / "judged.json", json.dumps([row]))
+        _write(ns / "eval_detail" / model / "glm-x_judge.json", json.dumps(detail))
+        rep = self.report()
+        self.assertEqual(rep["criteria"]["passed"], 0)
+        self.assertEqual(rep["criteria"]["failed"], 25)
+        self.assertEqual(rep["criteria"]["total"], 25)
+        self.assertEqual(len(rep["criteria"]["missing"]), 20)
+        self.assertEqual(rep["criteria"]["missing"][0], "failed criterion 0")
+        self.assertNotIn("raw judge reasoning", json.dumps(rep["criteria"]))
+        self.assertNotIn("raw evidence", json.dumps(rep["criteria"]))
+
+    def test_criteria_breakdown_is_redacted(self):
+        ns = _ns(self.root)
+        run_id = "jb-oc-agg1/bookkeeping_accounting_and_auditing_clerks/task1/agg1"
+        model = run_id.replace("/", "__")
+        row = _judged_row(run_id=run_id, n_passed=0, n_criteria=1)
+        detail = _judge_detail(
+            model,
+            rubrics=[
+                {
+                    "index": 0,
+                    "result": {
+                        "criteria_results": [
+                            {
+                                "index": 0,
+                                "criterion": f"criterion beta {SECRET}",
+                                "passed": False,
+                                "reasoning": f"reasoning {SECRET}",
+                                "evidence": f"evidence {SECRET}",
+                            }
+                        ]
+                    },
+                }
+            ],
+        )
+        _write(ns / "judged.json", json.dumps([row]))
+        _write(ns / "eval_detail" / model / "glm-x_judge.json", json.dumps(detail))
+        env = {"HARNESS2_JUDGE_API_KEY": SECRET}
+        with mock.patch.dict(os.environ, env, clear=True):
+            rep = hr.scan(self.root)
+            rendered = hr.render_report(rep)
+        self.assertNotIn(SECRET, rendered)
+        self.assertNotIn(SECRET, json.dumps(rep))
+        self.assertIn("***", rep["criteria"]["missing"][0])
 
     # --- report.json fallback ---------------------------------------------------
     def test_report_json_wall_fallback(self):

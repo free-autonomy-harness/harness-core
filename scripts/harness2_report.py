@@ -16,12 +16,15 @@ Scans a `runs/jb` directory produced by `harness2 --bench jb` (+ `harness2-judge
       "judge_model": "...",
       "k": 1,
       "rows": <int>, "graded": <int>,
+      "criteria": {"passed": <int>, "failed": <int>, "total": <int>,
+                   "missing": ["<failed criterion name/id>", ...]} | null,
       "errors": ["...redacted..."],
       "artifacts": {...}
     }
 
 Inputs it understands (all optional, all under `--root`):
   - `**/judged.json`            rows written by `harness2-judge` (score source)
+  - `**/*_judge.json`           rubric/criterion results (breakdown source)
   - `**/summary.json`           per-task sweep summaries (domain/task/errors)
   - `**/config.json`            namespace identity (executor/judge model)
   - `**/judge.log`, `**/*.log`  judge/runner output scanned for failure reasons
@@ -57,6 +60,8 @@ from pathlib import Path
 SCHEMA = "harness2-lab-report/v1"
 MAX_ERRORS = 20
 MAX_ERROR_LEN = 300
+MAX_MISSING_CRITERIA = 20
+MAX_CRITERION_LEN = 240
 MAX_LOG_SCAN_BYTES = 4 * 1024 * 1024  # per log file
 
 _SECRET_NAME_RE = re.compile(r"(KEY|TOKEN|SECRET|PASSWORD|CREDENTIAL)", re.IGNORECASE)
@@ -162,62 +167,235 @@ def _is_provider_reason(reason: str | None) -> bool:
     return reason in _PROVIDER_REASONS
 
 
-def _criteria_breakdown(rows: list[dict], judge_by_model: dict[str, dict]) -> dict:
-    """Per-criterion breakdown from judge detail files.
+def _criterion_label(criterion: dict, rubric_index: int, criterion_index: int) -> str:
+    """Return a compact, human-readable criterion name or identifier."""
+    identifier = ""
+    for key in ("criterion_id", "id", "code"):
+        value = criterion.get(key)
+        if isinstance(value, (str, int)) and not isinstance(value, bool):
+            identifier = str(value).strip()
+            if identifier:
+                break
 
-    Each judged row is matched to its judge detail file via
-    ``run_id`` (``/`` replaced with ``__``) == ``evaluated_model``. Every
-    criterion (rubric.index:criterion.index) accumulates passed/total over
-    the tasks it was judged on, plus up to 10 failing task ids.
-    """
-    per: dict[str, dict] = {}
-    for row in rows:
-        task_id = str(row.get("task_id") or row.get("task") or "").strip()
-        run_id = str(row.get("run_id") or "")
-        detail = judge_by_model.get(run_id.replace("/", "__"))
-        if not detail:
-            continue
-        for rubric in detail.get("rubrics") or []:
-            if not isinstance(rubric, dict):
-                continue
-            res = rubric.get("result") or {}
-            if not isinstance(res, dict):
-                continue
-            ridx = rubric.get("index")
-            for crit in res.get("criteria_results") or []:
-                if not isinstance(crit, dict):
-                    continue
-                key = f"{ridx}:{crit.get('index')}"
-                entry = per.setdefault(
-                    key,
-                    {
-                        "key": key,
-                        "criterion": str(crit.get("criterion") or ""),
-                        "passed": 0,
-                        "total": 0,
-                        "failed_tasks": [],
-                    },
-                )
-                entry["total"] += 1
-                if crit.get("passed") is True:
-                    entry["passed"] += 1
-                elif task_id and task_id not in entry["failed_tasks"]:
-                    entry["failed_tasks"].append(task_id)
+    name = ""
+    for key in ("criterion", "name", "title", "description", "text"):
+        value = criterion.get(key)
+        if isinstance(value, str) and value.strip():
+            name = " ".join(value.split())
+            break
 
-    out: list[dict] = []
-    for key in sorted(per):
-        entry = per[key]
-        entry["failed_tasks"] = sorted(entry["failed_tasks"])[:10]
-        entry["percent"] = (
-            round(entry["passed"] / entry["total"] * 100, 1) if entry["total"] else 0.0
+    if identifier and name and identifier not in name:
+        label = f"{identifier}: {name}"
+    else:
+        label = name or identifier
+    if not label:
+        label = f"rubric {rubric_index} criterion {criterion_index}"
+    return _truncate(label, MAX_CRITERION_LEN)
+
+
+def _rubric_criterion_results(rubric: dict, rubric_index: int) -> list[tuple[bool, str]]:
+    """Extract atomic criterion outcomes from one judge-detail rubric."""
+    result = rubric.get("result")
+    if not isinstance(result, dict):
+        result = {}
+
+    raw_results = result.get("criteria_results")
+    if not isinstance(raw_results, list):
+        raw_results = rubric.get("criteria_results")
+
+    outcomes: list[tuple[bool, str]] = []
+    if isinstance(raw_results, list):
+        for criterion_index, criterion in enumerate(raw_results):
+            if not isinstance(criterion, dict):
+                continue
+            passed = criterion.get("passed")
+            if not isinstance(passed, bool):
+                continue
+            outcomes.append(
+                (passed, _criterion_label(criterion, rubric_index, criterion_index))
+            )
+        return outcomes
+
+    criteria = result.get("criteria")
+    if not isinstance(criteria, list):
+        criteria = rubric.get("criteria")
+    if isinstance(criteria, list):
+        for criterion_index, criterion in enumerate(criteria):
+            if not isinstance(criterion, dict):
+                continue
+            passed = criterion.get("passed")
+            if not isinstance(passed, bool):
+                continue
+            outcomes.append(
+                (passed, _criterion_label(criterion, rubric_index, criterion_index))
+            )
+        if outcomes:
+            return outcomes
+
+    # Some detail producers retain only a rubric-level pass/fail result. It is
+    # safe to use that only when the rubric explicitly declares at most one
+    # atomic criterion; otherwise it would undercount the breakdown.
+    declared_count = result.get("criteria_count")
+    passed = result.get("passed")
+    criterion = rubric.get("criterion")
+    if not isinstance(criterion, str):
+        criterion = rubric.get("rubric")
+    single_criterion = isinstance(criterion, str) and criterion.strip()
+    if isinstance(passed, bool) and (
+        (isinstance(declared_count, (int, float)) and declared_count <= 1)
+        or (declared_count is None and single_criterion)
+    ):
+        label = _criterion_label(
+            {"criterion": criterion, "id": rubric.get("id")},
+            rubric_index,
+            0,
         )
-        out.append(entry)
-    fully_passed = sum(1 for e in out if e["passed"] == e["total"])
-    return {
-        "criteria_total": len(out),
-        "criteria_fully_passed": fully_passed,
-        "per_criterion": out,
-    }
+        outcomes.append((passed, label))
+    return outcomes
+
+
+def _criteria_outcomes(detail: dict) -> list[tuple[bool, str]]:
+    """Extract ``(passed, readable_name)`` outcomes from a judge-detail file."""
+    rubrics = detail.get("rubrics")
+    if not isinstance(rubrics, list):
+        rubrics = detail.get("details")
+
+    if isinstance(rubrics, list):
+        outcomes: list[tuple[bool, str]] = []
+        for rubric_index, rubric in enumerate(rubrics):
+            if isinstance(rubric, dict):
+                outcomes.extend(_rubric_criterion_results(rubric, rubric_index))
+        if outcomes:
+            return outcomes
+
+    criteria = detail.get("criteria")
+    if not isinstance(criteria, list):
+        criteria = detail.get("criteria_results")
+    if isinstance(criteria, list):
+        outcomes = []
+        for criterion_index, criterion in enumerate(criteria):
+            if not isinstance(criterion, dict):
+                continue
+            passed = criterion.get("passed")
+            if not isinstance(passed, bool):
+                continue
+            outcomes.append((passed, _criterion_label(criterion, 0, criterion_index)))
+        return outcomes
+    return []
+
+
+def _detail_model(detail: dict, path: Path) -> str:
+    """Identify the evaluated rollout represented by a judge-detail file."""
+    evaluated_model = detail.get("evaluated_model")
+    if isinstance(evaluated_model, str) and evaluated_model.strip():
+        return evaluated_model.strip()
+
+    # Upstream normally writes evaluated_model explicitly. The path fallback
+    # covers equivalent artifacts whose directory is eval_<run-label>.
+    for parent in path.parents:
+        if parent.name.startswith("eval_") and parent.name != "eval_result":
+            return parent.name[len("eval_") :]
+    return ""
+
+
+def _embedded_criteria_outcomes(row: dict) -> list[tuple[bool, str]]:
+    """Read criterion outcomes embedded directly in a judged.json row."""
+    sources: list[dict] = [row]
+    raw = row.get("raw")
+    if isinstance(raw, dict):
+        sources.append(raw)
+    for source in sources:
+        if any(
+            isinstance(source.get(key), list)
+            for key in ("rubrics", "details", "criteria", "criteria_results")
+        ):
+            outcomes = _criteria_outcomes(source)
+            if outcomes:
+                return outcomes
+    return []
+
+
+def _match_judge_detail(row: dict, judge_by_model: dict[str, dict]) -> dict | None:
+    """Match one judged row to its detail without borrowing another row's data."""
+    run_id = str(row.get("run_id") or "").strip()
+    candidates: list[str] = []
+    if run_id:
+        candidates.append(run_id.replace("/", "__"))
+
+    task_id = str(row.get("task_id") or row.get("task") or "").strip()
+    label = str(row.get("label") or "").strip()
+    if task_id and label:
+        task_run = f"{task_id.replace('/', '__')}__{label}"
+        candidates.append(task_run)
+
+    for candidate in candidates:
+        detail = judge_by_model.get(candidate)
+        if detail is not None:
+            return detail
+
+    matches = [
+        detail
+        for model, detail in judge_by_model.items()
+        if any(model.endswith(candidate) for candidate in candidates)
+    ]
+    return matches[0] if len(matches) == 1 else None
+
+
+def _criteria_breakdown(
+    rows: list[dict], judge_by_model: dict[str, dict]
+) -> tuple[dict | None, str | None]:
+    """Build the compact atomic-criterion breakdown and explain unavailability.
+
+    JobBench's public score may be weighted rubric points, while this section
+    counts the judge's atomic criteria. The two units are intentionally kept
+    separate so a weighted score is not mistaken for a criterion count.
+    """
+    if not rows:
+        return None, "no valid judged rows were found"
+
+    eligible_rows = [row for row in rows if _is_graded(row)] or rows
+    outcomes: list[tuple[bool, str]] = []
+    unmatched = 0
+    malformed = 0
+
+    for row in eligible_rows:
+        row_outcomes = _embedded_criteria_outcomes(row)
+        if row_outcomes:
+            outcomes.extend(row_outcomes)
+            continue
+        detail = _match_judge_detail(row, judge_by_model)
+        if detail is None:
+            unmatched += 1
+            continue
+        row_outcomes = _criteria_outcomes(detail)
+        if not row_outcomes:
+            malformed += 1
+            continue
+        outcomes.extend(row_outcomes)
+
+    if unmatched and not judge_by_model:
+        return None, "no judge detail files containing rubrics or criteria were found"
+    if unmatched:
+        return None, f"judge details were not found for {unmatched} judged row(s)"
+    if malformed:
+        return None, "matched judge detail contained no usable criterion results"
+
+    passed = sum(1 for outcome, _ in outcomes if outcome)
+    failed = len(outcomes) - passed
+    missing: list[str] = []
+    for outcome, label in outcomes:
+        if not outcome and label not in missing:
+            missing.append(label)
+
+    return (
+        {
+            "passed": passed,
+            "failed": failed,
+            "total": len(outcomes),
+            "missing": missing[:MAX_MISSING_CRITERIA],
+        },
+        None,
+    )
 
 
 def _iter_files(root: Path):
@@ -262,7 +440,10 @@ def scan(root: Path) -> dict:
             artifacts["trajectories"].append(path)
         elif name == "report.json":
             artifacts["reports"].append(path)
-        elif name.endswith("_judge.json"):
+        elif name.endswith(".json"):
+            # Judge details normally end in _judge.json, but equivalent
+            # producers may use another name. Parse all remaining JSON files
+            # and retain only those that actually contain rubric/criterion data.
             artifacts["judge_details"].append(path)
         elif name.endswith(".log") or name.startswith("hevo_"):
             artifacts["logs"].append(path)
@@ -285,14 +466,24 @@ def scan(root: Path) -> dict:
 
     # --- judge detail files (per-criterion results) ----------------------
     judge_by_model: dict[str, dict] = {}
-    for path in artifacts["judge_details"]:
+    for path in sorted(artifacts["judge_details"]):
         data, err = _read_json(path)
         if err or not isinstance(data, dict):
             continue
-        model = str(data.get("evaluated_model") or "")
-        if model and model not in judge_by_model:
+        if not any(
+            isinstance(data.get(key), list)
+            for key in ("rubrics", "details", "criteria", "criteria_results")
+        ):
+            continue
+        model = _detail_model(data, path)
+        if not model:
+            continue
+        previous = judge_by_model.get(model)
+        if previous is None or len(_criteria_outcomes(data)) > len(
+            _criteria_outcomes(previous)
+        ):
             judge_by_model[model] = data
-    criteria_breakdown = _criteria_breakdown(rows, judge_by_model)
+    criteria, criteria_error = _criteria_breakdown(rows, judge_by_model)
 
     # --- summaries (domain/task/errors) ----------------------------------
     domains, tasks, summary_errors, selections = set(), set(), [], 0
@@ -387,6 +578,9 @@ def scan(root: Path) -> dict:
     elif rows or selections or artifacts["summaries"] or log_texts:
         status = "no_score"
         reason = judge_reason or "unknown"
+    elif artifacts["judged"]:
+        status = "error"
+        reason = "no valid judged rows"
     else:
         status = "error"
         reason = "no artifacts found under root"
@@ -426,6 +620,10 @@ def scan(root: Path) -> dict:
         errors.append(f"provider_error reason: {reason} (from runner output)")
     elif status == "error":
         errors.append(reason or "unknown error")
+    if criteria_error:
+        criteria_message = f"criteria breakdown unavailable: {criteria_error}"
+        if criteria_message not in errors:
+            errors.insert(0, criteria_message)
     errors = errors[:MAX_ERRORS]
 
     report = {
@@ -443,7 +641,7 @@ def scan(root: Path) -> dict:
         "graded": len(graded),
         "reason": reason,
         "errors": errors,
-        "criteria_breakdown": criteria_breakdown,
+        "criteria": criteria,
         "artifacts": {
             "judged": len(artifacts["judged"]),
             "summaries": len(artifacts["summaries"]),
@@ -541,7 +739,11 @@ def main(argv: list[str] | None = None) -> int:
             "rows": 0,
             "graded": 0,
             "reason": "root not found",
-            "errors": [f"runs root not found: {root}"],
+            "errors": [
+                f"runs root not found: {root}",
+                "criteria breakdown unavailable: runs root not found",
+            ],
+            "criteria": None,
             "artifacts": {"judged": 0, "summaries": 0, "logs": 0, "trajectories": 0},
         }
     else:
@@ -562,7 +764,11 @@ def main(argv: list[str] | None = None) -> int:
                 "rows": 0,
                 "graded": 0,
                 "reason": "internal error",
-                "errors": [f"internal error: {_truncate(str(exc))}"],
+                "errors": [
+                    f"internal error: {_truncate(str(exc))}",
+                    "criteria breakdown unavailable: report could not be built",
+                ],
+                "criteria": None,
                 "artifacts": {"judged": 0, "summaries": 0, "logs": 0, "trajectories": 0},
             }, collect_secrets())
 
