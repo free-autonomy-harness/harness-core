@@ -24,13 +24,13 @@ def _write(path: Path, text: str) -> Path:
     return path
 
 
-def _judged_row(task="bookkeeping/task1", n_passed=3, n_criteria=4, error="", k=1):
+def _judged_row(task="bookkeeping/task1", n_passed=3, n_criteria=4, error="", k=1, run_id="run-1"):
     row = {
         "task_id": task,
         "mode": "agg",
         "k": k,
         "label": "final1",
-        "run_id": "run-1",
+        "run_id": run_id,
         "chosen_is_base": False,
         "selected_at": "2026-12-10T00:00:00+00:00",
         "n_passed": n_passed,
@@ -44,6 +44,27 @@ def _judged_row(task="bookkeeping/task1", n_passed=3, n_criteria=4, error="", k=
         row["n_criteria"] = None
         row["all_pass"] = False
     return row
+
+
+def _judge_detail(model="jb-oc-agg1__bookkeeping_accounting_and_auditing_clerks__task1__agg1", rubrics=None):
+    if rubrics is None:
+        rubrics = [
+            {
+                "index": 0,
+                "weight": 10,
+                "result": {
+                    "passed": False,
+                    "score": 0,
+                    "criteria_count": 2,
+                    "criteria_passed": 1,
+                    "criteria_results": [
+                        {"index": 0, "criterion": "criterion alpha", "passed": True, "reasoning": "", "evidence": ""},
+                        {"index": 1, "criterion": "criterion beta", "passed": False, "reasoning": "", "evidence": ""},
+                    ],
+                },
+            },
+        ]
+    return {"evaluated_model": model, "rubrics": rubrics}
 
 
 def _summary(task="bookkeeping/task1", domain="bookkeeping", errors=None):
@@ -255,6 +276,40 @@ class Harness2ReportTest(unittest.TestCase):
         rep = self.report()
         self.assertIsNotNone(rep["wall_s"])
         self.assertGreaterEqual(rep["wall_s"], 0.0)
+
+    def test_criteria_breakdown(self):
+        ns = _ns(self.root)
+        run_id = "jb-oc-agg1/bookkeeping_accounting_and_auditing_clerks/task1/agg1"
+        model = run_id.replace("/", "__")
+        row = _judged_row(
+            task="bookkeeping_accounting_and_auditing_clerks/task1",
+            run_id=run_id,
+            n_passed=2,
+            n_criteria=4,
+        )
+        _write(ns / "judged.json", json.dumps([row]))
+        _write(ns / "eval_detail" / model / "glm-x_judge.json", json.dumps(_judge_detail(model)))
+        rep = self.report()
+        cb = rep["criteria_breakdown"]
+        self.assertEqual(cb["criteria_total"], 2)
+        self.assertEqual(cb["criteria_fully_passed"], 1)
+        by = {e["key"]: e for e in cb["per_criterion"]}
+        self.assertEqual(
+            by["0:0"],
+            {"key": "0:0", "criterion": "criterion alpha", "passed": 1, "total": 1, "percent": 100.0, "failed_tasks": []},
+        )
+        self.assertEqual(
+            by["0:1"],
+            {"key": "0:1", "criterion": "criterion beta", "passed": 0, "total": 1, "percent": 0.0,
+             "failed_tasks": ["bookkeeping_accounting_and_auditing_clerks/task1"]},
+        )
+
+    def test_criteria_breakdown_empty_without_judge_details(self):
+        _populate_graded(self.root)
+        rep = self.report()
+        cb = rep["criteria_breakdown"]
+        self.assertEqual(cb["criteria_total"], 0)
+        self.assertEqual(cb["per_criterion"], [])
 
     # --- report.json fallback ---------------------------------------------------
     def test_report_json_wall_fallback(self):

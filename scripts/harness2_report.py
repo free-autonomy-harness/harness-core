@@ -162,6 +162,64 @@ def _is_provider_reason(reason: str | None) -> bool:
     return reason in _PROVIDER_REASONS
 
 
+def _criteria_breakdown(rows: list[dict], judge_by_model: dict[str, dict]) -> dict:
+    """Per-criterion breakdown from judge detail files.
+
+    Each judged row is matched to its judge detail file via
+    ``run_id`` (``/`` replaced with ``__``) == ``evaluated_model``. Every
+    criterion (rubric.index:criterion.index) accumulates passed/total over
+    the tasks it was judged on, plus up to 10 failing task ids.
+    """
+    per: dict[str, dict] = {}
+    for row in rows:
+        task_id = str(row.get("task_id") or row.get("task") or "").strip()
+        run_id = str(row.get("run_id") or "")
+        detail = judge_by_model.get(run_id.replace("/", "__"))
+        if not detail:
+            continue
+        for rubric in detail.get("rubrics") or []:
+            if not isinstance(rubric, dict):
+                continue
+            res = rubric.get("result") or {}
+            if not isinstance(res, dict):
+                continue
+            ridx = rubric.get("index")
+            for crit in res.get("criteria_results") or []:
+                if not isinstance(crit, dict):
+                    continue
+                key = f"{ridx}:{crit.get('index')}"
+                entry = per.setdefault(
+                    key,
+                    {
+                        "key": key,
+                        "criterion": str(crit.get("criterion") or ""),
+                        "passed": 0,
+                        "total": 0,
+                        "failed_tasks": [],
+                    },
+                )
+                entry["total"] += 1
+                if crit.get("passed") is True:
+                    entry["passed"] += 1
+                elif task_id and task_id not in entry["failed_tasks"]:
+                    entry["failed_tasks"].append(task_id)
+
+    out: list[dict] = []
+    for key in sorted(per):
+        entry = per[key]
+        entry["failed_tasks"] = sorted(entry["failed_tasks"])[:10]
+        entry["percent"] = (
+            round(entry["passed"] / entry["total"] * 100, 1) if entry["total"] else 0.0
+        )
+        out.append(entry)
+    fully_passed = sum(1 for e in out if e["passed"] == e["total"])
+    return {
+        "criteria_total": len(out),
+        "criteria_fully_passed": fully_passed,
+        "per_criterion": out,
+    }
+
+
 def _iter_files(root: Path):
     try:
         yield from (p for p in root.rglob("*") if p.is_file())
@@ -188,6 +246,7 @@ def scan(root: Path) -> dict:
         "logs": [],
         "trajectories": [],
         "reports": [],
+        "judge_details": [],
     }
     errors: list[str] = []
 
@@ -203,6 +262,8 @@ def scan(root: Path) -> dict:
             artifacts["trajectories"].append(path)
         elif name == "report.json":
             artifacts["reports"].append(path)
+        elif name.endswith("_judge.json"):
+            artifacts["judge_details"].append(path)
         elif name.endswith(".log") or name.startswith("hevo_"):
             artifacts["logs"].append(path)
 
@@ -221,6 +282,17 @@ def scan(root: Path) -> dict:
     graded = [r for r in rows if _is_graded(r)]
     ungraded = [r for r in rows if not _is_graded(r)]
     score = round(sum(_frac(r) for r in graded) / len(graded), 4) if graded else None
+
+    # --- judge detail files (per-criterion results) ----------------------
+    judge_by_model: dict[str, dict] = {}
+    for path in artifacts["judge_details"]:
+        data, err = _read_json(path)
+        if err or not isinstance(data, dict):
+            continue
+        model = str(data.get("evaluated_model") or "")
+        if model and model not in judge_by_model:
+            judge_by_model[model] = data
+    criteria_breakdown = _criteria_breakdown(rows, judge_by_model)
 
     # --- summaries (domain/task/errors) ----------------------------------
     domains, tasks, summary_errors, selections = set(), set(), [], 0
@@ -371,6 +443,7 @@ def scan(root: Path) -> dict:
         "graded": len(graded),
         "reason": reason,
         "errors": errors,
+        "criteria_breakdown": criteria_breakdown,
         "artifacts": {
             "judged": len(artifacts["judged"]),
             "summaries": len(artifacts["summaries"]),
