@@ -378,6 +378,26 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(self.fake.variables[(CORE, "HARNESS_DRY_RUN")], "false")
         self.assertEqual(self.fake.variables[(WORK, "HERMES_DISABLED_ROUTES")], "kimi-k31-pro-nvidia")
 
+    def test_slot_wait_starts_after_active_issue_clears(self):
+        active = self.fake.add_issue("временная задача", "освободит слот", ["harness:active"])
+        self.good_artifacts()
+        calls = 0
+        original = self.fake.list_issues
+
+        def clearing_list(repo, **kwargs):
+            nonlocal calls
+            calls += 1
+            if calls > 1:
+                self.fake.issues[active]["labels"] = []
+            return original(repo, **kwargs)
+
+        self.fake.list_issues = clearing_list
+        cfg = make_config(self.tmp.name, PAIRS[:1], slot_wait_seconds=60)
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "completed")
+        self.assertGreaterEqual(calls, 2)
+        self.assertEqual(self.fake.dispatch_log[0]["workflow"], "check-models.yml")
+
     def test_agent_failure_stops_batch_and_pair_not_counted(self):
         self.fake.agent_conclusions.append("failure")  # baseline упадёт
         self.fake.artifacts[1002] = fake_artifact(make_meta(error="boom"))

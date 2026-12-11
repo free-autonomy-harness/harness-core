@@ -49,6 +49,11 @@ on:
         required: false
         type: boolean
         default: false
+      slot_wait_seconds:
+        description: "Сколько ждать свободный слот при harness:active (0 = сразу slot_busy)"
+        required: false
+        type: string
+        default: "0"
       confirm:
         description: "Обязательное подтверждение: впишите run-ab"
         required: true
@@ -127,6 +132,7 @@ jobs:
           MAX_PAIRS: ${{ inputs.max_pairs }}
           DRY_RUN: ${{ inputs.dry_run }}
           CREATE_ISSUES: ${{ inputs.create_issues }}
+          SLOT_WAIT_SECONDS: ${{ inputs.slot_wait_seconds }}
         run: |
           set -euo pipefail
           if ! [[ "$MAX_PAIRS" =~ ^[0-9]+$ ]]; then
@@ -137,7 +143,11 @@ jobs:
             echo "create_issues применяется к new_pairs из pairs_file и несовместим с override pairs" >&2
             exit 1
           fi
-          args=(--model-route "$MODEL_ROUTE" --target "$TARGET" --max-pairs "$MAX_PAIRS" --report ab_batch_report.json)
+          if ! [[ "$SLOT_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
+            echo "slot_wait_seconds должен быть неотрицательным целым, получено: $SLOT_WAIT_SECONDS" >&2
+            exit 1
+          fi
+          args=(--model-route "$MODEL_ROUTE" --target "$TARGET" --max-pairs "$MAX_PAIRS" --report ab_batch_report.json --slot-wait-seconds "$SLOT_WAIT_SECONDS")
           if [ -n "$PAIRS" ]; then
             args+=(--pairs "$PAIRS")
           else
@@ -176,6 +186,10 @@ jobs:
               else:
                   print(f"- status: `{data.get('status')}`")
                   print(f"- target: `{data.get('target')}` · model_route: `{data.get('model_route')}` · dry_run: `{data.get('dry_run')}`")
+                  if data.get("busy_issues"):
+                      print(f"- busy_issues: `{data['busy_issues']}`")
+                  if data.get("error"):
+                      print(f"- error: `{data['error']}`")
                   for pair in data.get("pairs") or []:
                       print(f"### {pair.get('pair')} — `{pair.get('status')}`")
                       for mode in ("baseline", "retrieved"):

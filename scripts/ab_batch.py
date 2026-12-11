@@ -370,6 +370,29 @@ class Batch:
             if isinstance(issue, dict) and issue.get("number") is not None
         )
 
+    def wait_for_free_slot(self) -> list[int]:
+        """Подождать свободный ключ, если ожидание явно разрешено.
+
+        Дефолт 0 сохраняет fail-fast `slot_busy`. При --slot-wait-seconds > 0
+        батч не конкурирует за ключ, а ждёт освобождения основной очереди.
+        """
+        busy = self.busy_active_issues()
+        if not busy:
+            return []
+        wait_seconds = int(self.cfg.get("slot_wait_seconds") or 0)
+        if wait_seconds <= 0:
+            return busy
+        deadline = time.monotonic() + wait_seconds
+        log(
+            "слот занят harness:active "
+            + ", ".join(f"#{number}" for number in busy)
+            + f"; жду до {wait_seconds}s"
+        )
+        while busy and time.monotonic() < deadline:
+            time.sleep(max(0, min(int(self.cfg["poll_interval"]), int(deadline - time.monotonic()))))
+            busy = self.busy_active_issues()
+        return busy
+
     def preflight(self) -> bool:
         log(f"preflight: {self.cfg['model_route']} через work/check-models")
         try:
@@ -696,7 +719,7 @@ class Batch:
         stopped_by_limit = False
         failed_pair = False
         try:
-            busy = self.busy_active_issues()
+            busy = self.wait_for_free_slot()
             if busy:
                 self.status = "slot_busy"
                 self.report["busy_issues"] = busy
@@ -850,6 +873,7 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         "max_pairs": args.max_pairs,
         "report": args.report,
         "poll_interval": args.poll_interval,
+        "slot_wait_seconds": getattr(args, "slot_wait_seconds", 0),
         "run_timeout": args.run_timeout,
         "publish_timeout": args.publish_timeout,
         "preflight_timeout": args.preflight_timeout,
@@ -873,6 +897,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--max-pairs", type=int, default=None, help="максимум пар за один запуск")
     parser.add_argument("--report", default="ab_batch_report.json", help="путь к отчёту (по умолчанию ./ab_batch_report.json)")
     parser.add_argument("--poll-interval", type=int, default=30)
+    parser.add_argument("--slot-wait-seconds", type=int, default=0,
+                        help="сколько ждать свободный слот при harness:active (0 = сразу slot_busy)")
     parser.add_argument("--run-timeout", type=int, default=7200, help="таймаут одного agent run, сек")
     parser.add_argument("--publish-timeout", type=int, default=1800)
     parser.add_argument("--preflight-timeout", type=int, default=900)
