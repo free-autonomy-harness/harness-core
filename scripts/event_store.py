@@ -1,0 +1,151 @@
+"""Безопасный append-only event-store для `fah-connection` (P8.1).
+
+Хранилище — JSONL без сервера: событие сначала записывается сюда, затем его
+читают console и независимые модули. Запись идемпотентна по ``id`` (или
+``run_id``), секреты вырезаются по значению и по имени query-параметра.
+Никаких сетевых вызовов и запуска модулей здесь нет.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any, Iterable
+
+SCHEMA = "fah-event/v1"
+_ALLOWED = {
+    "schema", "id", "run_id", "type", "title", "detail", "url", "source",
+    "received_at",
+}
+_REQUIRED = ("type", "title")
+_SECRET_QUERY = re.compile(
+    r"(?i)([?&](?:api_?key|token|access_token|secret|password|key)=)[^&#\s]+"
+)
+_BEARER = re.compile(r"(?i)\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}")
+
+
+class EventError(ValueError):
+    """Невалидное событие; запись отклонена fail-closed."""
+
+
+def utcnow() -> str:
+    return datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+def redact_text(value: str, secret_values: Iterable[str] = ()) -> str:
+    """Удалить секреты из текста без изменения безопасной части события."""
+    text = str(value)
+    for secret in sorted({str(item) for item in secret_values if str(item)}, key=len, reverse=True):
+        text = text.replace(secret, "***")
+    text = _SECRET_QUERY.sub(r"\1***", text)
+    return _BEARER.sub(r"\1***", text)
+
+
+def _redact(value: Any, secret_values: Iterable[str]) -> Any:
+    if isinstance(value, str):
+        return redact_text(value, secret_values)
+    if isinstance(value, list):
+        return [_redact(item, secret_values) for item in value]
+    if isinstance(value, dict):
+        return {str(key): _redact(item, secret_values) for key, item in value.items()}
+    return value
+
+
+def _event_id(event: dict[str, Any]) -> str:
+    run_id = str(event.get("run_id") or "").strip()
+    if run_id:
+        return f"run:{run_id}:{event['type']}"
+    canonical = json.dumps(
+        {key: event.get(key) for key in ("type", "title", "detail", "url", "source")},
+        ensure_ascii=False,
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+    return "sha256:" + hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def append_event(
+    path: str | Path,
+    event: dict[str, Any],
+    *,
+    secret_values: Iterable[str] = (),
+) -> tuple[dict[str, Any], bool]:
+    """Добавить событие; вернуть ``(record, created)``.
+
+    Повтор с тем же ``id`` возвращает уже записанное событие с ``created=False``.
+    Неизвестные поля и пустые ``type``/``title`` отклоняются до записи.
+    """
+    if not isinstance(event, dict):
+        raise EventError("event must be a JSON object")
+    unknown = sorted(set(event) - _ALLOWED)
+    if unknown:
+        raise EventError(f"unknown event fields: {', '.join(unknown)}")
+    for field in _REQUIRED:
+        if not str(event.get(field) or "").strip():
+            raise EventError(f"event.{field} must be non-empty")
+    if event.get("schema") not in (None, SCHEMA):
+        raise EventError(f"event.schema must be {SCHEMA}")
+    if event.get("run_id") is not None and not str(event["run_id"]).isdigit():
+        raise EventError("event.run_id must contain only digits")
+
+    record = _redact(dict(event), secret_values)
+    record["schema"] = SCHEMA
+    record["type"] = record["type"].strip()
+    record["title"] = record["title"].strip()
+    record["id"] = str(record.get("id") or _event_id(record))
+    record["received_at"] = str(record.get("received_at") or utcnow())
+
+    target = Path(path)
+    target.parent.mkdir(parents=True, exist_ok=True)
+    with target.open("a+", encoding="utf-8") as handle:
+        fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+        try:
+            handle.seek(0)
+            for line in handle:
+                try:
+                    existing = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if isinstance(existing, dict) and str(existing.get("id")) == record["id"]:
+                    return existing, False
+            handle.seek(0, os.SEEK_END)
+            handle.write(json.dumps(record, ensure_ascii=False, sort_keys=True) + "\n")
+            handle.flush()
+            os.fsync(handle.fileno())
+        finally:
+            fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+    return record, True
+
+
+def read_events(
+    path: str | Path,
+    *,
+    limit: int = 50,
+    after_id: str = "",
+) -> list[dict[str, Any]]:
+    """Прочитать последние валидные события; битые строки пропускаются."""
+    if limit < 1:
+        raise EventError("limit must be positive")
+    target = Path(path)
+    if not target.exists():
+        return []
+    events: list[dict[str, Any]] = []
+    found_after = not after_id
+    with target.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            try:
+                item = json.loads(line)
+            except json.JSONDecodeError:
+                continue
+            if not isinstance(item, dict) or item.get("schema") != SCHEMA or not item.get("id"):
+                continue
+            if not found_after:
+                if str(item.get("id")) == after_id:
+                    found_after = True
+                continue
+            events.append(item)
+    return events[-limit:]
