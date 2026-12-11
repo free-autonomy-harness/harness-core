@@ -837,12 +837,12 @@ class SyncTest(unittest.TestCase):
 
     def test_resolve_repo_uses_default_owner(self) -> None:
         self.assertEqual(
-            chronicle.resolve_repo("harness-chronicle", default_owner="org"),
-            "org/harness-chronicle",
+            chronicle.resolve_repo("fah-chronicle", default_owner="org"),
+            "org/fah-chronicle",
         )
         self.assertEqual(
-            chronicle.resolve_repo("other/harness-chronicle", default_owner="org"),
-            "other/harness-chronicle",
+            chronicle.resolve_repo("other/fah-chronicle", default_owner="org"),
+            "other/fah-chronicle",
         )
         with self.assertRaises(HarnessError):
             chronicle.resolve_repo("")

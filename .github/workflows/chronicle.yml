@@ -52,10 +52,10 @@ on:
         type: string
         default: "15"
       chronicle_repo:
-        description: "owner/harness-chronicle (куда публикуем)"
+        description: "owner/fah-chronicle (куда публикуем)"
         required: false
         type: string
-        default: "free-autonomy-harness/harness-chronicle"
+        default: "free-autonomy-harness/fah-chronicle"
       base_branch:
         description: "base-ветка репозитория-хроники"
         required: false
@@ -91,7 +91,7 @@ jobs:
       - name: Resolve repo names
         id: repos
         env:
-          CHRONICLE_REPO: ${{ github.event.inputs.chronicle_repo || 'free-autonomy-harness/harness-chronicle' }}
+          CHRONICLE_REPO: ${{ github.event.inputs.chronicle_repo || 'free-autonomy-harness/fah-chronicle' }}
         run: |
           echo "name=${CHRONICLE_REPO##*/}" >> "$GITHUB_OUTPUT"
           echo "full=$CHRONICLE_REPO" >> "$GITHUB_OUTPUT"

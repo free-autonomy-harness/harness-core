@@ -242,7 +242,7 @@ class LeafPlanTest(unittest.TestCase):
         kwargs.setdefault("org", "acme")
         kwargs.setdefault("alias", "chronicle")
         kwargs.setdefault("template", "leaf")
-        return plan_repo_bootstrap("harness-chronicle", **kwargs)
+        return plan_repo_bootstrap("fah-chronicle", **kwargs)
 
     def step(self, step_id: str, **kwargs):
         plan = self.plan(**kwargs)
@@ -272,7 +272,7 @@ class LeafPlanTest(unittest.TestCase):
         step = self.step("create_repo")
         self.assertIs(step["private"], False)
         self.assertIs(step["auto_init"], True)
-        self.assertEqual(step["repo"], "acme/harness-chronicle")
+        self.assertEqual(step["repo"], "acme/fah-chronicle")
 
     def test_description_is_service_leaf(self) -> None:
         description = self.step("create_repo")["description"]
@@ -282,18 +282,18 @@ class LeafPlanTest(unittest.TestCase):
     def test_pages_branch_step_source_is_main_root(self) -> None:
         step = self.step("pages_branch")
         self.assertEqual(step["source"], {"branch": "main", "path": "/"})
-        self.assertEqual(step["repo"], "acme/harness-chronicle")
+        self.assertEqual(step["repo"], "acme/fah-chronicle")
 
     def test_alias_is_optional_for_leaf(self) -> None:
         plan = plan_repo_bootstrap(
-            "harness-chronicle", org="acme", alias="", template="leaf"
+            "fah-chronicle", org="acme", alias="", template="leaf"
         )
-        self.assertEqual(plan["alias"], "harness-chronicle")
+        self.assertEqual(plan["alias"], "fah-chronicle")
 
     def test_invalid_alias_still_rejected(self) -> None:
         with self.assertRaises(RepoError):
             plan_repo_bootstrap(
-                "harness-chronicle", org="acme", alias="Bad Alias", template="leaf"
+                "fah-chronicle", org="acme", alias="Bad Alias", template="leaf"
             )
 
     def test_invalid_name_rejected(self) -> None:

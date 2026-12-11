@@ -42,7 +42,7 @@ CLI::
     python scripts/chronicle.py day  --issue-repo o/harness-core --diary-issue 15 \
         --date 2026-12-07 --out chronicle
     python scripts/chronicle.py site --out chronicle
-    python scripts/chronicle.py sync --out chronicle --repo o/harness-chronicle
+    python scripts/chronicle.py sync --out chronicle --repo o/fah-chronicle
 """
 from __future__ import annotations
 
@@ -77,7 +77,7 @@ from scripts.daily import TEST_USER_MARKER, parse_test_user_fields  # noqa: E402
 
 DEFAULT_ISSUE_REPO = "free-autonomy-harness/harness-core"
 DEFAULT_DIARY_ISSUE = 15
-DEFAULT_CHRONICLE_REPO = "harness-chronicle"
+DEFAULT_CHRONICLE_REPO = "fah-chronicle"
 CHRONICLE_REPO_ENV = "HARNESS_CHRONICLE_REPO"
 ISSUE_REPO_ENV = "HARNESS_ISSUE_REPO"
 DIARY_ISSUE_ENV = "HARNESS_DIARY_ISSUE"
@@ -1311,7 +1311,7 @@ def sync_tree(
         # её head больше не предок нового коммита, поэтому обновление
         # обязано быть форсированным (без force GitHub отдаёт 422
         # "Update is not a fast forward" — живой случай второго прогона
-        # 2026-12-08 после merge PR harness-chronicle#1).
+        # 2026-12-08 после merge PR fah-chronicle#1).
         gh.patch(f"/repos/{repo}/git/refs/heads/{branch}", ref_body)
         ref_created = False
 
@@ -1497,7 +1497,7 @@ def build_parser() -> argparse.ArgumentParser:
     sync.add_argument("--out", type=Path, default=Path("chronicle"),
                       help="корень дерева хроники (по умолчанию ./chronicle)")
     sync.add_argument("--repo", default=_default_chronicle_repo(),
-                      help="owner/harness-chronicle (env HARNESS_CHRONICLE_REPO)")
+                      help="owner/fah-chronicle (env HARNESS_CHRONICLE_REPO)")
     sync.add_argument("--issue-repo", default=_default_issue_repo(),
                       help="owner/harness-core (владелец по умолчанию для --repo)")
     sync.add_argument("--base", default="", help="base-ветка (по умолчанию default branch)")
