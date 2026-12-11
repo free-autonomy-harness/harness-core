@@ -1,0 +1,116 @@
+name: core / harness2-lab
+
+# P3.4: offline-лаборатория Harness² (НЕ миграция ops-контура).
+# setup/check — без модельных вызовов; run — k=1, один домен/одна задача
+# с NVIDIA solver/judge. Секреты только через env (CV103).
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "setup (зависимости), check (без модели), run (k=1 + judge)"
+        required: true
+        type: choice
+        options: [check, setup, run]
+        default: check
+      solver_model:
+        description: "OpenCode provider/model для solver"
+        required: false
+        type: string
+        default: nvidia/z-ai/glm-5.3-flash
+      judge_model:
+        description: "Модель судьи на NVIDIA endpoint"
+        required: false
+        type: string
+        default: z-ai/glm-5.3-flash
+      domain:
+        description: "JobBench domain (только для run)"
+        required: false
+        type: string
+        default: bookkeeping_accounting_and_auditing_clerks
+      max_tasks:
+        description: "Сколько задач домена (1-3)"
+        required: false
+        type: string
+        default: "1"
+      confirm:
+        description: "Для run обязательно `run-harness2`; setup/check можно пусто"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-harness2-lab
+  cancel-in-progress: false
+
+jobs:
+  lab:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - name: Confirm gate (run)
+        if: ${{ inputs.mode == 'run' && inputs.confirm != 'run-harness2' }}
+        run: |
+          echo "::error::для mode=run нужен confirm=run-harness2"
+          exit 1
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cache Harness² dependencies
+        uses: actions/cache@v4
+        with:
+          path: .harness-state/harness2-lab
+          key: harness2-lab-v1-${{ runner.os }}-${{ hashFiles('core/scripts/harness2_lab.sh') }}
+          restore-keys: harness2-lab-v1-${{ runner.os }}-
+
+      - name: Harness² lab
+        env:
+          MODE: ${{ inputs.mode }}
+          NVIDIA_API_KEY: ${{ secrets.NVIDIA_API_KEY }}
+          HARNESS2_SOLVER_MODEL: ${{ inputs.solver_model }}
+          HARNESS2_IMPROVER_MODEL: ${{ inputs.solver_model }}
+          HARNESS2_JUDGE_MODEL: ${{ inputs.judge_model }}
+          HARNESS2_JUDGE_BASE_URL: https://integrate.api.nvidia.com/v1
+          HARNESS2_DOMAIN: ${{ inputs.domain }}
+          HARNESS2_MAX_TASKS: ${{ inputs.max_tasks }}
+        run: bash scripts/harness2_lab.sh "$MODE"
+
+      - name: Upload lab artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: harness2-lab-${{ inputs.mode }}
+          path: |
+            .harness-state/harness2-lab/runs/jb/
+            .harness-state/harness2-lab/runs/demo/
+          if-no-files-found: ignore
+
+      - name: Job summary
+        if: always()
+        env:
+          MODE: ${{ inputs.mode }}
+          SOLVER: ${{ inputs.solver_model }}
+          JUDGE: ${{ inputs.judge_model }}
+          DOMAIN: ${{ inputs.domain }}
+          MAX_TASKS: ${{ inputs.max_tasks }}
+        run: |
+          {
+            echo "## core / harness2-lab"
+            echo "- mode: $MODE"
+            echo "- solver: $SOLVER"
+            echo "- judge: $JUDGE"
+            echo "- domain: $DOMAIN (max_tasks=$MAX_TASKS)"
+          } >> "$GITHUB_STEP_SUMMARY"
