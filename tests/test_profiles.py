@@ -16,14 +16,24 @@ from pathlib import Path
 from publish.pr import attempts_count, pr_body, refresh_pr_body
 from scripts.common import HarnessError, TARGETS_DIR, load_target
 from verify.profiles import (
+    APP,
+    BOT,
     NODE_APP,
+    PYTHON,
+    SITE,
     STATIC_SITE,
+    detect_mode,
     detect_profile,
     expand_profiles,
+    manifest_mode,
     manifest_profiles,
+    mode_checks,
     node_app_checks,
+    normalize_mode,
     normalize_profile,
     profile_checks,
+    python_checks,
+    bot_checks,
 )
 
 
@@ -212,6 +222,159 @@ class ManifestProfileTest(unittest.TestCase):
         )
         manifest = load_target("test-known-profile")
         self.assertEqual(manifest["profile"], "static-site")
+
+
+class ModesTest(unittest.TestCase):
+    def python_repo(self, root: Path) -> None:
+        (root / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
+        (root / "main.py").write_text("x = 1\n")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_main.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(1, 1)\n"
+        )
+
+    def bot_repo(self, root: Path) -> None:
+        (root / "bot.py").write_text("x = 1\n")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_bot.py").write_text(
+            "import unittest\nclass T(unittest.TestCase):\n    def test_x(self):\n        self.assertEqual(1, 1)\n"
+        )
+
+    def test_normalize_mode_all_modes_and_aliases(self) -> None:
+        self.assertEqual(normalize_mode(SITE), SITE)
+        self.assertEqual(normalize_mode(APP), APP)
+        self.assertEqual(normalize_mode(PYTHON), PYTHON)
+        self.assertEqual(normalize_mode(BOT), BOT)
+        # профильные имена — алиасы на режимы.
+        self.assertEqual(normalize_mode(STATIC_SITE), SITE)
+        self.assertEqual(normalize_mode(NODE_APP), APP)
+        self.assertEqual(normalize_mode("node-vite"), APP)
+
+    def test_normalize_mode_unknown_is_error(self) -> None:
+        with self.assertRaisesRegex(HarnessError, "unknown verification mode"):
+            normalize_mode("react-app")
+
+    def test_detect_mode_python_and_bot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            self.assertEqual(detect_mode(root), PYTHON)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.bot_repo(root)
+            self.assertEqual(detect_mode(root), BOT)
+
+    def test_python_checks_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            self.assertEqual(
+                [item["name"] for item in python_checks(root, {})],
+                ["python:compile", "python:tests", "python:artefacts", "python:secrets"],
+            )
+
+    def test_python_checks_missing_tests_is_fail_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "pyproject.toml").write_text("")
+            (root / "main.py").write_text("x = 1\n")
+            checks = python_checks(root, {})
+            tests = next(c for c in checks if c["name"] == "python:tests")
+            self.assertTrue(tests["fail_guard"])
+            self.assertIn("exit 1", tests["run"])
+
+    def test_bot_checks_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.bot_repo(root)
+            self.assertEqual(
+                [item["name"] for item in bot_checks(root, {})],
+                ["bot:compile", "bot:tests", "bot:artefacts", "bot:secrets"],
+            )
+
+    def test_bot_checks_missing_sources_is_fail_guard(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            # Нет .py-файлов вообще — компиляция нечего проверять.
+            (root / "README.md").write_text("# bot\n")
+            checks = bot_checks(root, {})
+            compile_ = next(c for c in checks if c["name"] == "bot:compile")
+            self.assertTrue(compile_["fail_guard"])
+            self.assertIn("exit 1", compile_["run"])
+
+    def test_expand_profiles_explicit_mode_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            checks = expand_profiles(root, {"mode": PYTHON})
+            self.assertEqual(
+                [item["name"] for item in checks],
+                ["python:compile", "python:tests", "python:artefacts", "python:secrets"],
+            )
+
+    def test_expand_profiles_explicit_mode_bot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.bot_repo(root)
+            checks = expand_profiles(root, {"mode": BOT})
+            self.assertEqual(
+                [item["name"] for item in checks],
+                ["bot:compile", "bot:tests", "bot:artefacts", "bot:secrets"],
+            )
+
+    def test_expand_profiles_unknown_mode_fail_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checks = expand_profiles(root, {"mode": "react-app"})
+            self.assertTrue(checks)
+            for item in checks:
+                self.assertTrue(item["fail_guard"])
+                self.assertIn("exit 1", item["run"])
+
+    def test_expand_profiles_alias_profile_static_site_to_site(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "index.html").write_text("<html></html>")
+            checks = expand_profiles(root, {"profile": STATIC_SITE})
+            self.assertEqual(
+                [item["name"] for item in checks],
+                ["static-site:structure", "static-site:links"],
+            )
+
+    def test_expand_profiles_alias_profile_node_app_to_app(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text(
+                json.dumps({
+                    "scripts": {"typecheck": "tsc", "test:coverage": "vitest", "build": "vite build"},
+                    "devDependencies": {"vite": "1"},
+                })
+            )
+            (root / "package-lock.json").write_text("{}")
+            checks = expand_profiles(root, {"profile": NODE_APP})
+            self.assertEqual(
+                [item["name"] for item in checks],
+                ["node-app:npm-ci", "node-app:typecheck", "node-app:unit-coverage", "node-app:build"],
+            )
+
+    def test_expand_profiles_autodetect_python(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            checks = expand_profiles(root, {"verify": []})
+            self.assertEqual(
+                [item["name"] for item in checks],
+                ["python:compile", "python:tests", "python:artefacts", "python:secrets"],
+            )
+
+    def test_manifest_mode(self) -> None:
+        self.assertEqual(manifest_mode({"mode": "python"}), PYTHON)
+        self.assertEqual(manifest_mode({}), "")
+        self.assertEqual(manifest_mode({"mode": "  bot  "}), BOT)
+
+    def test_mode_checks_unknown_is_error(self) -> None:
+        with self.assertRaisesRegex(HarnessError, "unknown verification mode"):
+            mode_checks(Path("."), "react-app", {})
 
 
 if __name__ == "__main__":

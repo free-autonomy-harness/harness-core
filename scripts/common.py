@@ -1229,6 +1229,20 @@ def load_target(alias: str) -> dict[str, Any]:
     else:
         data["profile"] = ""
 
+    # Явный режим target'а: site|app|python|bot. Неизвестное имя — ошибка
+    # загрузки манифеста (fail-closed).
+    mode = str(data.get("mode") or "").strip()
+    if mode:
+        from verify.profiles import normalize_mode  # noqa: E402
+
+        try:
+            normalize_mode(mode)
+        except HarnessError as exc:
+            raise HarnessError(f"target {alias}: {exc}") from exc
+        data["mode"] = mode
+    else:
+        data["mode"] = ""
+
     # Точечные исключения guard'а для target'а: доверенные workflow-файлы,
     # которые агенту разрешено создать (например, часовой news-update.yml).
     # Только точный путь под .github/workflows/, без глобов и '..'.
