@@ -1,89 +1,145 @@
-# harness-core
+# FAH — Free Autonomy Harness
 
-Диспетчер и единственный write/merge-узел harness. **Все задачи и дневник живут
-в issues этого репозитория**; target-репозиторий продукта — `fain`
-(там код, PR и `SPEC.md`). Песочницы `harness-sandbox`/`harness-lab` удалены
-решением владельца 2026-12-09 — их манифесты остались архивными
-(`enabled: false`) как фикстуры тестов.
+**Этот репозиторий — `fah-core`** (на GitHub пока `harness-core`; переименование
+в `fah-*` идёт по карте CV156, см. ниже).
 
-## Что здесь находится
+**Простыми словами:** FAH — это автономный конвейер разработки. Вы пишете
+задачу в виде issue в этом репозитории — дальше всё делает сам: AI-агент читает
+задачу и пишет код, харнес открывает pull request, прогоняет проверки, сливает
+PR и выкатывает изменения на сайт. Руками запускать workflow не нужно.
 
-- `scripts/dispatch.py` — очередь `harness:task` / `harness:continue` →
-  `work/agent`; выбор target по лейблу `target:<alias>`, watchdog и доверенные
-  авторы/боты.
-- `scripts/daily.py` + `.github/workflows/daily.yml` — дневной автономный цикл:
-  дайджест в `harness-core#15`, запуск тест-юзера по проектам из `targets/`,
-  продвижение backlog с капом 1 задача/день/проект.
-- `guard/` — проверка патча до PR (пути, секреты, зависимости, kernel approval).
-- `verify/run.py`, `verify/profiles.py` — проверки target и профили
-  `static-site` / `node-app` (исторический синоним `node-vite`).
-- `publish/` — clone/apply/guard/verify/PR/merge/post-deploy/revert.
-- `deploy/scaffold.py` — доверенная доставка Pages workflow в target через PR.
-- `scripts/subissues.py` — GitHub sub-issues и FSM родителя.
-- `scripts/done_when_coverage.py` — таблица «пункт Done when → чем покрыто»;
-  эвристика видимости, не доказательство качества.
-- `scripts/failures.py` — per-issue failures: 2 ошибки блокируют только свою
-  issue, глобальная пауза — на 3-й ошибке той же issue.
-- `scripts/repo_new.py` — план создания репозитория для `manage / repo-new`:
-  `template=vite` (по умолчанию) — target-репозиторий, первая задача создаётся
-  в `harness-core`; `template=leaf` — служебный лист (public + `auto_init` +
-  Pages «Deploy from a branch»), без issue, лейблов и target-манифеста.
-- `scripts/ab_report.py` — сравнение режимов памяти baseline / shadow /
-  playbook / retrieved по артефактам прогонов.
-- `scripts/harness_edit.py` — PR-only мета-редактор harness-work: ровно один
-  allow-list компонент (`prompt.md`/`playbook.md`) по уроку из
-  `published.json`; merge выполняет отдельный доверенный процесс.
-- `scripts/chronicle.py` + `.github/workflows/chronicle.yml` — «Хроника»
-  (P4.1/P4.6, живая, CV117/CV121/CV131): `day` собирает факты дня в
-  `YYYY-MM/YYYY-MM-DD.md` (v2 — группировка по репозиториям → дни, без
-  фонового шума, A6-аудит в файле дня), `site` строит единый статический
-  `index.html` (репозитории → дни, поиск встроен, без внешних зависимостей),
-  `sync` публикует дерево в репозиторий-хронику через ветку+PR; автономный
-  режим — часовой cron + `workflow_run` после `core / daily`/`core / publish`,
-  `sync --merge` мержит свой PR без ручного review.
-- `scripts/resume.py` — снять pause и вернуть failed/blocked в очередь.
-- `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
-  конвейер пишет state сам.
-- `targets/` — манифесты target-репозиториев. Прод: `fain.yml`
-  (`fain`, учредительное issue #25) и `console.yml`
-  (`harness-console`, issue #48). `sandbox.yml`/`lab.yml` — архивные
-  (`enabled: false`, репо удалены 2026-12-09): из прод-цикла `core / daily`
-  исключаются, в тестах — нет.
-- `scripts/issues_cleanup.py` + `.github/workflows/issues-cleanup.yml` — гигиена
-  ishью: харнес сам закрывает хлам (A/B-эксперименты по возрасту от
-  `created_at`, упавшие/dry-run по давности, ishью с удалённым target-репо),
-  каждое закрытие — с комментарием-причиной; живой запуск 2026-12-09:
-  открытых ishью 28 → 9.
-- `scripts/audit_autonomy.py` — A6-аудит автономии за 7 дней (cap + kernel-push
-  вне PR); живой PASS 2026-12-09 (`audit-autonomy.md`), тот же аудит
-  автоматически попадает в хронику.
+`fah-core` — диспетчер и единственный write/merge-узел харнеса. **Все задачи и
+дневник живут в issues этого репозитория**; target-репозитории (продукты вроде
+`fain`) содержат только код, PR и `SPEC.md`.
 
-Итерации больше не ограничены жёстким «N/7»: `harness:continue` — транспорт
-многошаговой работы, параллельные задачи оформляются саб-ишью. После вердикта
-тест-юзера `done` требования переносятся в `SPEC.md` target-репозитория, и
-дальнейший надзор идёт от спецификации.
+## Быстрый старт: задача за 3 шага
 
-## Документация
+1. Откройте [new issue в этом репо](https://github.com/free-autonomy-harness/harness-core/issues/new/choose),
+   шаблон **Harness task**.
+2. Заполните поля: заголовок, `Details` (что именно сделать), `Done when`
+   (проверяемый критерий готовности), `Constraints` (ограничения). Лейбл
+   `harness:task` шаблон ставит сам; target выберет автоматический triage по
+   тексту задачи (ручной override — префикс `[alias]` в заголовке или лейбл
+   `target:<alias>`).
+3. Готово. Диспетчер, агент, PR, проверки, merge и deploy запустятся сами.
+   Статус задачи виден прямо в issue: лейблы + один обновляемый комментарий
+   «Harness: что происходит».
 
-- `docs/architecture.md`, `docs/operations.md`, `docs/security.md`.
-- `docs/operator-runbook.md` — руководство оператора: статусы и «краны», живой A/B,
-  разбор упавшего прогона, чек-лист «что остаётся руками» (инвентарь P4.3).
-- `docs/spec-flow.md` — жизненный цикл `SPEC.md` в target-репо: от вердикта
-  `done` тест-юзера до надзора от спецификации.
-- `docs/CAPABILITIES.md` — append-only реестр возможностей и живых проверок
-  (CVxx, проверено 2026-12-09).
-- `docs/bootstrap.md` — установка с нуля.
+**Не запускайте `core / dispatch` и другие workflow вручную** — это служебные
+кнопки харнеса; очередь будят события issue и cron.
 
-Планы workspace (`docs/plan/*.md`) — **внутренние документы OpenCode-сессии,
-в публичный репо не публикуются** (в git-индексе нет, локально лежат там же).
+## Что происходит с issue по шагам
+
+1. **triage** — target определяется автоматически по тексту issue.
+2. **dispatch** (`core / dispatch`) — берёт старейшую задачу, ставит
+   `harness:active`, читает манифест `core/targets/<alias>.yml` и запускает
+   `work / agent` в `fah-work`.
+3. **agent** (`work / agent`) — модель в Docker читает issue и накопленный
+   state, пишет код, собирает патч в артефакт `harness-output` (цепочка
+   маршрутов NVIDIA с fallback; обязательные read-only explore и review).
+4. **publish** (`core / publish`) — применяет патч к чистому clone на base
+   SHA, прогоняет guard (пути, секреты, зависимости, лимиты) и verify,
+   создаёт PR в target-репо и ставит статус `harness/verify`.
+5. **checks** — на PR должны быть зелёные `harness/verify`, `external/verify`
+   (внешний проверяющий из `fah-verify`) и нативный CI.
+6. **merge** — обычные PR сливаются автоматически (squash). Kernel-PR в
+   `fah-core` идут через автономный контур: независимый AI-review
+   (`verify / meta-review`) + доверенный merger (`manage / kernel-merge`) —
+   ручной merge не нужен (CV152, живой merge CV154).
+7. **deploy** — post-deploy gate ждёт деплой на merge SHA и внешнюю
+   live-проверку (`verify-live`) против URL из манифеста.
+8. **done** — issue получает `harness:done` и закрывается с финальным блоком
+   «Сделано / Проверено / Осталось».
+
+При ошибке: revert PR, лейбл `harness:failed`, повтор — командой
+`/harness retry` в issue. Две ошибки в одной issue → `harness:blocked` только
+у неё; третья → глобальная пауза `HARNESS_PAUSED` (снимается `core / resume`).
+
+## Архитектура FAH: кто за что
+
+| Репозиторий | На GitHub сейчас | Роль |
+|---|---|---|
+| `fah-core` | `harness-core` | этот репо: очередь (issues), диспетчер, guard/verify, PR+merge, дневник, сборка хроники |
+| `fah-work` | `harness-work` | воркер: AI-цепочка моделей в Docker, патч артефактом |
+| `fah-verify` | `fah-verify` | независимый внешний проверяющий `external/verify` + AI-ревьюер `meta-review` |
+| `fah-manage-settings` | `fah-manage-settings` | настройки GitHub (protection/Pages/репо) отдельным Admin App + доверенные merge (SPEC/meta-edit/kernel) |
+| `fah-connection` | `fah-connection` | шина модулей-интеграций (например, Telegram); модули подключаются через `modules.json` без правок ядра |
+| `fah-console` | `harness-console` | веб-консоль владельца: проекты, задачи, ссылки |
+| `fah-chronicle` | `fah-chronicle` | публичная «Хроника»: что сделано, по дням (сайт на Pages) |
+| `fain` | `fain` | пользовательский проект (лента новостей ИИ) — **не переименовывается** |
+
+Единая нумерация инфраструктуры `fah-*` (CV156, PARTIAL): уже переименованы
+`fah-verify`, `fah-manage-settings`, `fah-connection`, `fah-chronicle`;
+`fah-core`/`fah-work`/`fah-console` — следующие по карте, вне активных прогонов.
+
+## Живые ссылки
+
+- Консоль владельца: <https://free-autonomy-harness.github.io/harness-console/>
+- Проект fain: <https://free-autonomy-harness.github.io/fain/>
+- Хроника: <https://free-autonomy-harness.github.io/fah-chronicle/>
+- Дневник (что происходит каждый день): [issue #15](https://github.com/free-autonomy-harness/harness-core/issues/15)
+- Очередь задач: [issues этого репо](https://github.com/free-autonomy-harness/harness-core/issues?q=label%3Aharness%3Atask)
+- Организация: <https://github.com/free-autonomy-harness>
+
+## Секреты и права: что реально нужно завести руками
+
+Разовая настройка (подробный инвентарь — [docs/operator-runbook.md](docs/operator-runbook.md)):
+
+- **Два GitHub App** и их секреты: бот `free-autonomy-harness-bot`
+  (`APP_ID`/`APP_PRIVATE_KEY`, org secrets) и Admin App
+  `free-autonomy-harness-settings` (`MANAGE_APP_ID`/`MANAGE_APP_PRIVATE_KEY`,
+  только в `fah-manage-settings`). Права App выдаются только в UI GitHub.
+- **Один ключ моделей** `NVIDIA_API_KEY` (org secret; для LLM-triage он нужен и
+  в `fah-core`). Опционально — несколько ключей `NVIDIA_API_KEY_1..N` + variable
+  `HARNESS_KEY_SLOTS=N` для параллельных слотов.
+- **Опционально по проектам:** `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`,
+  `NVIDIA_API_KEY` в `fain` (без него всё работает fail-soft).
+- OAuth App для входа в консоль — **ещё не создан** (ручной шаг владельца).
+
+В регулярном цикле (issue → агент → PR → checks → merge → deploy) человек не
+нужен вообще.
+
+## Устаревшее (не используйте)
+
+- `harness-sandbox` / `harness-lab` **удалены** 2026-12-09; их манифесты
+  `targets/sandbox.yml`/`lab.yml` остались архивными (`enabled: false`) как
+  фикстуры тестов.
+- Имена `harness-*` заменяются на `fah-*` — см. таблицу выше (CV156).
+- Gemini в `fain` заменён на один `NVIDIA_API_KEY` (CV148).
+- Ручной merge — больше не норма: kernel PR сливает автономный контур
+  AI-review + trusted merger; `harness:needs-approval` — только fallback, когда
+  этот контур недоступен.
+
+## Карта документации: какой документ для кого
+
+| Документ | Для кого | Что внутри |
+|---|---|---|
+| `README.md` (этот файл) | для обычных людей | что такое FAH простым языком, быстрый старт, жизненный цикл, ссылки, секреты |
+| [docs/agent-guide.md](docs/agent-guide.md) | для агента / харнеса | точные workflow и скрипты, лейблы и FSM, манифесты target'ов, dry-run vs live, A/B, kernel auto-merge, guard/verify, модульность `fah-connection`, тесты |
+| [docs/operator-runbook.md](docs/operator-runbook.md) | для оператора | статусы и «краны», секреты и права, живой A/B, разбор упавшего прогона, инвентарь того, что остаётся руками |
+| [docs/CAPABILITIES.md](docs/CAPABILITIES.md) | живой реестр фактов | append-only реестр возможностей CVxx со статусами и датами живых проверок |
+| [docs/architecture.md](docs/architecture.md), [docs/operations.md](docs/operations.md), [docs/security.md](docs/security.md), [docs/spec-flow.md](docs/spec-flow.md), [docs/bootstrap.md](docs/bootstrap.md) | для погружения | техническая детализация: цепочка, эксплуатация, безопасность, SPEC.md, установка с нуля |
+
+Планы workspace (`docs/plan/*.md`) — внутренние документы сессии, в публичный
+репозиторий не публикуются.
+
+## Что лежит в этом репо (коротко)
+
+`scripts/` — dispatch/daily/publish-скрипты и утилиты; `guard/` — проверка
+патча до PR; `verify/` — проверки target'ов и профили `static-site`/`node-app`;
+`publish/` — clone/apply/guard/verify/PR/merge/post-deploy/revert; `deploy/` —
+dostavка Pages workflow в target; `targets/` — манифесты target-репозиториев;
+`memory/`, `docs/`, `tests/`, `.github/workflows/`. Подробная карта — в
+[docs/agent-guide.md](docs/agent-guide.md).
 
 ## Локальная проверка
 
 ```bash
 pip install -r requirements.txt
 python -m unittest discover -s tests -v
-python scripts/check_config.py
+python scripts/check_config.py   # манифесты, guard rules, workflow всех репо
+python scripts/check_docs.py     # битые относительные ссылки в *.md, нумерация CVxx
 ```
 
-Перед push также проверяются `work`, `verify` и `manage-settings`; числа тестов
-не зашиты в документацию, потому что растут с каждым регрессионным исправлением.
+Все четыре репо сразу: `./check_all.sh` из корня workspace. Числа тестов не
+зашиты в документацию — они растут с каждым регрессионным исправлением.
