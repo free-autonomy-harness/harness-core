@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -13,10 +13,12 @@ if str(ROOT) not in sys.path:
 
 from scripts.common import (  # noqa: E402
     GitHub,
+    GitHubError,
     HarnessError,
     env,
     issue_labels,
     load_progress,
+    load_target,
     parse_state_comment,
     upsert_progress,
 )
@@ -112,6 +114,190 @@ def heartbeat(api: GitHub, repo: str, issues: list[dict]) -> None:
         )
 
 
+DEFAULT_NEWS_STALE_MINUTES = 180
+NEWS_WORKFLOW = "news-update.yml"
+NEWS_WORKFLOW_NAME = "Update news"
+
+
+def _news_watchdog_enabled() -> bool:
+    """Watchdog выключается только явным ``NEWS_WATCHDOG=0``.
+
+    Пустое значение и любые другие значения сохраняют прежнее поведение
+    (включено), чтобы оператор мог временно отключить watchdog одной
+    переменной, не меняя код или workflow target-репозитория.
+    """
+    return os.environ.get("NEWS_WATCHDOG", "").strip() != "0"
+
+
+def _news_stale_minutes() -> int:
+    raw = os.environ.get("NEWS_STALE_MINUTES", "").strip()
+    if not raw:
+        return DEFAULT_NEWS_STALE_MINUTES
+    try:
+        value = int(raw)
+    except ValueError:
+        print(
+            f"[news-watchdog] invalid NEWS_STALE_MINUTES={raw!r}; "
+            f"using {DEFAULT_NEWS_STALE_MINUTES}",
+            file=sys.stderr,
+        )
+        return DEFAULT_NEWS_STALE_MINUTES
+    return max(1, value)
+
+
+def _news_repo_and_branch() -> tuple[str, str]:
+    """Resolve fain from the manifest, with explicit env overrides."""
+    manifest = load_target("fain")
+    repo = os.environ.get("NEWS_REPO", "").strip() or str(manifest["repo"])
+    branch = os.environ.get("NEWS_BRANCH", "").strip() or str(manifest["branch"])
+    return repo, branch
+
+
+def _news_workflow_runs(api: GitHub, repo: str) -> list[dict]:
+    """Return recent ``Update news`` runs from the Actions API."""
+    path = f"/repos/{repo}/actions/runs?per_page=100"
+    data = api.get(path) or {}
+    runs = data.get("workflow_runs", []) if isinstance(data, dict) else []
+    return [
+        run
+        for run in runs
+        if isinstance(run, dict)
+        and (
+            str(run.get("name") or "") == NEWS_WORKFLOW_NAME
+            or str(run.get("path") or "").endswith(f"/{NEWS_WORKFLOW}")
+        )
+    ]
+
+
+def _run_time(run: dict, *keys: str) -> datetime | None:
+    for key in keys:
+        raw = str(run.get(key) or "").strip()
+        if not raw:
+            continue
+        try:
+            parsed = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+        except ValueError:
+            continue
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc)
+    return None
+
+
+def news_watchdog(
+    api: GitHub,
+    *,
+    now: datetime | None = None,
+    stale_minutes: int | None = None,
+) -> str | None:
+    """Kick a stale fain news update, unless one is already active.
+
+    Returns a human-readable summary line when the watchdog acts or cannot
+    inspect fain. ``None`` means that there was nothing to report. GitHub
+    permission/not-found errors are deliberately fail-soft: the regular
+    health report must still be produced.
+    """
+    if not _news_watchdog_enabled():
+        return None
+
+    try:
+        repo, branch = _news_repo_and_branch()
+    except HarnessError as exc:
+        return f"- news watchdog: warning: cannot resolve fain target: {exc}"
+
+    try:
+        runs = _news_workflow_runs(api, repo)
+    except GitHubError as exc:
+        if exc.status in {403, 404}:
+            print(
+                f"[news-watchdog] cannot inspect {repo} Actions runs "
+                f"(HTTP {exc.status}); fail-soft",
+                file=sys.stderr,
+            )
+            return (
+                f"- news watchdog: warning: cannot inspect {repo} Actions runs "
+                f"(HTTP {exc.status}); no dispatch"
+            )
+        raise
+    except HarnessError as exc:
+        print(
+            f"[news-watchdog] cannot inspect {repo} Actions runs: {exc}; fail-soft",
+            file=sys.stderr,
+        )
+        return f"- news watchdog: warning: cannot inspect {repo} Actions runs; no dispatch"
+
+    active = [
+        run
+        for run in runs
+        if str(run.get("status") or "").lower() in {"queued", "in_progress"}
+        and (
+            str(run.get("name") or "") == NEWS_WORKFLOW_NAME
+            or str(run.get("path") or "").endswith(f"/{NEWS_WORKFLOW}")
+        )
+    ]
+    if active:
+        return "- news watchdog: active news-update run exists; no dispatch"
+
+    successful = [
+        run
+        for run in runs
+        if str(run.get("conclusion") or "").lower() == "success"
+    ]
+    if not successful:
+        # No successful run can be proven fresh. Treat this as stale, but only
+        # after the active-run guard above so a queued first run is safe.
+        last_success_at = None
+    else:
+        last_success_at = max(
+            (
+                parsed
+                for run in successful
+                if (parsed := _run_time(run, "updated_at", "created_at")) is not None
+            ),
+            default=None,
+        )
+
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    current = current.astimezone(timezone.utc)
+    limit = stale_minutes if stale_minutes is not None else _news_stale_minutes()
+    limit = max(1, int(limit))
+
+    if last_success_at is not None and current - last_success_at <= timedelta(minutes=limit):
+        return None
+
+    try:
+        api.dispatch_workflow(repo, NEWS_WORKFLOW, branch, {"bootstrap": "off"})
+    except GitHubError as exc:
+        if exc.status in {403, 404}:
+            print(
+                f"[news-watchdog] stale news-update in {repo}, but dispatch failed "
+                f"(HTTP {exc.status}); fail-soft",
+                file=sys.stderr,
+            )
+            return (
+                f"- news watchdog: stale → dispatch failed (HTTP {exc.status}); "
+                "no kick"
+            )
+        raise
+    except HarnessError as exc:
+        print(
+            f"[news-watchdog] stale news-update in {repo}, but dispatch failed: {exc}",
+            file=sys.stderr,
+        )
+        return "- news watchdog: stale → dispatch failed; no kick"
+
+    age = (
+        f", last success {int((current - last_success_at).total_seconds() // 60)}m old"
+        if last_success_at is not None
+        else ", no successful run found"
+    )
+    message = f"- news watchdog: stale → kicked {NEWS_WORKFLOW} in {repo}{age}"
+    print(f"[news-watchdog] stale → kicked {NEWS_WORKFLOW} in {repo}{age}")
+    return message
+
+
 def main() -> int:
     repo = env("GITHUB_REPOSITORY", required=True)
     api = GitHub()
@@ -138,6 +324,13 @@ def main() -> int:
         f"- failures (агрегат с последнего resume): {failures}",
         f"- dry-run: {dry_run}",
     ]
+    try:
+        watchdog_line = news_watchdog(api)
+    except Exception as exc:  # noqa: BLE001 — watchdog не должен ронять health
+        print(f"[news-watchdog] fail-soft: {exc}", file=sys.stderr)
+        watchdog_line = f"- news watchdog: warning: fail-soft: {exc}"
+    if watchdog_line:
+        lines.append(watchdog_line)
     for name, issues in labels.items():
         lines.append(f"- {name}: {len(issues)} " + ", ".join(f"#{i['number']}" for i in issues))
 

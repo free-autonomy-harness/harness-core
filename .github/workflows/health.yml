@@ -54,7 +54,13 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
-        run: python scripts/health.py
+          # Optional explicit overrides; otherwise targets/fain.yml is used.
+          NEWS_REPO: ${{ vars.NEWS_REPO }}
+          NEWS_BRANCH: ${{ vars.NEWS_BRANCH }}
+          NEWS_STALE_MINUTES: ${{ vars.NEWS_STALE_MINUTES }}
+          NEWS_WATCHDOG: ${{ vars.NEWS_WATCHDOG }}
+        run: |
+          python scripts/health.py
 
       # Ограниченный self-kick: после УСПЕШНОГО health диспатчит health.yml
       # с reason=stale-watchdog, не чаще раза в HEALTH_KICK_MINUTES (по
