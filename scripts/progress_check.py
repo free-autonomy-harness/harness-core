@@ -1,0 +1,325 @@
+#!/usr/bin/env python3
+"""P4.3: валидатор «отчёт противоречит сам себе» для progress/state-ишью.
+
+Владелец (2026-12-07): «отчёты противоречат сам себе» — один комментарий
+утверждает взаимоисключающее: «задача закрыта» при незалитом PR, «все шаги
+✅» при лейбле ``harness:failed``. Такой отчёт хуже отсутствия отчёта:
+оператор читает «всё готово» и уходит. Валидатор возвращает список
+противоречий, health публикует их в issue (fail-soft: ошибка валидатора
+никогда не роняет цикл).
+
+Правила (пары утверждений, которые не могут быть верны одновременно):
+
+1. done-утверждение (лейбл ``harness:done``, ``"finished": true`` в state,
+   строка «Завершено: да») при этапе «Pull request»/«Merge» в состоянии
+   ``pending``;
+2. все этапы progress-блока ``done``/``skipped`` при лейбле
+   ``harness:failed``;
+3. ``"finished": true`` в state при этапе в состоянии ``failed``;
+4. ``summary`` заявляет «всё готово», а ``next`` указывает следующий шаг
+   (правило оркестратора: «либо доделай, либо оставь finished: false»).
+
+Текст для проверки собирает ``collect_issue_text``: тело progress-комментария
+(``<!-- harness-progress v1 -->``) + тело state-комментария
+(``<!-- harness-state v1 -->``) + строка ``labels: ...``. JSON парсится из
+маркированных блоков; если JSON нет, этапы читаются из markdown-строк
+(архив «предыдущего прогона» в ``<details>`` не учитывается).
+
+Публикация — ``sync_comment``: один комментарий с маркером на issue.
+Повторные прогоны health (каждые 10 минут) не спамят: тело желаемого
+комментария сравнивается дословно, PATCH только при изменениях.
+"""
+from __future__ import annotations
+
+import re
+import sys
+from pathlib import Path
+from typing import Any, Iterable
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts.common import (  # noqa: E402
+    PROGRESS_MARKER,
+    PROGRESS_STAGES,
+    STATE_MARKER,
+    HarnessError,
+    extract_marked_json,
+    latest_marked_comment,
+)
+
+# Маркер комментария-отчёта о противоречиях (как harness-progress/harness-state).
+CONTRADICTION_MARKER = "<!-- harness-progress-check v1 -->"
+
+# Русские названия этапов из PROGRESS_STAGES — попадают в текст противоречия.
+STAGE_LABEL_RU: dict[str, str] = {key: label for key, label in PROGRESS_STAGES}
+STAGE_LABEL_BY_RU: dict[str, str] = {label.lower(): key for key, label in PROGRESS_STAGES}
+
+_STAGE_STATES = {"pending", "running", "done", "failed", "skipped"}
+
+# done-утверждения в тексте комментария.
+DONE_LABEL = "harness:done"
+FINISHED_TRUE_RE = re.compile(r'"finished"\s*:\s*true', re.IGNORECASE)
+FINISHED_LINE_RE = re.compile(r"завершено\s*:\s*\*{0,2}\s*да\b", re.IGNORECASE)
+
+# Лейбл failed в тексте (строка labels/… из collect_issue_text или деталь этапа).
+FAILED_LABEL = "harness:failed"
+
+# markdown-строка этапа: «- ⏳ **[Pull request](url)**: pending» либо
+# «- ✅ **Итог**: done». Достаточно двух форм: с ссылкой и без.
+_MARKDOWN_STATE_RE = r"(?:\]\([^)]*\))?\s*\*\*\s*:\s*([a-z]+)"
+
+# Фразы «всё готово» в summary state-комментария (правило оркестратора).
+SUMMARY_DONE_PHRASES = (
+    "всё готово",
+    "все готово",
+    "всё сделано",
+    "все сделано",
+    "всё выполнено",
+    "все выполнено",
+    "полностью завершена",
+    "задача полностью",
+)
+
+# «Пустые» значения next, которые не считаются незавершённым шагом.
+NEXT_NOOP = {
+    "",
+    "-",
+    "—",
+    ".",
+    "нет",
+    "ничего",
+    "none",
+    "nothing",
+    "n/a",
+    "нет шагов",
+    "нет следующего шага",
+    "нет следующих шагов",
+    "задача завершена",
+}
+
+
+def _norm(text: str) -> str:
+    return " ".join(str(text or "").split()).lower()
+
+
+def _strip_archive(text: str) -> str:
+    """Убрать архив «предыдущего прогона»: прошлый прогон не аргумент."""
+    return re.sub(r"<details>.*?</details>", "", str(text or ""), flags=re.DOTALL | re.IGNORECASE)
+
+
+def _safe_marked_json(text: str, marker: str) -> dict[str, Any] | None:
+    """extract_marked_json, который никогда не бросает исключение."""
+    try:
+        data = extract_marked_json(str(text or ""), marker)
+    except Exception:  # noqa: BLE001 — битый JSON не должен ломать проверку
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _stage_states_from_json(progress: dict[str, Any]) -> dict[str, str]:
+    """Состояния этапов текущего прогона из JSON progress-блока.
+
+    Вложенный ``previous_run`` (архив) не учитывается: он описывает прошлый
+    прогон, а не текущее утверждение.
+    """
+    out: dict[str, str] = {}
+    for key, _label in PROGRESS_STAGES:
+        item = progress.get(key)
+        if not isinstance(item, dict):
+            continue
+        state = str(item.get("state") or "").strip().lower()
+        if state in _STAGE_STATES:
+            out[key] = state
+    return out
+
+
+def _stage_states_from_markdown(text: str) -> dict[str, str]:
+    """Fallback без JSON: состояния этапов из markdown-строк рендера."""
+    out: dict[str, str] = {}
+    for line in _strip_archive(text).splitlines():
+        norm_line = _norm(line)
+        for key, label in PROGRESS_STAGES:
+            if key in out or label.lower() not in norm_line:
+                continue
+            match = re.search(
+                re.escape(label.lower()) + _MARKDOWN_STATE_RE, norm_line
+            )
+            if match and match.group(1) in _STAGE_STATES:
+                out[key] = match.group(1)
+    return out
+
+
+def _stage_states(text: str, progress: dict[str, Any] | None) -> dict[str, str]:
+    if progress is not None:
+        return _stage_states_from_json(progress)
+    return _stage_states_from_markdown(text)
+
+
+def _done_sources(raw: str, state: dict[str, Any] | None) -> list[str]:
+    """Какие именно done-утверждения найдены (для текста противоречия)."""
+    norm = _norm(raw)
+    sources: list[str] = []
+    if DONE_LABEL in norm:
+        sources.append(f"лейбл `{DONE_LABEL}`")
+    if FINISHED_TRUE_RE.search(norm) or (state or {}).get("finished") is True:
+        sources.append("state: `finished: true`")
+    if FINISHED_LINE_RE.search(norm):
+        sources.append("строка «Завершено: да»")
+    return sources
+
+
+def find_contradictions(text: str) -> list[str]:
+    """Список противоречий в тексте (progress + state + labels); [] — чисто.
+
+    Чистая функция: никакого API, никакого I/O — тестируется на строках.
+    """
+    raw = str(text or "")
+    if not raw.strip():
+        return []
+
+    progress = _safe_marked_json(raw, PROGRESS_MARKER)
+    state = _safe_marked_json(raw, STATE_MARKER)
+    # Архив прошлого прогона выбрасываем из текстового анализа: строки
+    # «предыдущего прогона» не описывают текущее состояние задачи.
+    stripped = _strip_archive(raw)
+    norm = _norm(stripped)
+    stages = _stage_states(stripped, progress)
+
+    contradictions: list[str] = []
+
+    done_sources = _done_sources(stripped, state)
+    pending_stages = [key for key in ("pr", "merge") if stages.get(key) == "pending"]
+    if done_sources and pending_stages:
+        names = " / ".join(f"«{STAGE_LABEL_RU[key]}»" for key in pending_stages)
+        contradictions.append(
+            "задача объявлена закрытой (" + ", ".join(done_sources)
+            + f"), но этап {names} — pending"
+        )
+
+    failed_stages = sorted(key for key, st in stages.items() if st == "failed")
+    done_or_skipped = [key for key, st in stages.items() if st in {"done", "skipped"}]
+    failed_claim = FAILED_LABEL in norm
+    if (
+        failed_claim
+        and "done" in stages.values()
+        and len(done_or_skipped) >= 2
+        and not failed_stages
+    ):
+        contradictions.append(
+            f"все этапы progress-блока завершены (done/skipped), но задача помечена `{FAILED_LABEL}`"
+        )
+
+    if (state or {}).get("finished") is True and failed_stages:
+        names = ", ".join(f"«{STAGE_LABEL_RU[key]}»" for key in failed_stages)
+        contradictions.append(
+            "state утверждает `finished: true`, но этап " + names + " — failed"
+        )
+
+    if isinstance(state, dict):
+        summary = _norm(state.get("summary"))
+        next_value = _norm(state.get("next"))
+        if (
+            any(phrase in summary for phrase in SUMMARY_DONE_PHRASES)
+            and next_value not in NEXT_NOOP
+        ):
+            contradictions.append(
+                "summary заявляет «всё готово», но next указывает следующий шаг: "
+                + f"«{str(state.get('next')).strip()[:120]}»"
+            )
+
+    # Порядок детерминированный и без дублей: тело комментария-отчёта
+    # сравнивается дословно, поэтому нестабильный список ломал бы dedupe.
+    return sorted(dict.fromkeys(contradictions))
+
+
+def collect_issue_text(
+    progress_body: str,
+    state_body: str,
+    labels: Iterable[str] = (),
+) -> str:
+    """Склеить тексты задачи: progress-комментарий + state + лейблы.
+
+    Лейблы добавляются строкой ``labels: ...`` — правила валидатора
+    («harness:done», «harness:failed») работают на тексте, поэтому факт
+    лейблов подмешивается явно.
+    """
+    parts = [str(progress_body or ""), str(state_body or "")]
+    named = [str(label).strip() for label in (labels or ()) if str(label).strip()]
+    if named:
+        parts.append("labels: " + ", ".join(named))
+    return "\n\n".join(part for part in parts if part.strip())
+
+
+def scan_issue(
+    comments: list[dict[str, Any]],
+    labels: Iterable[str] = (),
+    *,
+    bot: str = "",
+) -> list[str]:
+    """Противоречия по готовому списку комментариев issue (без новых GET)."""
+    progress = latest_marked_comment(comments, PROGRESS_MARKER, bot)
+    state = latest_marked_comment(comments, STATE_MARKER, bot)
+    text = collect_issue_text(
+        str((progress or {}).get("body") or ""),
+        str((state or {}).get("body") or ""),
+        labels,
+    )
+    return find_contradictions(text)
+
+
+def render_check_comment(contradictions: Iterable[str] = ()) -> str:
+    """Тело комментария-отчёта; детерминировано для dedupe по дословному телу."""
+    items = sorted(dict.fromkeys(str(item).strip() for item in (contradictions or ()) if str(item).strip()))
+    lines = [CONTRADICTION_MARKER, "## Harness: отчёт противоречит сам себе", ""]
+    if items:
+        lines += [
+            "В progress/state-комментарии найдены взаимоисключающие утверждения "
+            "(валидатор P4.3, fail-soft — на работу цикла не влияет):",
+            "",
+        ]
+        lines += [f"{index}. {item}" for index, item in enumerate(items, 1)]
+        lines += ["", "_Приведите отчёт задачи к одному мнению: либо продолжаем, либо закрыто._", ""]
+    else:
+        lines += [
+            "Ранее найденные противоречия в актуальных комментариях задачи "
+            "больше не воспроизводятся.",
+            "",
+        ]
+    return "\n".join(lines)
+
+
+def sync_comment(
+    api: Any,
+    repo: str,
+    number: int,
+    contradictions: Iterable[str] = (),
+    *,
+    bot: str,
+    comments: list[dict[str, Any]] | None = None,
+) -> str:
+    """Опубликовать/обновить комментарий-отчёт; вернуть действие.
+
+    Anti-spam: health зовёт это каждые 10 минут, поэтому комментарий
+    создаётся один раз и дальше только редактируется; при неизменном теле
+    записи нет вовсе. Список ``comments`` передаётся готовым (health уже
+    скачал комментарии), чтобы не дёргать API второй раз.
+    """
+    body = render_check_comment(contradictions)
+    has_items = "найдены взаимоисключающие" in body
+    if comments is None:
+        comments = api.issue_comments(repo, number)
+    existing = latest_marked_comment(list(comments), CONTRADICTION_MARKER, bot)
+    if existing is not None and str(existing.get("body") or "") == body:
+        return "same"
+    if existing is not None:
+        try:
+            api.update_comment(repo, int(existing["id"]), body)
+            return "updated" if has_items else "resolved"
+        except HarnessError:
+            pass  # комментарий удалён между GET и PATCH — создадим новый
+    if has_items:
+        api.comment(repo, number, body)
+        return "created"
+    return "clean"

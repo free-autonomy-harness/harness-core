@@ -1,0 +1,374 @@
+"""P4.3: регрессия «отчёт противоречит сам себе» (валидатор progress/state).
+
+Один и тот же отчёт не должен утверждать взаимоисключающее: «задача
+закрыта» при незалитом PR, «все шаги ✅» при лейбле ``harness:failed``,
+``finished: true`` при упавшем этапе, «всё готово» в summary при
+непустом next. Валидатор — чистая функция ``find_contradictions`` на
+тексте (progress-комментарий + state + строка labels), интеграция в
+``core / health`` — fail-soft с одним комментарием-отчётом на issue
+(anti-spam: тело сравнивается дословно).
+"""
+from __future__ import annotations
+
+import sys
+import unittest
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from scripts import health, progress_check  # noqa: E402
+from scripts.common import (  # noqa: E402
+    PROGRESS_MARKER,
+    HarnessError,
+    render_progress,
+    state_comment,
+)
+
+BOT = "free-autonomy-harness-bot[bot]"
+
+
+def bot_comment(body: str, comment_id: int = 1) -> dict[str, Any]:
+    return {"id": comment_id, "body": body, "user": {"login": BOT}}
+
+
+def human_comment(body: str, comment_id: int = 2) -> dict[str, Any]:
+    return {"id": comment_id, "body": body, "user": {"login": "someone-else"}}
+
+
+def all_done_progress() -> dict[str, Any]:
+    return {
+        "queued": {"state": "done"},
+        "dispatch": {"state": "done"},
+        "agent": {"state": "done"},
+        "patch": {"state": "done"},
+        "verify": {"state": "done"},
+        "pr": {"state": "done"},
+        "merge": {"state": "done"},
+        "done": {"state": "done"},
+    }
+
+
+class FindContradictionsTest(unittest.TestCase):
+    def test_clean_report_is_silent(self) -> None:
+        """Живой цикл (работа продолжается, PR слит) — ни одного противоречия."""
+        progress = {
+            "queued": {"state": "done"},
+            "dispatch": {"state": "done"},
+            "agent": {"state": "done"},
+            "pr": {"state": "done"},
+            "merge": {"state": "done"},
+        }
+        text = progress_check.collect_issue_text(
+            render_progress(progress),
+            state_comment(
+                {
+                    "iteration": 2,
+                    "finished": False,
+                    "plan": ["шаг 1", "шаг 2"],
+                    "summary": "сделан первый шаг",
+                    "next": "довести тесты",
+                }
+            ),
+            ["harness:continue", "target:core"],
+        )
+        self.assertEqual(progress_check.find_contradictions(text), [])
+
+    def test_done_claim_with_pending_pr(self) -> None:
+        """«Задача закрыта» при этапе Pull request = pending — противоречие."""
+        progress = {"agent": {"state": "done"}, "pr": {"state": "pending"}}
+        text = progress_check.collect_issue_text(
+            render_progress(progress),
+            state_comment({"iteration": 1, "finished": True}),
+            [],
+        )
+        contradictions = progress_check.find_contradictions(text)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("pending", contradictions[0])
+        self.assertIn("Pull request", contradictions[0])
+
+    def test_done_label_with_pending_merge(self) -> None:
+        """Лейбл harness:done + этап Merge pending — противоречие."""
+        progress = {"pr": {"state": "done"}, "merge": {"state": "pending"}}
+        text = progress_check.collect_issue_text(
+            render_progress(progress), "", ["harness:done"]
+        )
+        contradictions = progress_check.find_contradictions(text)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("Merge", contradictions[0])
+        self.assertIn("harness:done", contradictions[0])
+
+    def test_all_done_with_failed_label(self) -> None:
+        """Все этапы ✅ при лейбле harness:failed — противоречие."""
+        text = progress_check.collect_issue_text(
+            render_progress(all_done_progress()), "", ["harness:failed"]
+        )
+        contradictions = progress_check.find_contradictions(text)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("harness:failed", contradictions[0])
+
+    def test_failed_stage_with_failed_label_is_consistent(self) -> None:
+        """Упавший этап + лейбл harness:failed — это согласовано, не противоречие."""
+        progress = {
+            "agent": {"state": "done"},
+            "patch": {"state": "failed", "detail": "guard reject"},
+        }
+        text = progress_check.collect_issue_text(
+            render_progress(progress), "", ["harness:failed"]
+        )
+        self.assertEqual(progress_check.find_contradictions(text), [])
+
+    def test_finished_true_with_failed_stage(self) -> None:
+        """state finished=true при упавшем этапе — противоречие."""
+        progress = {"pr": {"state": "failed"}}
+        text = progress_check.collect_issue_text(
+            render_progress(progress),
+            state_comment({"iteration": 3, "finished": True}),
+            [],
+        )
+        contradictions = progress_check.find_contradictions(text)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("finished: true", contradictions[0])
+        self.assertIn("failed", contradictions[0])
+
+    def test_summary_vse_gotovo_with_next_step(self) -> None:
+        """summary «всё готово» + непустой next — противоречие (правило оркестратора)."""
+        text = progress_check.collect_issue_text(
+            "",
+            state_comment(
+                {
+                    "iteration": 1,
+                    "finished": False,
+                    "summary": "всё готово, задача закрыта",
+                    "next": "поправить flaky-тест",
+                }
+            ),
+            [],
+        )
+        contradictions = progress_check.find_contradictions(text)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("next", contradictions[0])
+
+    def test_summary_vse_gotovo_with_noop_next_is_silent(self) -> None:
+        """«Всё готово» с пустым/заглушечным next — не противоречие."""
+        for next_value in ("", "—", "нет", "ничего", "нет следующих шагов"):
+            text = progress_check.collect_issue_text(
+                "",
+                state_comment({"summary": "всё готово", "next": next_value}),
+                [],
+            )
+            self.assertEqual(
+                progress_check.find_contradictions(text),
+                [],
+                f"next={next_value!r} не должен считаться незавершённым шагом",
+            )
+
+    def test_markdown_only_without_json(self) -> None:
+        """Старые комментарии без JSON-блока тоже проверяются (markdown-фолбэк)."""
+        body = (
+            "## Harness: состояние итерации\n"
+            "- Завершено: **да ✅**\n"
+            "\n"
+            "## Harness: что происходит\n"
+            "- ✅ **Агент и модель**: done\n"
+            "- ⏳ **[Pull request](https://github.com/o/r/pull/1)**: pending\n"
+        )
+        contradictions = progress_check.find_contradictions(body)
+        self.assertEqual(len(contradictions), 1)
+        self.assertIn("Pull request", contradictions[0])
+
+    def test_previous_run_archive_is_ignored(self) -> None:
+        """Архив прошлого прогона в <details> не считается текущим утверждением."""
+        body = (
+            "## Harness: что происходит\n"
+            "- ❌ **Агент и модель**: failed — timeout\n"
+            "\n"
+            "<details><summary>Предыдущий прогон (архив)</summary>\n"
+            "- ✅ **Итог**: done\n"
+            "- ✅ **Merge**: done\n"
+            "</details>\n"
+        )
+        text = progress_check.collect_issue_text(
+            body, "", ["harness:failed"]
+        )
+        self.assertEqual(progress_check.find_contradictions(text), [])
+
+    def test_empty_and_garbage_are_silent(self) -> None:
+        """Пустой текст, мусор и битый JSON не ломают валидатор."""
+        for text in ("", "   ", "случайный текст без маркеров", "labels: harness:failed"):
+            self.assertEqual(progress_check.find_contradictions(text), [])
+        broken = PROGRESS_MARKER + "\n```json\n{not json\n```\n"
+        self.assertEqual(progress_check.find_contradictions(broken), [])
+
+    def test_contradiction_list_is_deterministic(self) -> None:
+        """Один и тот же текст даёт один и тот же список (для dedupe по телу)."""
+        progress = {"agent": {"state": "done"}, "pr": {"state": "pending"}}
+        text = progress_check.collect_issue_text(
+            render_progress(progress),
+            state_comment({"finished": True, "summary": "все сделано", "next": "ждать"}),
+            ["harness:failed"],
+        )
+        first = progress_check.find_contradictions(text)
+        second = progress_check.find_contradictions(text)
+        self.assertEqual(first, second)
+        self.assertGreaterEqual(len(first), 2)
+
+    def test_scan_issue_reads_only_bot_comments(self) -> None:
+        """Чужие комментарии не участвуют: валидатор смотрит отчёт харнеса."""
+        contradictory = render_progress({"pr": {"state": "pending"}}) + "\nЗавершено: **да ✅**"
+        comments = [human_comment(contradictory)]
+        self.assertEqual(progress_check.scan_issue(comments, [], bot=BOT), [])
+        comments = [human_comment(contradictory), bot_comment(contradictory)]
+        self.assertTrue(progress_check.scan_issue(comments, [], bot=BOT))
+
+
+class FakeApi:
+    """Минимальный клиент для sync_comment: комментарии в памяти."""
+
+    def __init__(self, comments: list[dict[str, Any]] | None = None, fail_update: bool = False):
+        self.comments = list(comments or [])
+        self.posted: list[tuple[str, int, str]] = []
+        self.updated: list[tuple[int, str]] = []
+        self.fail_update = fail_update
+
+    def issue_comments(self, repo: str, number: int) -> list[dict[str, Any]]:
+        return list(self.comments)
+
+    def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
+        self.posted.append((repo, number, body))
+        item = {"id": 100 + len(self.posted), "body": body, "user": {"login": BOT}}
+        self.comments.append(item)
+        return item
+
+    def update_comment(self, repo: str, comment_id: int, body: str) -> dict[str, Any]:
+        if self.fail_update:
+            raise HarnessError("comment deleted between GET and PATCH")
+        self.updated.append((comment_id, body))
+        for item in self.comments:
+            if int(item["id"]) == int(comment_id):
+                item["body"] = body
+        return {"id": comment_id}
+
+
+class SyncCommentTest(unittest.TestCase):
+    def test_creates_once_and_does_not_spam(self) -> None:
+        """Повторный прогон health с тем же телом ничего не пишет (anti-spam)."""
+        api = FakeApi()
+        contradictions = ["задача объявлена закрытой, но этап «Pull request» — pending"]
+        self.assertEqual(
+            progress_check.sync_comment(api, "o/r", 7, contradictions, bot=BOT),
+            "created",
+        )
+        self.assertEqual(
+            progress_check.sync_comment(api, "o/r", 7, contradictions, bot=BOT),
+            "same",
+        )
+        self.assertEqual(len(api.posted), 1)
+        self.assertEqual(api.updated, [])
+        self.assertIn(progress_check.CONTRADICTION_MARKER, api.posted[0][2])
+
+    def test_updates_when_contradictions_change(self) -> None:
+        api = FakeApi()
+        progress_check.sync_comment(api, "o/r", 7, ["противоречие A"], bot=BOT)
+        self.assertEqual(
+            progress_check.sync_comment(
+                api, "o/r", 7, ["противоречие A", "противоречие B"], bot=BOT
+            ),
+            "updated",
+        )
+        self.assertEqual(len(api.updated), 1)
+        self.assertIn("противоречие B", api.updated[0][1])
+
+    def test_resolves_when_contradictions_gone(self) -> None:
+        """Противоречия исчезли — комментарий отмечает это один раз, без спама."""
+        api = FakeApi()
+        progress_check.sync_comment(api, "o/r", 7, ["противоречие A"], bot=BOT)
+        self.assertEqual(progress_check.sync_comment(api, "o/r", 7, [], bot=BOT), "resolved")
+        self.assertIn("не воспроизводятся", api.updated[0][1])
+        self.assertEqual(progress_check.sync_comment(api, "o/r", 7, [], bot=BOT), "same")
+        self.assertEqual(len(api.posted), 1)
+        self.assertEqual(len(api.updated), 1)
+
+    def test_clean_issue_gets_no_comment(self) -> None:
+        api = FakeApi()
+        self.assertEqual(progress_check.sync_comment(api, "o/r", 7, [], bot=BOT), "clean")
+        self.assertEqual(api.posted, [])
+        self.assertEqual(api.updated, [])
+
+    def test_update_failure_falls_back_to_create(self) -> None:
+        """PATCH упал (комментарий удалён между GET и PATCH) — отчёт не теряется."""
+        existing = bot_comment(progress_check.render_check_comment(["старое"]), 55)
+        api = FakeApi(comments=[existing], fail_update=True)
+        action = progress_check.sync_comment(api, "o/r", 7, ["новое"], bot=BOT)
+        self.assertEqual(action, "created")
+        self.assertEqual(len(api.posted), 1)
+        self.assertIn("новое", api.posted[0][2])
+
+    def test_render_is_deterministic_and_deduplicated(self) -> None:
+        first = progress_check.render_check_comment(["B", "A", "B"])
+        second = progress_check.render_check_comment(["A", "B"])
+        self.assertEqual(first, second)
+        self.assertIn("1. A", first)
+        self.assertIn("2. B", first)
+
+
+class HealthIntegrationTest(unittest.TestCase):
+    """Интеграция в core / health: строка в сводке, fail-soft, без новых GET."""
+
+    ISSUE = {"number": 7, "labels": [{"name": "harness:failed"}]}
+
+    def test_reports_contradiction_in_summary_line(self) -> None:
+        contradictory = render_progress(all_done_progress())
+        api = FakeApi(comments=[bot_comment(contradictory)])
+        line = health.progress_check_line(api, "o/r", self.ISSUE, api.comments, BOT)
+        self.assertIn("ОТЧЁТ ПРОТИВОРЕЧИТ СЕБЕ", line)
+        self.assertIn("#7", line)
+        # Комментарий-отчёт опубликован в issue.
+        self.assertEqual(len(api.posted), 1)
+        self.assertIn("все этапы progress-блока завершены", api.posted[0][2])
+
+    def test_clean_issue_adds_no_line(self) -> None:
+        """Согласованный отчёт (работа продолжается) — ни строки, ни комментария."""
+        issue = {"number": 7, "labels": [{"name": "harness:continue"}]}
+        progress = {
+            "agent": {"state": "done"},
+            "pr": {"state": "done"},
+            "merge": {"state": "done"},
+        }
+        api = FakeApi(comments=[bot_comment(render_progress(progress))])
+        self.assertEqual(
+            health.progress_check_line(api, "o/r", issue, api.comments, BOT),
+            "",
+        )
+        self.assertEqual(api.posted, [])
+
+    def test_api_failure_is_fail_soft(self) -> None:
+        """Ошибка API/валидатора — строка с fail-soft, не исключение."""
+
+        class BrokenApi(FakeApi):
+            def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
+                raise HarnessError("network down")
+
+        contradictory = render_progress(all_done_progress())
+        api = BrokenApi(comments=[bot_comment(contradictory)])
+        line = health.progress_check_line(api, "o/r", self.ISSUE, api.comments, BOT)
+        self.assertIn("fail-soft", line)
+
+    def test_unexpected_error_is_fail_soft(self) -> None:
+        """Даже неожиданное исключение валидатора не покидает health."""
+
+        class ExplodingApi(FakeApi):
+            def comment(self, repo: str, number: int, body: str) -> dict[str, Any]:
+                raise RuntimeError("boom")
+
+        contradictory = render_progress(all_done_progress())
+        api = ExplodingApi(comments=[bot_comment(contradictory)])
+        line = health.progress_check_line(api, "o/r", self.ISSUE, api.comments, BOT)
+        self.assertIn("fail-soft", line)
+        self.assertIn("boom", line)
+
+
+if __name__ == "__main__":
+    unittest.main()
