@@ -1,0 +1,22 @@
+# P1.4: манифест A/B-батча памяти (baseline vs retrieved) для реальных проектов.
+# Запуск: python3 scripts/ab_batch.py --pairs-file scripts/ab_batch.yml
+# Отчёт пишется в ./ab_batch_report.json (переопределяется --report).
+#
+# Каждая пара — ОДНА задача, два issue (baseline/retrieved) с идентичными
+# телами (маркер `<!-- ab-pair:pairN -->`), метки backlog/dry-run/target:fain.
+# Прогоны строго последовательны: baseline agent → publish dry-run →
+# retrieved agent → publish dry-run. GitHub merge невозможен: HARNESS_DRY_RUN=true
+# на время батча (переопределяется --no-dry-run), значение восстанавливается в finally.
+#
+# Пины: HERMES_DISABLED_ROUTES в harness-work выставляется в «все маршруты,
+# кроме model_route» на время батча (тоже восстанавливается).
+
+target: fain
+model_route: glm-5.3-flash-nvidia
+issue_repo: free-autonomy-harness/harness-core
+work_repo: free-autonomy-harness/harness-work
+
+pairs:
+  - { pair: pair11, baseline: 46, retrieved: 47 }
+  - { pair: pair12, baseline: 70, retrieved: 71 }
+  - { pair: pair13, baseline: 72, retrieved: 73 }

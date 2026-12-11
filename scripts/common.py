@@ -998,6 +998,13 @@ class GitHub:
                 raise
             self.post(f"/repos/{repo}/actions/variables", payload)
 
+    def delete_variable(self, repo: str, name: str) -> None:
+        try:
+            self.delete(f"/repos/{repo}/actions/variables/{urllib.parse.quote(name, safe='')}")
+        except GitHubError as exc:
+            if exc.status != 404:
+                raise
+
 
 # --------------------------------------------------------------------- helpers
 def env(name: str, default: str | None = None, *, required: bool = False) -> str:
