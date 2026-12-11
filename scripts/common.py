@@ -491,6 +491,27 @@ class GitHubError(HarnessError):
         super().__init__(f"GitHub API {status} for {url}: {body[:800]}")
 
 
+class CommentPage(list):
+    """Список комментариев + метаданные пагинации repo_issue_comments.
+
+    Наследуем list, чтобы старые вызовы/тесты (просто список) не меняли
+    контракт. `truncated` говорит, что предохранитель остановил обход раньше
+    watermark; `oldest_id` — самый старый id в уже собранных страницах.
+    """
+
+    truncated: bool = False
+    oldest_id: int | None = None
+
+
+def _oldest_comment_id(items: Iterable[dict[str, Any]]) -> int | None:
+    ids = [
+        int(item["id"])
+        for item in items
+        if isinstance(item, dict) and isinstance(item.get("id"), int)
+    ]
+    return min(ids) if ids else None
+
+
 class GitHub:
     """Минимальный клиент GitHub REST API на stdlib."""
 
@@ -768,7 +789,9 @@ class GitHub:
         sort: str = "created",
         direction: str = "desc",
         max_pages: int = 3,
-    ) -> list[dict[str, Any]]:
+        stop_at_id: int | None = None,
+        safety_max_pages: int = 20,
+    ) -> "CommentPage":
         """Свежие комментарии по ВСЕМУ репо (GET /repos/{repo}/issues/comments).
 
         Нужен dispatch-rescue: потерянные `/harness …`-команды могут лежать в
@@ -776,16 +799,59 @@ class GitHub:
         repo-список с sort=created даёт их за 1-2 запроса. В каждом элементе
         есть id, issue_url, body, author_association и user — этого хватает,
         чтобы разобрать команду; полный issue при применении читается отдельно.
+
+        Без `stop_at_id` — прежнее поведение: не больше `max_pages` страниц
+        (по умолчанию 3), чтобы не раздувать API на bootstrap-скане.
+
+        С `stop_at_id` (watermark rescue-скана) листаем страницы сверху вниз,
+        пока не дойдём до страницы, где самый старый комментарий уже
+        `<= stop_at_id`; эту страницу дочитываем целиком и останавливаемся.
+        Предохранитель — `safety_max_pages` (по умолчанию 20). Если cap
+        упёрся раньше watermark, возвращаем `CommentPage.truncated = True`:
+        вызывающий не должен двигать watermark мимо непрочитанного разрыва.
         """
-        out: list[dict[str, Any]] = []
-        for page in range(1, max(1, max_pages) + 1):
+        out: "CommentPage" = CommentPage()
+        if stop_at_id is None or int(stop_at_id) <= 0:
+            for page in range(1, max(1, max_pages) + 1):
+                batch = self.get(
+                    f"/repos/{repo}/issues/comments"
+                    f"?per_page=100&page={page}&sort={sort}&direction={direction}"
+                ) or []
+                out.extend(item for item in batch if isinstance(item, dict))
+                if len(batch) < 100:
+                    break
+            out.oldest_id = _oldest_comment_id(out)
+            return out
+
+        stop = int(stop_at_id)
+        reached = False
+        for page in range(1, max(1, safety_max_pages) + 1):
             batch = self.get(
                 f"/repos/{repo}/issues/comments"
                 f"?per_page=100&page={page}&sort={sort}&direction={direction}"
             ) or []
             out.extend(item for item in batch if isinstance(item, dict))
-            if len(batch) < 100:
+            if not batch:
+                reached = True
                 break
+            oldest = _oldest_comment_id(batch)
+            if oldest is not None and oldest <= stop:
+                # Страница уже дочитана целиком — всё новее watermark собрано.
+                reached = True
+                break
+            if len(batch) < 100:
+                # История закончилась: ниже watermark ничего нет.
+                reached = True
+                break
+        out.oldest_id = _oldest_comment_id(out)
+        out.truncated = not reached
+        if out.truncated:
+            print(
+                "warning: repo_issue_comments упёрся в safety cap "
+                f"{max(1, safety_max_pages)} страниц, watermark {stop} не достигнут "
+                "— watermark не двигаем, чтобы не потерять команды",
+                file=sys.stderr,
+            )
         return out
 
     def ensure_label(self, repo: str, name: str, color: str = "ededed", description: str = "") -> None:

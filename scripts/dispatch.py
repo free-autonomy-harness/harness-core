@@ -319,7 +319,9 @@ def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
             log(f"comment rescue: watermark {raw!r} не число — сканируем окно bootstrap")
 
     try:
-        comments = api.repo_issue_comments(core_repo)
+        comments = api.repo_issue_comments(
+            core_repo, stop_at_id=watermark or None
+        )
     except (GitHubError, HarnessError) as exc:
         log(f"comment rescue: список комментариев недоступен ({str(exc)[:120]}) — пропуск")
         return 0
@@ -359,7 +361,17 @@ def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
 
     ids = [int(item["id"]) for item in comments if isinstance(item.get("id"), int)]
     new_watermark = max([watermark, *ids])
-    if failed_ids:
+    if getattr(comments, "truncated", False):
+        # Предохранитель пагинации остановил скан, не дойдя до watermark:
+        # между старым watermark и самой старой прочитанной страницей могли
+        # остаться необработанные команды. Watermark не двигаем — иначе они
+        # потеряются навсегда; следующий прогон дочитает разрыв.
+        new_watermark = watermark
+        log(
+            "comment rescue: пагинация упёрлась в safety cap — "
+            "watermark не двигаем, разрыв дочитает следующий прогон"
+        )
+    elif failed_ids:
         # Не продвигаемся мимо самой ранней временной ошибки. Уже применённые
         # команды после неё следующий прогон применит повторно — это безопасно:
         # apply_issue_command идемпотентен (guards dry-run/active/blocked/done).
