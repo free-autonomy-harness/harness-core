@@ -105,9 +105,14 @@ selected: harness-work + harness-verify), `REVIEWER_APP_ID` ← `APP_ID`
 (основной бот, org secret). Отдельные секреты при необходимости
 перекрывают fallback.
 
-1. **`NVIDIA_API_KEY` как org secret (selected: harness-work + harness-verify)** —
+1. **`NVIDIA_API_KEY` как org secret (selected: harness-work + harness-verify +
+   harness-core)** —
    ключ модели независимого ревьюера (`verify / meta-review`; модель по
    умолчанию `moonshotai/kimi-k3.1-pro`, override — переменная `REVIEW_MODEL`).
+   Тот же org secret нужен и **harness-core** — для LLM-triage target/лейблов в
+   `core / dispatch` (env добавлен в workflow, коммит `4a1765a`): если secret
+   выбран как «selected repositories», `harness-core` обязан быть в списке.
+   Без ключа triage fail-soft → clarify-вопрос оператору, очередь не падает.
    Нет ключа → check run `meta-review` = failure с «reviewer unavailable»,
    merger не сливает (`verify/README.md`). **2026-12-08: kimi отвечает пусто
    (живой факт — verdict «unavailable: NVIDIA API returned an empty answer»);
@@ -132,6 +137,8 @@ selected: harness-work + harness-verify), `REVIEWER_APP_ID` ← `APP_ID`
    `manage / harness-edit-merge` разрешает ручной запуск только этому логину;
    не задана или не совпала — красный шаг без merge.
 
+- **Параллельные слоты ключей** — функционал уже есть (CV136): variable `HARNESS_KEY_SLOTS=N` в core/work + секреты `NVIDIA_API_KEY_1..N`, слот = `issue % N` (0 → N); по умолчанию 1 — без дополнительных нумерованных ключей параллелизма нет.
+
 Плюс **права Admin App**: `Pull requests: write` + `Checks: write`. Они записаны
 в `manage-settings/bootstrap/app-manifest.yml`, выдаются только в UI GitHub
 руками. `Checks: read` недостаточно: живой run `47694129282` показал, что токен
@@ -146,10 +153,12 @@ fail-closed шаги ревьюера и merger'а.
 
 ### Fain
 
-Для `harness-fain` **новых обязательных секретов нет**: RSS → JSON работает без
-них, `GITHUB_TOKEN` выдаёт GitHub автоматически. Опционально можно завести секрет
-**`GEMINI_KEYS`** (ключи через запятую) в репо `harness-fain` — только если нужен
-ИИ-анализ новостей, как в Cloudflare Worker.
+Для `harness-fain` **обязательных секретов нет**: RSS → JSON работает без них,
+`GITHUB_TOKEN` выдаёт GitHub автоматически. Опционально в репо `harness-fain`:
+**`TELEGRAM_BOT_TOKEN`** + **`TELEGRAM_CHAT_ID`** — публикация ленты в канал (CV146),
+и **`NVIDIA_API_KEY`** — ИИ-анализ новостей в Telegram-посте (CV148:
+`news-update.yml` читает `secrets.NVIDIA_API_KEY`; без ключа fail-soft — пост уходит
+без секции 🤖, живой анализ ждёт заводки секрета).
 
 ## 4. Живой A/B P1.3
 
@@ -283,7 +292,7 @@ Dry-run PR сами по себе не доказывают качество mer
 | PAT: `build_type=workflow` для Pages нового target-репо | один раз на каждый target-репо с сайтом на workflow-сборке | **API-невозможно** для имеющихся токенов: installation-токен App → `POST /pages` = 403, `PUT /pages` для сайта, созданного `GITHUB_TOKEN`, = 403 (run `47560168121`); `GITHUB_TOKEN` → `PUT /pages` = 403 (run `47558712228`) | Создать PAT с правом Pages, `PUT /repos/OWNER/REPO/pages` c `{"build_type":"workflow"}`. Дальше сайт держит `manage / settings` (cron */30) | **сделано** для sandbox (manage run `47393500023`), lab (PAT владельца) и **console 2026-12-10** (`POST /pages` = 201, повторный deploy success; до этого `configure-pages` падал `Get Pages site failed: Not Found` → `Create Pages site failed: Resource not accessible by integration`). Для новых target — разовый шаг (CV95 = PARTIAL): если сайта нет, `POST /repos/OWNER/REPO/pages` с `{"build_type":"workflow"}`, если есть — `PUT`. Для **служебных листьев** PAT не нужен: `manage / repo-new` с `template=leaf` сам включает Pages «Deploy from a branch» (CV123, живой прогон `harness-leaf-test`) |
 | Секреты `APP_ID` + `APP_PRIVATE_KEY` (core, work, verify) | первичная установка; ротация приватного ключа | **API-невозможно** — приватный ключ генерирует и отдаёт GitHub в UI (файл `.pem`), значение читает только владелец | Settings → Developer settings → GitHub Apps → App → Generate private key; `gh secret set APP_PRIVATE_KEY < key.pem --org OWNER --repos ...`; проверить: `openssl pkey -in key.pem -noout -check`. Имена `APP_ID`/`APP_PRIVATE_KEY` — org-level, видимость All repositories | **сделано** (bootstrap.md: org secrets, видны всем четырём репо) |
 | Секреты `MANAGE_APP_ID` + `MANAGE_APP_PRIVATE_KEY` (manage-settings) | первичная установка Admin App; ротация ключа | **API-невозможно** — ключ выдаёт GitHub в UI | `manage-settings/README.md`, шаг 3: создать App по манифесту → скачать `.pem` → `gh secret set MANAGE_APP_ID/MANAGE_APP_PRIVATE_KEY --org OWNER --repos manage-settings`. Имена заняты ботом в core/work — не трогать | **сделано** (App `free-autonomy-harness-settings` работает: installation id `186829886`, покрыто 7 репо) |
-| Секрет `NVIDIA_API_KEY` (harness-work; org, selected: harness-work + harness-verify) | первичная установка; смена/истечение модельного ключа | **API-невозможно** — ключ выдаёт провайдер моделей, не GitHub | `harness-work` → Settings → Secrets → `NVIDIA_API_KEY` (один ключ на маршруты NVIDIA из `work/scripts/model_chain.json`). Тот же ключ обслуживает ревьюера мета-редактора (fallback `REVIEW_API_KEY`) | **сделано** (все прогоны агента идут; ревьюер тоже — живой approve/reject 2026-12-08) |
+| Секрет `NVIDIA_API_KEY` (org, selected: harness-work + harness-verify + **harness-core**) | первичная установка; смена/истечение модельного ключа | **API-невозможно** — ключ выдаёт провайдер моделей, не GitHub | `harness-work` → Settings → Secrets → `NVIDIA_API_KEY` (один ключ на маршруты NVIDIA из `work/scripts/model_chain.json`). Тот же ключ обслуживает ревьюера мета-редактора (fallback `REVIEW_API_KEY`) и **LLM-triage в `core / dispatch`** (коммит `4a1765a`) — при «selected repositories» core обязан быть в списке доступа; без ключа triage fail-soft → clarify, очередь не падает | **сделано** (все прогоны агента идут; ревьюер тоже — живой approve/reject 2026-12-08) |
 | Секрет `REVIEW_API_KEY` (harness-verify) | раньше — перед первым живым прогоном мета-редактора | **API-невозможно** (отдельный модельный ключ провайдера), **но обойдено**: workflow берёт org `NVIDIA_API_KEY`, если секрета нет | `harness-verify` → Secrets → `REVIEW_API_KEY` (перекрывает fallback; по умолчанию — org `NVIDIA_API_KEY`) | **сделано без отдельного секрета** (2026-12-08: fallback на org secrets; живой approve/reject подтверждены — CV122). Значение по умолчанию для ревьюера: `REVIEW_MODEL=minimaxai/minimax-m3.1-flash` (живой факт: kimi на этом ключе отвечает пусто) |
 | Секрет `REVIEWER_APP_ID` (manage-settings) | раньше — там же | **не автоматизировано** (числовой ID App известен только из UI), **но обойдено**: merger берёт org `APP_ID`, если секрет не задан; ID ревьюера всё равно fail-closed сверяется с `MANAGE_APP_ID` | `manage-settings` → Secrets → `REVIEWER_APP_ID` = число (App ID, не client ID). Перекрывает fallback (по умолчанию — org `APP_ID`, основной бот) | **сделано без отдельного секрета** (2026-12-08, CV122: живой approve → merge и живой reject → merge отклонён) |
 | Переменная `HARNESS_OPERATOR` (manage-settings, repo или org) | перед первым живым прогоном мета-редактора | **не автоматизировано** — actor-гейт намеренно fail-closed: значение = логин человека, которому разрешён ручной запуск merger'а | `manage-settings` → Settings → Variables → `HARNESS_OPERATOR` = ваш логин GitHub. Не задана или не совпала — красный шаг без merge | **сделано** (2026-12-08, значение `beassaf01`) |
