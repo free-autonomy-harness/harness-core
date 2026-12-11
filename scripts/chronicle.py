@@ -952,7 +952,9 @@ def render_site(days: list[dict[str, Any]]) -> str:
 * {{ box-sizing: border-box; }}
 body {{ margin: 0; padding: 0 0 3rem; font: 16px/1.55 -apple-system, "Segoe UI", Roboto, sans-serif; }}
 header {{ padding: 1.5rem 1.25rem 1rem; border-bottom: 1px solid #8884; }}
-h1 {{ margin: 0 0 .35rem; font-size: 1.6rem; }}
+.header-top {{ display: flex; align-items: center; justify-content: space-between; gap: 1rem; margin: 0 0 .35rem; }}
+h1 {{ margin: 0; font-size: 1.6rem; }}
+.github-link {{ flex: none; font-weight: 600; }}
 .meta {{ margin: 0 0 .9rem; opacity: .75; font-size: .92rem; }}
 #q {{ width: 100%; max-width: 34rem; padding: .55rem .7rem; font-size: 1rem; }}
 nav {{ padding: .9rem 1.25rem; border-bottom: 1px solid #8884; }}
@@ -976,7 +978,10 @@ code {{ font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 
 </head>
 <body>
 <header>
+<div class="header-top">
 <h1>Хроника harness</h1>
+<a class="github-link" href="https://github.com/free-autonomy-harness">GitHub</a>
+</div>
 <p class="meta">Репозиториев: {len(repo_order)} · дней: {len(days)} · задач: {total_tasks} ·
 провалов: {total_failures} · вердиктов тест-юзера: {total_verdicts}</p>
 <input id="q" type="search" placeholder="Поиск по дате или тексту…" aria-label="Поиск по хронике">
