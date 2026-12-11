@@ -4,7 +4,9 @@
 # Режимы:
 #   setup — checkout/venv/uv + JobBench setup (кэш dependencies)
 #   check — harness2-check (конфигурация без модельных вызовов)
-#   run   — k=1, один домен/одна задача + judge + report (нужен NVIDIA_API_KEY)
+#   run   — k=1, один домен/одна задача + judge + report (нужен NVIDIA_API_KEY);
+#           после прогона пишет runs/jb/harness2-report.json (status/score/wall_s/...)
+#           и НЕ проходит молча: rc!=0 при status != success
 set -euo pipefail
 
 MODE="${1:-check}"
@@ -12,6 +14,7 @@ DOMAIN="${HARNESS2_DOMAIN:-bookkeeping_accounting_and_auditing_clerks}"
 MAX_TASKS="${HARNESS2_MAX_TASKS:-1}"
 LAB_DIR="${HARNESS2_LAB_DIR:-.harness-state/harness2-lab}"
 COMMIT="6868817518876de8fd170c6a8354daca273b6191"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
 mkdir -p "$(dirname "$LAB_DIR")"
 if [ ! -d "$LAB_DIR/.git" ]; then
@@ -59,7 +62,26 @@ if [ -z "${NVIDIA_API_KEY:-}" ]; then
   exit 3
 fi
 
+# run: не падаем молча на judge/report — машинный отчёт нужен и при провале.
+mkdir -p "$LAB_DIR/runs/jb"
+set +e
 harness2 --bench jb --k 1 --mode parallel \
   --only-domains "$DOMAIN" --max-tasks "$MAX_TASKS"
-harness2-judge --bench jb --k 1 --mode parallel
-harness2-report --bench jb --k 1 --mode parallel
+run_rc=$?
+harness2-judge --bench jb --k 1 --mode parallel 2>&1 | tee "$LAB_DIR/runs/jb/judge.log"
+judge_rc=${PIPESTATUS[0]}
+# judge.log уходит в артефакты — маскируем значения секретов на диске.
+python3 "$REPO_ROOT/scripts/harness2_report.py" --redact-file "$LAB_DIR/runs/jb/judge.log"
+harness2-report --bench jb --k 1 --mode parallel > "$LAB_DIR/runs/jb/report.txt" 2>&1
+report_rc=$?
+set -e
+
+python3 "$REPO_ROOT/scripts/harness2_report.py" \
+  --root "$LAB_DIR/runs/jb" \
+  --out "$LAB_DIR/runs/jb/harness2-report.json"
+cat "$LAB_DIR/runs/jb/harness2-report.json"
+status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$LAB_DIR/runs/jb/harness2-report.json")"
+if [ "$status" != "success" ]; then
+  echo "harness2-lab: status=$status (run_rc=$run_rc judge_rc=$judge_rc report_rc=$report_rc)" >&2
+  exit 1
+fi

@@ -113,4 +113,11 @@ jobs:
             echo "- solver: $SOLVER"
             echo "- judge: $JUDGE"
             echo "- domain: $DOMAIN (max_tasks=$MAX_TASKS)"
+            if [ -f .harness-state/harness2-lab/runs/jb/harness2-report.json ]; then
+              echo ""
+              echo "### Machine report (runs/jb/harness2-report.json)"
+              echo '```json'
+              cat .harness-state/harness2-lab/runs/jb/harness2-report.json
+              echo '```'
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
