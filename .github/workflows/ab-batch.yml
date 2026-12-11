@@ -1,0 +1,203 @@
+name: core / ab-batch
+# P1.4: ручной запуск A/B-батча памяти (baseline vs retrieved) через Actions,
+# без локального shell. Делает ровно то, что scripts/ab_batch.py:
+# preflight (work/check-models) → pin HERMES_DISABLED_ROUTES → последовательно
+# по парам: baseline agent → publish dry-run → retrieved agent → publish
+# dry-run → отчёт ab_batch_report.json. Переменные (HARNESS_DRY_RUN в core,
+# HERMES_DISABLED_ROUTES в work) сохраняются и восстанавливаются самим
+# скриптом в finally — здесь restore НЕ дублируется.
+#
+# Безопасность: только workflow_dispatch; обязательный confirm=run-ab
+# (fail-fast до checkout/токенов); dry_run по умолчанию true; concurrency
+# group core-ab-batch без cancel-in-progress (два батча одновременно не
+# пустятся). Живой батч (dry_run=false) — осознанное действие владельца.
+on:
+  workflow_dispatch:
+    inputs:
+      pairs_file:
+        description: "YAML/JSON манифест пар (путь от корня core)"
+        required: false
+        type: string
+        default: "scripts/ab_batch.yml"
+      pairs:
+        description: "Опциональный override пар: 'pair11=46:47,pair12=70:71' (пусто = взять из pairs_file)"
+        required: false
+        type: string
+        default: ""
+      model_route:
+        description: "Маршрут модели для pin (HERMES_DISABLED_ROUTES = все остальные)"
+        required: false
+        type: string
+        default: "glm-5.3-flash-nvidia"
+      target:
+        description: "alias target'а (targets/<alias>.yml)"
+        required: false
+        type: string
+        default: "fain"
+      max_pairs:
+        description: "Максимум пар за один запуск"
+        required: false
+        type: string
+        default: "1"
+      dry_run:
+        description: "HARNESS_DRY_RUN=true на время батча (publish создаёт PR без merge)"
+        required: false
+        type: boolean
+        default: true
+      confirm:
+        description: "Обязательное подтверждение: впишите run-ab"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: core-ab-batch
+  cancel-in-progress: false
+
+jobs:
+  ab-batch:
+    runs-on: ubuntu-latest
+    timeout-minutes: 360
+    env:
+      HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
+    steps:
+      # Гейт первым шагом: без confirm=run-ab батч не стартует вообще
+      # (до checkout и выдачи токенов).
+      - name: Confirm gate
+        env:
+          CONFIRM: ${{ inputs.confirm }}
+        run: |
+          if [ "$CONFIRM" != "run-ab" ]; then
+            echo "confirm != 'run-ab' — отказ (fail-fast). Для запуска батча впишите confirm=run-ab." >&2
+            exit 1
+          fi
+          echo "confirm=run-ab — запуск разрешён"
+
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Resolve target repo
+        id: target
+        env:
+          TARGET_ALIAS: ${{ inputs.target }}
+        run: |
+          python - <<'PY' >> "$GITHUB_OUTPUT"
+          import os
+          from scripts.common import load_target
+          repo = load_target(os.environ["TARGET_ALIAS"])["repo"]
+          print("repo=" + repo)
+          print("name=" + repo.split("/", 1)[1])
+          PY
+
+      # Один App-токен на core+work+target: скрипту нужен один GH_TOKEN.
+      # Без permission-*: батч пишет Actions variables (право Variables),
+      # которое нельзя запросить отдельным input этого action (как в publish).
+      - name: App token (core + work + target)
+        id: app-token
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }},harness-work,${{ steps.target.outputs.name }}
+
+      - name: Run ab-batch
+        id: batch
+        env:
+          GH_TOKEN: ${{ steps.app-token.outputs.token }}
+          PAIRS_FILE: ${{ inputs.pairs_file }}
+          PAIRS: ${{ inputs.pairs }}
+          MODEL_ROUTE: ${{ inputs.model_route }}
+          TARGET: ${{ inputs.target }}
+          MAX_PAIRS: ${{ inputs.max_pairs }}
+          DRY_RUN: ${{ inputs.dry_run }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$MAX_PAIRS" =~ ^[0-9]+$ ]]; then
+            echo "max_pairs должен быть неотрицательным целым, получено: $MAX_PAIRS" >&2
+            exit 1
+          fi
+          args=(--model-route "$MODEL_ROUTE" --target "$TARGET" --max-pairs "$MAX_PAIRS" --report ab_batch_report.json)
+          if [ -n "$PAIRS" ]; then
+            args+=(--pairs "$PAIRS")
+          else
+            args+=(--pairs-file "$PAIRS_FILE")
+          fi
+          if [ "$DRY_RUN" = "true" ]; then
+            args+=(--dry-run)
+          else
+            args+=(--no-dry-run)
+          fi
+          python scripts/ab_batch.py "${args[@]}" 2>&1 | tee ab_batch.log
+
+      - name: Step summary
+        if: always()
+        env:
+          OUTCOME: ${{ steps.batch.outcome }}
+        run: |
+          python - <<'PY' >> "$GITHUB_STEP_SUMMARY"
+          import json
+          import os
+          from pathlib import Path
+
+          print("## core / ab-batch")
+          print(f"- step outcome: `{os.environ.get('OUTCOME')}`")
+          report = Path("ab_batch_report.json")
+          if not report.exists():
+              print("- `ab_batch_report.json` не создан — батч не дошёл до записи отчёта")
+          else:
+              try:
+                  data = json.loads(report.read_text(encoding="utf-8"))
+              except json.JSONDecodeError:
+                  print("- `ab_batch_report.json` не парсится")
+              else:
+                  print(f"- status: `{data.get('status')}`")
+                  print(f"- target: `{data.get('target')}` · model_route: `{data.get('model_route')}` · dry_run: `{data.get('dry_run')}`")
+                  for pair in data.get("pairs") or []:
+                      print(f"### {pair.get('pair')} — `{pair.get('status')}`")
+                      for mode in ("baseline", "retrieved"):
+                          m = pair.get(mode) or {}
+                          if not m:
+                              continue
+                          print(
+                              f"- {mode}: status=`{m.get('status')}` run=`{m.get('run_id')}` "
+                              f"publish=`{m.get('publish_conclusion')}` pr=`{m.get('pr')}` "
+                              f"attempts={m.get('attempts')} wall_s={m.get('wall_s')} cost_usd={m.get('cost_usd')}"
+                          )
+                      if pair.get("error"):
+                          print(f"- error: {pair['error']}")
+          log = Path("ab_batch.log")
+          print("### Restore переменных (делает скрипт в finally, здесь только показано)")
+          if log.exists():
+              marks = ("восстановлена", "удалена", "restore", "WARN")
+              lines = [l for l in log.read_text(encoding="utf-8", errors="replace").splitlines()
+                       if any(m in l for m in marks)]
+              if lines:
+                  for line in lines:
+                      print(f"- `{line.strip()}`")
+              else:
+                  print("- строк restore в логе нет (батч не дошёл до save/restore)")
+          else:
+              print("- лог не найден")
+          PY
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ab-batch-report
+          path: |
+            ab_batch_report.json
+            ab_batch.log
+          if-no-files-found: warn
+          retention-days: 90
