@@ -1,11 +1,28 @@
 name: core / health
 on:
   workflow_dispatch:
+    inputs:
+      reason:
+        description: "причина запуска (manual / stale-watchdog)"
+        required: false
+        type: string
+        default: ""
   schedule:
     - cron: "*/10 * * * *"
+  # GitHub реально отдаёт */10 cron 1–2 раза в сутки (факт 2026-12-11),
+  # поэтому health просыпается после реальных завершений в ЭТОМ репозитории.
+  # (work / notify — другой репо; workflow_run умеет только same-repo.)
+  workflow_run:
+    workflows: ["core / daily", "core / publish", "core / dispatch"]
+    types: [completed]
+    branches: [main]
 
 permissions:
   contents: read
+
+concurrency:
+  group: core-health
+  cancel-in-progress: false
 
 jobs:
   health:
@@ -38,3 +55,17 @@ jobs:
           GH_TOKEN: ${{ steps.app.outputs.token }}
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: python scripts/health.py
+
+      # Ограниченный self-kick: после УСПЕШНОГО health диспатчит health.yml
+      # с reason=stale-watchdog, не чаще раза в HEALTH_KICK_MINUTES (по
+      # умолчанию 30). Анти-цикл в scripts/health_self_kick.py: прогон с
+      # reason=stale-watchdog kick не делает; watermark last_health_run_id
+      # гарантирует ≤1 kick за интервал. `if: always()` намеренно НЕ используется:
+      # сломанный health не должен плодить копии себя.
+      - name: Self-kick (bounded stale-watchdog)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          HEALTH_REASON: ${{ inputs.reason }}
+          HEALTH_KICK_MINUTES: ${{ vars.HEALTH_KICK_MINUTES || '30' }}
+        run: python scripts/health_self_kick.py
