@@ -29,7 +29,7 @@ LABELS = {
     "harness:publish": "Перезапустить publish для уже созданного PR",
     "allow-tests": "Разрешить менять tests",
     "allow-deps": "Разрешить менять dependency-файлы",
-    "target:fain": "Target: fain (harness-fain)",
+    "target:fain": "Target: fain",
     "target:console": "Target: console (harness-console)",
     "target:integrations": "Target: integrations (fah-connection)",
     "target:core": "Target: core",

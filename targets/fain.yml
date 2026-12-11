@@ -1,5 +1,5 @@
 alias: fain
-repo: free-autonomy-harness/harness-fain
+repo: free-autonomy-harness/fain
 branch: main
 # Учредительное ишью проекта fain (перенос lqsaf/fain, P3.3):
 # лента новостей ИИ без Cloudflare Worker — часовой JSON в репо + Pages.
@@ -22,11 +22,11 @@ require_external_verify: true
 profile: static-site
 deployment:
   kind: github-pages
-  url: https://free-autonomy-harness.github.io/harness-fain/
+  url: https://free-autonomy-harness.github.io/fain/
   workflow_name: Deploy to GitHub Pages
   artifact_dir: dist
   node_version: "22"
-  base_path: /harness-fain/
+  base_path: /fain/
   workflow_names:
     - pages build and deployment
     - Deploy to GitHub Pages

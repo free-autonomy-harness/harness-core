@@ -55,7 +55,7 @@
 (`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у каждого
 состояние `pending / running / done / failed / skipped` и ссылки на runs и PR.
 
-### PR и check runs (`harness-fain` / `harness-core`)
+### PR и check runs (`fain` / `harness-core`)
 
 PR живёт в target-репо, а не в `harness-core`. На вкладке PR смотрите diff и
 checks:
@@ -157,8 +157,8 @@ fail-closed шаги ревьюера и merger'а.
 
 ### Fain
 
-Для `harness-fain` **обязательных секретов нет**: RSS → JSON работает без них,
-`GITHUB_TOKEN` выдаёт GitHub автоматически. Опционально в репо `harness-fain`:
+Для `fain` **обязательных секретов нет**: RSS → JSON работает без них,
+`GITHUB_TOKEN` выдаёт GitHub автоматически. Опционально в репо `fain`:
 **`TELEGRAM_BOT_TOKEN`** + **`TELEGRAM_CHAT_ID`** — публикация ленты в канал (CV146),
 и **`NVIDIA_API_KEY`** — ИИ-анализ новостей в Telegram-посте (CV148:
 `news-update.yml` читает `secrets.NVIDIA_API_KEY`; без ключа fail-soft — пост уходит
@@ -311,7 +311,7 @@ Dry-run PR сами по себе не доказывают качество mer
 | Хроника (P4.1): создать `harness-chronicle`, поставить App, включить Pages | один раз | **API-возможно** через `manage / repo-new` (`template=leaf`); установка App — UI | `manage / repo-new` (`template=leaf`) → Install App на `harness-chronicle` (`contents: write`, `pull_requests: write`) → Pages | **сделано** (2026-12-08): репо создано, App установлен, Pages живёт — https://free-autonomy-harness.github.io/harness-chronicle/; PR #1 смержен, в дереве main `2026-12/2026-12-08.md` и `index.html` (CV117) |
 | Хроника: merge PR хроники | раньше — каждый день | **больше не ручной** — с 2026-12-08 автономный режим: cron ежечасно (`17 * * * *`), `sync --merge` мержит свой PR сам; при dirty — fail-soft (PR остаётся открытым, следующий прогон смержит) | Ничего делать не нужно. Если PR завис (fail-soft не сработал) — открыть PR в `harness-chronicle` (ветка `harness/chronicle`), проверить diff, смержить | **сделано** (CV121 = OK, commit `941b52a`) |
 | Запуск мета-редактора `core / harness-edit` | когда в память попал новый урок, который хочется превратить в правку харнеса | **не автоматизировано** — workflow поддерживает `workflow_dispatch` и `repository_dispatch`, но отправителя события типа `harness-edit` в коде нет (в репозиториях встречаются только `meta-review`, `verify-ref`, `verify-live`, `verify-patch`): живой прогон 2026-12-08 (CV122) был ручным запуском | Actions → `core / harness-edit` → Run workflow (`lesson_id`, `component`, `patch_file`/`inline_diff`) → дальше ревьюер и merger отработают сами | **не автоматизировано** (см. кандидат «авто-отправка dispatch после публикации урока») |
-| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в target-репо пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — задача `harness-core#54`: workflow `.github/workflows/news-update.yml` живёт в fain и добавляется harness-PR | **сделано** (правило записано в плане, нарушение откачено коммитом `8fe14a44c6`; задача #54 **выполнена** — PR `harness-fain#5` смержен 2026-12-10 через `allow_guard_paths`, CV142) |
+| Ничего в target-репо руками (включая workflow) | всегда | **правило владельца** (CV115): в target-репо пишет только харнес через issue → PR; ручной `news-update.yml` в fain был удалён как нарушение | Любую правку в target оформлять issue в `harness-core` с `target:<alias>`; для fain автообновление ленты — задача `harness-core#54`: workflow `.github/workflows/news-update.yml` живёт в fain и добавляется harness-PR | **сделано** (правило записано в плане, нарушение откачено коммитом `8fe14a44c6`; задача #54 **выполнена** — PR `fain#5` смержен 2026-12-10 через `allow_guard_paths`, CV142) |
 | GitHub OAuth App для console (P6): создать App в GitHub и ввести публичный `clientId` в консоли | один раз, до первого живого login в `harness-console` (сайт live с 2026-12-10, но ручной вход владельцем не проверялся — оговорка CV147/CV155) | **API-невозможно** — OAuth App создаётся только в UI GitHub, client secret GitHub отдаёт только в UI; по контракту кода (`src/auth/appConfig.ts`) во frontend допустимы только публичные `clientId` и `exchangeUrl` — client secret в Pages/репо запрещён | GitHub → Settings → Developer settings → OAuth Apps → **New OAuth App**: Application name `fah-console`; Homepage URL `https://free-autonomy-harness.github.io/harness-console/`; Authorization callback URL тот же — `callbackUrl()` = origin + `BASE_PATH` (`/harness-console/`), то есть `https://free-autonomy-harness.github.io/harness-console/` (`src/auth/oauth.ts`). Client ID скопировать и ввести на странице входа console (публичный `clientId`). Client Secret — **только в exchange-сервис** (серверный обмен code→token), не в Pages/репо/конфиг фронтенда. Scopes: в коде по умолчанию запрашивается `read:user` (`OAUTH_SCOPE`, `GITHUB_AUTHORIZE_URL` в `src/auth/oauth.ts`); для полной console нужны `repo`, `workflow`, при необходимости `read:org`. `exchangeUrl` (адрес exchange-прокси) **обязателен в текущей реализации** — без него callback не завершится (`config_missing` / «exchange endpoint is not configured»). Для чистого static без своего exchange-сервиса надо отдельно оценить Device Flow или внешний exchange — **пока не готовое решение, не выдавать за сделанное**. Проверка после настройки: live login → callback → console открывается, ошибки API 401/403 не маскируются | **не сделано** (2026-12-11): ручной шаг владельца, OAuth App ещё не создан/не настроен |
 
 ## Чек-лист живых сценариев — разметка 2026-12-09

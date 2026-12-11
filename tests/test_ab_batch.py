@@ -17,7 +17,7 @@ from scripts.common import HarnessError  # noqa: E402
 
 CORE = "o/harness-core"
 WORK = "o/harness-work"
-TARGET_REPO = "o/harness-fain"
+TARGET_REPO = "o/fain"
 
 
 class FakeGitHub:

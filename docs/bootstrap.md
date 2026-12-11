@@ -12,7 +12,7 @@
 - `harness-verify` — отдельный внешний проверяющий `external / verify`;
 - `manage-settings` — доверенные workflow'ы управления репо и правами.
 
-Target-репозитории (например, `harness-fain`) не создаются вручную: их
+Target-репозитории (например, `fain`) не создаются вручную: их
 создаёт `manage / repo-new` (`mode=create`) по задаче, манифест —
 `core/targets/<alias>.yml`. Репозитории должны иметь ветку `main`.
 
@@ -36,7 +36,8 @@ Settings -> Developer settings -> GitHub Apps -> New GitHub App.
   - Workflows: Read and write (нужно для kernel PR, меняющих `.github/workflows`)
   - Metadata: Read-only
 - Install App на все репозитории организации (2026-12-08 — App установлен на
-  все репо, включая новые `harness-fain`, `harness-chronicle`).
+  все репо, включая новые `fain` (тогда ещё `harness-fain`),
+  `harness-chronicle`).
 
 Сгенерируйте private key. `APP_ID` и `APP_PRIVATE_KEY` удобнее сделать
 организационными secrets с видимостью **All repositories** — тогда их видят
@@ -121,13 +122,13 @@ GH_TOKEN=<token> python scripts/bootstrap_labels.py --repo OWNER/harness-core
 | `allow-tests` | разрешить менять tests |
 | `allow-deps` | разрешить менять зависимости |
 | `allow-assets` | разрешить бинарные ассеты в `assets/` (≤ 1 МБ) |
-| `target:fain` | target fain (`harness-fain`) |
+| `target:fain` | target fain (`fain`) |
 | `target:console` | target console (`harness-console`) |
 | `target:core` | target core |
 
 ## 5. Branch protection
 
-Для `harness-core` и target-репо (например, `harness-fain`):
+Для `harness-core` и target-репо (например, `fain`):
 
 - Require a pull request before merging.
 - Require status checks:
@@ -200,7 +201,7 @@ watchdog описан в `docs/architecture.md`.
 
 С `HARNESS_DRY_RUN=false` создайте ту же задачу. Ожидаемый результат:
 
-- PR в target-репо (`harness-fain` или ваш alias) с `README.md`;
+- PR в target-репо (`fain` или ваш alias) с `README.md`;
 - status `harness/verify` = success;
 - squash merge;
 - issue закрыт с `harness:done`.

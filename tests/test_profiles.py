@@ -1,7 +1,7 @@
 """Профили verify: static-site против node-app (план P4.5).
 
 Живой баг (владелец, 2026-12-08): один профиль `node-vite` на все target'ы —
-статическому сайту (`harness-fain`) приходилось держать npm-сборку, хотя
+статическому сайту (`fain`) приходилось держать npm-сборку, хотя
 node-зависимостей у него нет. Профили разведены: `static-site` (структура и
 ссылки, без `npm ci`) и `node-app` (полный node-vite набор). Неизвестный
 профиль = ошибка, а не «всё зелёное».
@@ -46,7 +46,7 @@ class ProfilesAndMetadataTest(unittest.TestCase):
     def static_site(self, root: Path) -> None:
         """fain-подобный сайт: package.json без зависимостей, сборка на node."""
         (root / "package.json").write_text(json.dumps({
-            "name": "harness-fain",
+            "name": "fain",
             "scripts": {
                 "typecheck": "node --check js/main.js",
                 "test": "node --test test/",

@@ -1,7 +1,7 @@
 # harness-core
 
 Диспетчер и единственный write/merge-узел harness. **Все задачи и дневник живут
-в issues этого репозитория**; target-репозиторий продукта — `harness-fain`
+в issues этого репозитория**; target-репозиторий продукта — `fain`
 (там код, PR и `SPEC.md`). Песочницы `harness-sandbox`/`harness-lab` удалены
 решением владельца 2026-12-09 — их манифесты остались архивными
 (`enabled: false`) как фикстуры тестов.
@@ -45,7 +45,7 @@
 - `scripts/state.py` (`core / state`) — аварийно обновить state issue; обычный
   конвейер пишет state сам.
 - `targets/` — манифесты target-репозиториев. Прод: `fain.yml`
-  (`harness-fain`, учредительное issue #25) и `console.yml`
+  (`fain`, учредительное issue #25) и `console.yml`
   (`harness-console`, issue #48). `sandbox.yml`/`lab.yml` — архивные
   (`enabled: false`, репо удалены 2026-12-09): из прод-цикла `core / daily`
   исключаются, в тестах — нет.
