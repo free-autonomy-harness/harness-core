@@ -2,7 +2,7 @@
 # Репо создано 2026-12-09; манифест добавлен 2026-12-11, чтобы харнес
 # развивал коннекторы через issue → PR, не раздувая core/work.
 alias: integrations
-repo: free-autonomy-harness/harness-integrations
+repo: free-autonomy-harness/fah-connection
 branch: main
 auto_labels:
   - allow-tests

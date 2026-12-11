@@ -77,10 +77,10 @@ TEST_USER_MARKER = "<!-- test-user:verdict -->"
 # Сколько строк таблицы «Тестирующий юзер» показывает рендер; сборщик
 # отдаёт все сводки дневника (иначе часть вердиктов терялась бы по пути).
 TEST_USER_LIMIT = 10
-# P4.2: harness-integrations (Telegram и др.) — внешний репо-лист, куда
+# P4.2: fah-connection (Telegram и др.) — внешний репо-лист, куда
 # daily шлёт repository_dispatch. Отдельный от core токен обязателен:
 # core-scoped GH_TOKEN на внешнем репо отвечает 403.
-INTEGRATIONS_DEFAULT_REPO = "free-autonomy-harness/harness-integrations"
+INTEGRATIONS_DEFAULT_REPO = "free-autonomy-harness/fah-connection"
 INTEGRATIONS_EVENT_TYPE = "harness-event"
 
 
@@ -811,10 +811,10 @@ def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
 
 
 def integrations_credentials() -> tuple[str, str]:
-    """(token, repo) для repository_dispatch в harness-integrations (P4.2).
+    """(token, repo) для repository_dispatch в fah-connection (P4.2).
 
     Токен обязан быть ОТДЕЛЬНЫМ (INTEGRATIONS_GH_TOKEN c actions:write на
-    harness-integrations): GH_TOKEN в daily выдаётся App-токеном со scope
+    fah-connection): GH_TOKEN в daily выдаётся App-токеном со scope
     только на core-репозиторий, и dispatch во внешний репо отвечал бы 403.
     Правила:
     - INTEGRATIONS_GH_TOKEN задан (даже пустой) — используется как есть;
@@ -844,7 +844,7 @@ def integrations_credentials() -> tuple[str, str]:
 
 
 def kick_integrations(event_type: str, title: str, detail: str = "", url: str = "") -> None:
-    """P4.2: событие в harness-integrations (Telegram и др.), fail-soft.
+    """P4.2: событие в fah-connection (Telegram и др.), fail-soft.
 
     repository_dispatch типа `harness-event` с payload {type,title,detail,url}.
     Токен — отдельный INTEGRATIONS_GH_TOKEN (см. integrations_credentials):
@@ -906,7 +906,7 @@ def main(argv: list[str] | None = None) -> int:
         args.out.write_text(markdown, encoding="utf-8")
     if args.comment_issue is not None:
         gh.comment(args.issue_repo, args.comment_issue, markdown)
-    # P4.2: событие в harness-integrations (Telegram и др.), fail-soft.
+    # P4.2: событие в fah-connection (Telegram и др.), fail-soft.
     kick_integrations(
         "daily_digest",
         f"Дайджест {date_iso}",

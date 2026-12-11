@@ -31,7 +31,7 @@ LABELS = {
     "allow-deps": "Разрешить менять dependency-файлы",
     "target:fain": "Target: fain (harness-fain)",
     "target:console": "Target: console (harness-console)",
-    "target:integrations": "Target: integrations (harness-integrations)",
+    "target:integrations": "Target: integrations (fah-connection)",
     "target:core": "Target: core",
 }
 

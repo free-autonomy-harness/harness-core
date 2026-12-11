@@ -6,7 +6,7 @@ name: core / daily
 #   3) проектный отчёт P2.9 -> дневник (только если текст изменился, scripts/project_report.py);
 #   4) тестирующий юзер по каждому живому проекту из core/targets (cap внутри test-user);
 #   5) будим dispatch — очередь продолжает работать 24/7;
-#   6) событие в harness-integrations (P4.2, harness-event) отдельным токеном.
+#   6) событие в fah-connection (P4.2, harness-event) отдельным токеном.
 # Расписание можно менять; workflow также запускается вручную.
 on:
   schedule:
@@ -75,13 +75,13 @@ jobs:
           repositories: harness-work
           permission-actions: write
 
-      # P4.2: harness-event в harness-integrations — ВНЕШНИЙ репо-лист.
+      # P4.2: harness-event в fah-connection — ВНЕШНИЙ репо-лист.
       # Core-токен имеет scope только на этот репозиторий, поэтому событие
       # шлётся отдельным токеном, а не «расширением» core-token.
       - name: Resolve integrations repo (P4.2)
         id: integrations
         env:
-          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/harness-integrations' }}
+          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/fah-connection' }}
         run: |
           name="${INTEGRATIONS_REPO#*/}"
           if [ -z "$name" ]; then
@@ -92,7 +92,7 @@ jobs:
             echo "name=$name" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Integrations dispatch token (только harness-integrations)
+      - name: Integrations dispatch token (только fah-connection)
         id: integrations-token
         # Fail-soft: пустая переменная и отсутствие доступа App к репо не
         # должны ронять дневной цикл (дайджест важнее коннектора).
@@ -115,7 +115,7 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.core-token.outputs.token }}
           INTEGRATIONS_GH_TOKEN: ${{ steps.integrations-token.outputs.token }}
-          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/harness-integrations' }}
+          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/fah-connection' }}
           DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
         run: |
           python - <<'PY'
@@ -150,7 +150,7 @@ jobs:
           Path("digest.md").write_text(markdown, encoding="utf-8")
           gh.comment(core_repo, diary_issue, markdown)
           print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}, run_sources={len(run_sources)}")
-          # P4.2: событие в harness-integrations. kick_integrations берёт
+          # P4.2: событие в fah-connection. kick_integrations берёт
           # отдельный INTEGRATIONS_GH_TOKEN и сам гасит 403/404 (fail-soft):
           # без токена/доступа дайджест не ломается.
           kick_integrations(

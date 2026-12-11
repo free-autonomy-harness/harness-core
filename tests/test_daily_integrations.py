@@ -1,4 +1,4 @@
-"""P4.2: отдельный токен/repo для harness-event в harness-integrations.
+"""P4.2: отдельный токен/repo для harness-event в fah-connection.
 
 GH_TOKEN в daily — App-токен со scope только на core; repository_dispatch
 во внешний репо отвечал бы 403. Фиксируется: выбор токена (dedicated,
@@ -29,12 +29,12 @@ class CredentialsTest(unittest.TestCase):
     def test_dedicated_token_and_repo_preferred(self) -> None:
         env = {
             "INTEGRATIONS_GH_TOKEN": "int-tok",
-            "INTEGRATIONS_REPO": "o/harness-integrations",
+            "INTEGRATIONS_REPO": "o/fah-connection",
             "GH_TOKEN": "core-tok",
         }
         with mock.patch.dict(os.environ, env, clear=True):
             self.assertEqual(
-                daily.integrations_credentials(), ("int-tok", "o/harness-integrations")
+                daily.integrations_credentials(), ("int-tok", "o/fah-connection")
             )
 
     def test_empty_dedicated_token_is_explicit_skip_without_fallback(self) -> None:
@@ -57,7 +57,7 @@ class CredentialsTest(unittest.TestCase):
     def test_repo_unset_is_default_empty_is_skip(self) -> None:
         with mock.patch.dict(os.environ, {"INTEGRATIONS_GH_TOKEN": "t"}, clear=True):
             _, repo = daily.integrations_credentials()
-        self.assertEqual(repo, "free-autonomy-harness/harness-integrations")
+        self.assertEqual(repo, "free-autonomy-harness/fah-connection")
         env = {"INTEGRATIONS_GH_TOKEN": "t", "INTEGRATIONS_REPO": ""}
         with mock.patch.dict(os.environ, env, clear=True):
             _, repo = daily.integrations_credentials()
@@ -77,14 +77,14 @@ class KickIntegrationsTest(unittest.TestCase):
 
         env = {
             "INTEGRATIONS_GH_TOKEN": "int-tok",
-            "INTEGRATIONS_REPO": "o/harness-integrations",
+            "INTEGRATIONS_REPO": "o/fah-connection",
         }
         with mock.patch.dict(os.environ, env, clear=True):
             with mock.patch.object(daily, "GitHub", FakeGitHub):
                 daily.kick_integrations("daily_digest", "Дайджест", detail="d", url="u")
         self.assertEqual(len(calls), 1)
         repo, token, payload = calls[0]
-        self.assertEqual((repo, token), ("o/harness-integrations", "int-tok"))
+        self.assertEqual((repo, token), ("o/fah-connection", "int-tok"))
         self.assertEqual(payload["event_type"], "harness-event")
         self.assertEqual(
             payload["client_payload"],
@@ -142,7 +142,7 @@ class KickIntegrationsTest(unittest.TestCase):
             def list_workflow_runs(self, *a, **k):
                 return {"workflow_runs": []}
 
-        env = {"INTEGRATIONS_GH_TOKEN": "int-tok", "INTEGRATIONS_REPO": "o/harness-integrations"}
+        env = {"INTEGRATIONS_GH_TOKEN": "int-tok", "INTEGRATIONS_REPO": "o/fah-connection"}
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / "digest.md"
             with mock.patch.dict(os.environ, env, clear=False):
@@ -153,7 +153,7 @@ class KickIntegrationsTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertEqual(len(calls), 1)
         repo, payload = calls[0]
-        self.assertEqual(repo, "o/harness-integrations")
+        self.assertEqual(repo, "o/fah-connection")
         self.assertEqual(payload["event_type"], "harness-event")
         self.assertEqual(payload["client_payload"]["type"], "daily_digest")
 
@@ -174,7 +174,7 @@ class DailyWorkflowTest(unittest.TestCase):
         self.assertEqual(with_["owner"], "${{ github.repository_owner }}")
         # repositories — только имя без owner, из resolve-шага.
         self.assertEqual(with_["repositories"], "${{ steps.integrations.outputs.name }}")
-        self.assertNotIn("harness-integrations", str(with_["repositories"]))
+        self.assertNotIn("fah-connection", str(with_["repositories"]))
         self.assertEqual(with_.get("permission-actions"), "write")
         # repository_dispatch требует ещё и Contents: write (403 без него).
         self.assertEqual(with_.get("permission-contents"), "write")
@@ -189,7 +189,7 @@ class DailyWorkflowTest(unittest.TestCase):
         env = self.resolve["env"]
         self.assertEqual(
             env["INTEGRATIONS_REPO"],
-            "${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/harness-integrations' }}",
+            "${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/fah-connection' }}",
         )
         self.assertIn('name="${INTEGRATIONS_REPO#*/}"', self.resolve["run"])
         self.assertIn("skip=true", self.resolve["run"])
