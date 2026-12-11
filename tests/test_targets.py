@@ -64,11 +64,11 @@ class TargetsTest(unittest.TestCase):
         self.assertEqual(load_target("lab")["profile"], "node-app")
 
     def test_influencer_manifest(self) -> None:
-        # Leaf-модуль Telegram FAH-инфлюенсера: репо fah-influencer создаётся
-        # через manage / repo-new (template=leaf); манифест fail-closed.
+        # Leaf-модуль Telegram FAH-инфлюенсера: отдельный пользовательский
+        # репозиторий free-autonomy-harness/influencer; манифест fail-closed.
         manifest = load_target("influencer")
         self.assertEqual(manifest["alias"], "influencer")
-        self.assertEqual(manifest["repo"], "free-autonomy-harness/fah-influencer")
+        self.assertEqual(manifest["repo"], "free-autonomy-harness/influencer")
         self.assertEqual(manifest["branch"], "main")
         self.assertEqual(manifest["auto_labels"], ["allow-tests"])
         self.assertFalse(manifest["require_native_ci"])
@@ -98,7 +98,7 @@ class TargetsTest(unittest.TestCase):
         from scripts import bootstrap_labels
 
         self.assertIn("target:influencer", bootstrap_labels.LABELS)
-        self.assertIn("fah-influencer", bootstrap_labels.LABELS["target:influencer"])
+        self.assertIn("influencer", bootstrap_labels.LABELS["target:influencer"])
 
     def test_core_kernel_paths(self) -> None:
         manifest = load_target("core")

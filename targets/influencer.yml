@@ -1,11 +1,10 @@
 # Отдельный лист P4/P6: Telegram FAH-инфлюенсер (посты в канал от имени FAH).
-# Репозиторий ещё не создан: манифест подготовлен к созданию через
-# `manage / repo-new` (template=leaf, public, auto_init → ветка main с README,
-# без первого issue и target-лейблов на этапе bootstrap). Лист не target
+# Пользовательский проект (не fah-*): отдельный репозиторий
+# free-autonomy-harness/influencer. Лист не target
 # очереди задач сам по себе, но манифест валиден для verify, чтобы PR'ы
-# харнеса в fah-influencer проходили fail-closed проверки.
+# харнеса в influencer проходили fail-closed проверки.
 alias: influencer
-repo: free-autonomy-harness/fah-influencer
+repo: free-autonomy-harness/influencer
 branch: main
 auto_labels:
   - allow-tests
