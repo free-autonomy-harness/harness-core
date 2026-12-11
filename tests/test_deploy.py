@@ -60,7 +60,7 @@ class DeployTest(unittest.TestCase):
                     "alias": "sandbox",
                     "deployment": {"url": "https://o.github.io/harness-sandbox/"},
                 },
-                verify_repo="o/harness-verify",
+                verify_repo="o/fah-verify",
                 verify_token="token",
                 core=object(),
                 issue_repo="o/harness-core",
@@ -69,7 +69,7 @@ class DeployTest(unittest.TestCase):
         self.assertEqual(result["state"], "done")
         self.assertEqual(result["url"], "https://run/2")
         path, payload = verifier.payloads[0]
-        self.assertEqual(path, "/repos/o/harness-verify/dispatches")
+        self.assertEqual(path, "/repos/o/fah-verify/dispatches")
         self.assertEqual(payload["event_type"], "verify-live")
         self.assertEqual(payload["client_payload"]["head_sha"], "new")
         self.assertEqual(payload["client_payload"]["mode"], "ref")
@@ -97,7 +97,7 @@ class DeployTest(unittest.TestCase):
                     "alias": "lab",
                     "deployment": {"url": "https://o.github.io/harness-lab/"},
                 },
-                verify_repo="o/harness-verify",
+                verify_repo="o/fah-verify",
                 verify_token="token",
                 core=object(),
                 issue_repo="o/harness-core",
@@ -123,7 +123,7 @@ class DeployTest(unittest.TestCase):
                 target_repo="o/harness-sandbox",
                 merge_sha="new",
                 manifest={"alias": "sandbox", "deployment": {"url": "https://o.github.io/harness-sandbox/"}},
-                verify_repo="o/harness-verify",
+                verify_repo="o/fah-verify",
                 verify_token="token",
                 core=object(), issue_repo="o/harness-core", issue=10,
             )

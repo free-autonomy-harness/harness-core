@@ -26,7 +26,7 @@ class TargetsTest(unittest.TestCase):
         # Вторая линия защиты: авторитетные проверки живут в immune-репо,
         # потому что core/tests не входят в kernel_paths.
         immune_repos = {
-            "free-autonomy-harness/harness-verify",
+            "free-autonomy-harness/fah-verify",
             "free-autonomy-harness/manage-settings",
         }
         for path in sorted(TARGETS_DIR.glob("*.yml")):

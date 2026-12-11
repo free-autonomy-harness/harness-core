@@ -374,7 +374,7 @@ def dispatch_meta_review(
     pr_number: int,
     head_sha: str = "",
 ) -> str:
-    """P-H2.7b: запустить независимого ревьюера в harness-verify.
+    """P-H2.7b: запустить независимого ревьюера в fah-verify.
 
     Событие ``pull_request`` в чужом репозитории не срабатывает, поэтому
     ревьюер запускается явным ``repository_dispatch`` с координатами PR.
@@ -582,7 +582,7 @@ def main(argv: list[str] | None = None) -> int:
     source.add_argument("--inline-diff")
     parser.add_argument("--branch")
     parser.add_argument("--base", default="main")
-    parser.add_argument("--verify-repo", default="", help="owner/harness-verify")
+    parser.add_argument("--verify-repo", default="", help="owner/fah-verify")
     parser.add_argument("--report", type=Path)
     args = parser.parse_args(argv)
 

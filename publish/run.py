@@ -602,7 +602,7 @@ def dispatch_kernel_merge(
     """Dispatch независимого AI-review и доверенного merge вместо ручного approve.
 
     Два события:
-      1. `meta-review` в harness-verify (payload: repo/pr/head_sha) —
+      1. `meta-review` в fah-verify (payload: repo/pr/head_sha) —
          check run `meta-review` на head SHA ставит независимый ревьюер;
       2. `kernel-merge` в manage-settings (payload: repo/pr/head_sha/issue) —
          доверенный мерджер сливает PR только при зелёных гейтах
@@ -834,7 +834,7 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
 
 
 def verify_in_copy(target_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
-    workdir = Path(tempfile.mkdtemp(prefix="harness-verify-copy-"))
+    workdir = Path(tempfile.mkdtemp(prefix="fah-verify-copy-"))
     copy = workdir / "target"
     try:
         # Копируем вместе с .git: тестам может понадобиться git-контекст.

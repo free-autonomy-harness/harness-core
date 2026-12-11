@@ -293,7 +293,7 @@ class ScaffoldTargetTest(unittest.TestCase):
         api = FakeAPI(files())
         verify = FakeAPI(files())
         result = scaffold_target(
-            api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+            api, "sandbox", manifest(), verify_repo="o/fah-verify", verify_api=verify
         )
         self.assertEqual(result["action"], "create")
         self.assertEqual(result["pr"], 1)
@@ -349,7 +349,7 @@ class ScaffoldTargetTest(unittest.TestCase):
         verify = FakeAPI(files())
         with self.assertRaisesRegex(HarnessError, "not mergeable"):
             scaffold_target(
-                api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+                api, "sandbox", manifest(), verify_repo="o/fah-verify", verify_api=verify
             )
         self.assertEqual(api.merged, [])
 
@@ -370,7 +370,7 @@ class ScaffoldTargetTest(unittest.TestCase):
         api = FakeAPI(files())
         verify = FakeAPI(files())
         result = scaffold_target(
-            api, "sandbox", manifest(), verify_repo="o/harness-verify", verify_api=verify
+            api, "sandbox", manifest(), verify_repo="o/fah-verify", verify_api=verify
         )
         since = result["since"]
         status_time = api.status_times[(result["head_sha"], HARNESS_CONTEXT)]

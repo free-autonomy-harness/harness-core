@@ -206,7 +206,7 @@ class HarnessEditTest(unittest.TestCase):
         self.assertIn(report["branch"], remote_branches)
 
     def test_pr_dispatches_independent_meta_review(self) -> None:
-        """P-H2.7b: PR в harness-work сам будит ревьюера в harness-verify.
+        """P-H2.7b: PR в harness-work сам будит ревьюера в fah-verify.
 
         Живой блокер: pull_request в чужом репо не срабатывает, dispatch
         никто не отправлял — merger fail-closed никогда бы не получил
@@ -220,14 +220,14 @@ class HarnessEditTest(unittest.TestCase):
         with mock.patch("scripts.harness_edit.GitHub", return_value=verify):
             report = self._run(
                 patch,
-                verify_repo="owner/harness-verify",
+                verify_repo="owner/fah-verify",
                 verify_token="verify-token",
             )
 
         self.assertEqual(report["review_dispatch"], "dispatched")
         verify.post.assert_called_once()
         path, payload = verify.post.call_args.args
-        self.assertEqual(path, "/repos/owner/harness-verify/dispatches")
+        self.assertEqual(path, "/repos/owner/fah-verify/dispatches")
         self.assertEqual(payload["event_type"], "meta-review")
         self.assertEqual(payload["client_payload"]["repo"], "owner/harness-work")
         self.assertEqual(payload["client_payload"]["pr"], 7)
@@ -243,7 +243,7 @@ class HarnessEditTest(unittest.TestCase):
         with mock.patch("scripts.harness_edit.GitHub", return_value=verify):
             report = self._run(
                 patch,
-                verify_repo="owner/harness-verify",
+                verify_repo="owner/fah-verify",
                 verify_token="verify-token",
             )
 

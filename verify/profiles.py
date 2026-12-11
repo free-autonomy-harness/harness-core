@@ -4,7 +4,7 @@
 Манифест target содержит только имя профиля (и опции) — не список команд:
 проверки генерируются здесь по фактическому содержимому workdir
 (package.json, lockfile, scripts, HTML). Словарь профилей общий с внешним
-verifier'ом (`harness-verify/scripts/profiles.py`):
+verifier'ом (`fah-verify/scripts/profiles.py`):
 
 - `static-site` — статический сайт: структура HTML и локальные ссылки.
   `npm ci` не требуется: node-зависимостей у такого сайта нет.

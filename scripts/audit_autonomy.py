@@ -30,7 +30,7 @@ from scripts.common import GitHub, HarnessError, redact_obj  # noqa: E402
 HARNESS_REPOS = [
     "free-autonomy-harness/harness-core",
     "free-autonomy-harness/harness-work",
-    "free-autonomy-harness/harness-verify",
+    "free-autonomy-harness/fah-verify",
     "free-autonomy-harness/manage-settings",
 ]
 PR_MERGE_RE = re.compile(r"merge pull request|\(#\d+\)", re.IGNORECASE)

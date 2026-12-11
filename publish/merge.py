@@ -71,7 +71,7 @@ def verify_ref(
     manifest: dict[str, Any],
     token: str,
 ) -> dict[str, Any]:
-    workdir = Path(tempfile.mkdtemp(prefix="harness-verify-"))
+    workdir = Path(tempfile.mkdtemp(prefix="fah-verify-"))
     target = workdir / "target"
     try:
         clone_target(repo, ref, target, token)

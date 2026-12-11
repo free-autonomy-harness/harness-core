@@ -78,7 +78,7 @@ jobs:
           permission-pull-requests: write
           permission-issues: write
 
-      # P-H2.7b: ревьюер живёт в harness-verify; pull_request-событие в чужом
+      # P-H2.7b: ревьюер живёт в fah-verify; pull_request-событие в чужом
       # репо не приходит, поэтому мета-редактор шлёт repository_dispatch
       # `meta-review` сам. Нужен отдельный токен с Contents: write на verify.
       - name: Verify repo name

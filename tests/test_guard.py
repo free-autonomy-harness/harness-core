@@ -83,7 +83,7 @@ class GuardTest(unittest.TestCase):
                 self.assertNotIn(
                     "verify",
                     normalized,
-                    "guard exception must not expose harness-verify paths",
+                    "guard exception must not expose fah-verify paths",
                 )
                 self.assertNotIn(
                     "manage-settings",

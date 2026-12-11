@@ -1,7 +1,7 @@
 """Kernel PR auto-merge: dispatch независимого ревью и доверенного merge.
 
 Контур: `guard requires_approval` → publish не ждёт человека, а dispatch'ит
-`meta-review` (harness-verify) и `kernel-merge` (manage-settings). Если что-то
+`meta-review` (fah-verify) и `kernel-merge` (manage-settings). Если что-то
 недоступно или выключено — fail-soft к needs-approval (контур не висит молча).
 """
 from __future__ import annotations
