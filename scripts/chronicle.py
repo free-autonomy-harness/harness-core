@@ -104,6 +104,13 @@ FACTS_VERSION = 2
 DAY_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 MONTH_RE = re.compile(r"^\d{4}-\d{2}$")
 DAY_FILE_RE = re.compile(r"^(\d{4}-\d{2})/(\d{4}-\d{2}-\d{2})\.md$")
+# Ссылка на issue строго вида https://github.com/<owner>/<repo>/issues/<n>.
+# Всё остальное (относительные ссылки, gist, произвольный текст из дневника)
+# считается ненадёжным и отбрасывается — выдуманных URL не бывает.
+ISSUE_URL_RE = re.compile(
+    r"^https://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)/issues/(\d+)/?$"
+)
+REPO_SLUG_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
 # Управляемый sync'ем кусок дерева репозитория-хроники: только месячные
 # файлы дня и index.html. Всё остальное (README владельца, workflow Pages)
@@ -600,6 +607,13 @@ def collect_day_facts(
                 ),
             }
             verdict.update(fields)
+            # Ссылка на issue, где опубликован вердикт: сначала из самой
+            # сводки («- Ишью: …»), иначе — родительское ишью проекта.
+            verdict["issue_url"] = verdict_issue_url(
+                verdict,
+                founding_issue=int(group.get("founding_issue") or 0),
+                issue_repo=issue_repo,
+            )
             group["verdicts"].append(verdict)
     for group in groups.values():
         group["verdicts"].sort(key=lambda item: str(item.get("at") or ""))
@@ -659,7 +673,7 @@ def _repo_title(group: dict[str, Any]) -> str:
     return alias or "core"
 
 
-def render_repo_markdown(group: dict[str, Any]) -> list[str]:
+def render_repo_markdown(group: dict[str, Any], issue_repo: str = "") -> list[str]:
     """Markdown одной секции репозитория (задачи, провалы, вердикты)."""
     alias = str(group.get("alias") or TARGET_CORE_ALIAS)
     lines: list[str] = [f"## {_repo_title(group)}", ""]
@@ -728,10 +742,16 @@ def render_repo_markdown(group: dict[str, Any]) -> list[str]:
         lines.append("| вердикт | расхождений | задач | ссылка |")
         lines.append("|---|---|---|---|")
         for verdict in verdicts:
-            link = verdict.get("url") or ""
+            issue_url = verdict_issue_url(
+                verdict,
+                founding_issue=int(group.get("founding_issue") or 0),
+                issue_repo=issue_repo,
+            )
+            ref = _issue_ref(issue_url)
+            link = f"[{ref}]({issue_url})" if issue_url else "—"
             lines.append(
                 f"| {verdict.get('verdict') or '—'} | {verdict.get('mismatches') or '—'} "
-                f"| {verdict.get('tasks') or '—'} | {link or '—'} |"
+                f"| {verdict.get('tasks') or '—'} | {link} |"
             )
         lines.append("")
     else:
@@ -760,7 +780,7 @@ def render_day_markdown(facts: dict[str, Any]) -> str:
     repos = list(facts.get("repos") or [])
     if repos:
         for group in repos:
-            lines.extend(render_repo_markdown(group))
+            lines.extend(render_repo_markdown(group, issue_repo=issue_repo))
     else:
         lines.extend(["## Проекты", "", "—", ""])
 
@@ -843,6 +863,48 @@ def _link(url: str, label: str = "") -> str:
     if not url:
         return "—"
     return f'<a href="{_esc(url)}">{_esc(label or url)}</a>'
+
+
+def valid_issue_url(url: Any) -> str:
+    """Нормализовать ссылку на issue или вернуть ``""``, если она ненадёжна."""
+    match = ISSUE_URL_RE.match(str(url or "").strip())
+    if not match:
+        return ""
+    return f"https://github.com/{match.group(1)}/{match.group(2)}/issues/{int(match.group(3))}"
+
+
+def verdict_issue_url(
+    verdict: dict[str, Any],
+    *,
+    founding_issue: int = 0,
+    issue_repo: str = "",
+) -> str:
+    """Куда вести ссылку вердикта тест-юзера.
+
+    Сначала — поле ``Ишью`` из самой сводки тест-юзера (дневник,
+    ``parse_test_user_fields``): это номер issue, в котором вердикт
+    опубликован (например, fain#25 или саб-issue). Если его нет или он не
+    похож на ссылку GitHub-issue — родительское (учредительное) ишью
+    проекта из манифеста (``founding_issue`` живёт в ``issue_repo``).
+    Если и его нет — ``""``: лучше никакой ссылки, чем выдуманная.
+    """
+    url = valid_issue_url(verdict.get("issue_url"))
+    if url:
+        return url
+    try:
+        founding = int(founding_issue or 0)
+    except (TypeError, ValueError):
+        founding = 0
+    repo = str(issue_repo or "").strip()
+    if founding > 0 and REPO_SLUG_RE.match(repo):
+        return f"https://github.com/{repo}/issues/{founding}"
+    return ""
+
+
+def _issue_ref(url: str) -> str:
+    """``#13`` из валидной ссылки на issue (для подписи ссылки)."""
+    match = ISSUE_URL_RE.match(str(url or ""))
+    return f"#{int(match.group(3))}" if match else ""
 
 
 def day_repos(entry: dict[str, Any]) -> list[dict[str, Any]]:
@@ -1029,6 +1091,7 @@ def _render_day_card(alias: str, item: dict[str, Any]) -> list[str]:
         + [str(task.get("summary") or "") for task in tasks]
         + [str(task.get("status") or "") for task in tasks]
         + [str(verdict.get("summary") or "") for verdict in verdicts]
+        + [str(verdict.get("issue_url") or "") for verdict in verdicts]
     )
 
     parts: list[str] = [
@@ -1073,10 +1136,23 @@ def _render_day_card(alias: str, item: dict[str, Any]) -> list[str]:
             )
         parts.append("</ul>")
     if verdicts:
+        issue_repo = str((item.get("facts") or {}).get("issue_repo") or "")
+        founding_issue = int(group.get("founding_issue") or 0)
         parts.append("<h4>Вердикты тестирующего юзера</h4><ul>")
         for verdict in verdicts:
+            issue_url = verdict_issue_url(
+                verdict, founding_issue=founding_issue, issue_repo=issue_repo
+            )
+            verdict_text = _esc(verdict.get("verdict") or "—")
+            if issue_url:
+                ref = _issue_ref(issue_url)
+                verdict_html = f'<a href="{_esc(issue_url)}">{verdict_text}</a>'
+                if ref:
+                    verdict_html += f' <a href="{_esc(issue_url)}">{_esc(ref)}</a>'
+            else:
+                verdict_html = verdict_text
             parts.append(
-                f"<li>{_esc(verdict.get('verdict') or '—')} "
+                f"<li>{verdict_html} "
                 f"(расхождений: {_esc(verdict.get('mismatches') or '—')})</li>"
             )
         parts.append("</ul>")

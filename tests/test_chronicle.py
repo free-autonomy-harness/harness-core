@@ -10,6 +10,8 @@
 - структура дерева по месяцам (``YYYY-MM/YYYY-MM-DD.md``);
 - redact секретов в контенте (env-значения и высоконадёжные паттерны);
 - рендер сайта (index.html: репозитории → дни, поиск, без внешних зависимостей);
+- кликабельный вердикт тест-юзера (ссылка на issue, где он опубликован;
+  иначе — на родительское ишью проекта, без выдуманных URL);
 - CLI-контракты (day/site/sync, коды возврата, dry-run);
 - sync: blob→tree→commit→ref→PR, без merge, и отказ публиковать секреты.
 """
@@ -955,6 +957,106 @@ class CliTest(unittest.TestCase):
         self.assertEqual(len(gh.created_pulls), 1)
         self.assertIn("2026-12/2026-12-07.md", gh.created_pulls[0]["body"])
         self.assertNotIn("README.md", gh.created_pulls[0]["body"])
+
+
+LAB_VERDICT_NO_ISSUE = """<!-- test-user:verdict -->
+
+- Проект: lab
+- Вердикт: continue ⚠️
+- Дата: 2026-12-07
+- Расхождений: 2
+- Живой URL: https://example.test/lab/
+"""
+
+# «Ишью» есть, но это не ссылка на GitHub-issue — надёжно определить номер
+# нельзя по самому полю, нужен откат к родительскому ишью проекта.
+BAD_ISSUE_VERDICT = """<!-- test-user:verdict -->
+
+- Проект: lab
+- Вердикт: done ✅
+- Дата: 2026-12-07
+- Расхождений: 0
+- Ишью: не ссылка
+"""
+
+GHOST_VERDICT = """<!-- test-user:verdict -->
+
+- Проект: ghost
+- Вердикт: continue ⚠️
+- Дата: 2026-12-07
+- Расхождений: 1
+"""
+
+
+class VerdictIssueLinkTest(unittest.TestCase):
+    """Вердикт тест-юзера кликабелен: ведёт на issue, где он опубликован."""
+
+    def _facts(self, body: str, comment_day: str = DAY) -> dict[str, Any]:
+        gh = FakeGitHub(comments={
+            15: [{"body": body, "created_at": f"{comment_day}T09:00:00Z",
+                  "html_url": "https://github.com/o/core/issues/15#c1"}],
+        })
+        return facts_for_day(gh)
+
+    def test_issue_url_taken_from_diary_note(self) -> None:
+        facts = self._facts(VERDICT_BODY)
+        verdict = repo_of(facts, "sandbox")["verdicts"][0]
+        self.assertEqual(verdict["issue_url"], "https://github.com/o/core/issues/13")
+
+    def test_missing_issue_field_falls_back_to_parent_issue(self) -> None:
+        facts = self._facts(LAB_VERDICT_NO_ISSUE)
+        verdict = repo_of(facts, "lab")["verdicts"][0]
+        # у lab founding_issue = 16 (TARGETS), живёт в issue_repo
+        self.assertEqual(verdict["issue_url"], "https://github.com/o/core/issues/16")
+
+    def test_unparseable_issue_field_falls_back_to_parent_issue(self) -> None:
+        facts = self._facts(BAD_ISSUE_VERDICT)
+        verdict = repo_of(facts, "lab")["verdicts"][0]
+        self.assertEqual(verdict["issue_url"], "https://github.com/o/core/issues/16")
+
+    def test_no_issue_anywhere_means_no_invented_url(self) -> None:
+        facts = self._facts(GHOST_VERDICT)
+        verdict = repo_of(facts, "ghost")["verdicts"][0]
+        self.assertEqual(verdict["issue_url"], "")
+
+    def test_markdown_verdict_links_to_issue(self) -> None:
+        md = chronicle.render_day_markdown(self._facts(VERDICT_BODY))
+        self.assertIn("[#13](https://github.com/o/core/issues/13)", md)
+
+    def test_markdown_verdict_without_url_has_no_link(self) -> None:
+        md = chronicle.render_day_markdown(self._facts(GHOST_VERDICT))
+        table = md.split("### Вердикты", 1)[1].split("## Аудит", 1)[0]
+        self.assertNotIn("http", table)
+        self.assertIn("| — |", table)
+
+    def test_html_verdict_is_clickable_link(self) -> None:
+        facts = self._facts(VERDICT_BODY)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chronicle.write_day(root, facts)
+            text = chronicle.build_site(root).read_text(encoding="utf-8")
+        self.assertIn(
+            '<a href="https://github.com/o/core/issues/13">done ✅</a>', text,
+        )
+
+    def test_html_verdict_fallback_links_to_parent_issue(self) -> None:
+        facts = self._facts(LAB_VERDICT_NO_ISSUE)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chronicle.write_day(root, facts)
+            text = chronicle.build_site(root).read_text(encoding="utf-8")
+        self.assertIn(
+            '<a href="https://github.com/o/core/issues/16">continue ⚠️</a>', text,
+        )
+
+    def test_html_verdict_without_url_stays_plain_text(self) -> None:
+        facts = self._facts(GHOST_VERDICT)
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chronicle.write_day(root, facts)
+            text = chronicle.build_site(root).read_text(encoding="utf-8")
+        self.assertIn("<li>continue ⚠️", text)
+        self.assertNotIn('<a href="https://github.com/o/core/issues/0">', text)
 
 
 class TargetManifestTest(unittest.TestCase):
