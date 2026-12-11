@@ -737,6 +737,24 @@ class GitHub:
     def get_issue(self, repo: str, number: int) -> dict[str, Any]:
         return self.get(f"/repos/{repo}/issues/{number}")
 
+    def create_issue(
+        self,
+        repo: str,
+        title: str,
+        body: str,
+        labels: Iterable[str] | None = None,
+    ) -> dict[str, Any]:
+        """Новое issue: POST /repos/{repo}/issues.
+
+        Метки должен заранее создать вызывающий (ensure_label): GitHub
+        отклоняет создание issue с несуществующей меткой.
+        """
+        payload: dict[str, Any] = {"title": title, "body": body}
+        names = [name for name in (labels or []) if name]
+        if names:
+            payload["labels"] = names
+        return self.post(f"/repos/{repo}/issues", payload) or {}
+
     def update_issue(self, repo: str, number: int, **fields: Any) -> dict[str, Any]:
         return self.patch(f"/repos/{repo}/issues/{number}", fields)
 

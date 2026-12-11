@@ -38,6 +38,12 @@ class FakeGitHub:
         self.artifacts: dict[int, dict] = {}
         self.dispatch_log: list[dict] = []
         self.default_branch_name = "main"
+        # issues: A/B-пары (создание/переиспользование)
+        self.issues: dict[int, dict] = {}
+        self.issue_seq = 500
+        self.issue_create_log: list[dict] = []
+        self.issue_patch_log: list[tuple[int, dict]] = []
+        self.label_calls: list[tuple[str, int, list[str]]] = []
 
     # variables
     def get_variable(self, repo, name):
@@ -123,6 +129,60 @@ class FakeGitHub:
             for branch, number in self.prs.items()
         ]
 
+    # issues
+    def add_issue(self, title, body, labels=(), state="open"):
+        self.issue_seq += 1
+        number = self.issue_seq
+        self.issues[number] = {
+            "number": number,
+            "title": title,
+            "body": body,
+            "state": state,
+            "labels": [{"name": name} for name in labels],
+        }
+        return number
+
+    def list_issues(self, repo, *, labels=None, state="open", limit=100, **kwargs):
+        states = {"open": ("open",), "closed": ("closed",), "all": ("open", "closed")}
+        wanted = states.get(state, ("open",))
+        return [
+            {**issue, "labels": [dict(label) for label in issue["labels"]]}
+            for issue in sorted(self.issues.values(), key=lambda item: item["number"])
+            if issue["state"] in wanted
+        ][:limit]
+
+    def create_issue(self, repo, title, body, labels=None):
+        names = list(labels or [])
+        self.issue_create_log.append({"repo": repo, "title": title, "body": body, "labels": names})
+        number = self.add_issue(title, body, names)
+        return dict(self.issues[number])
+
+    def update_issue(self, repo, number, **fields):
+        self.issue_patch_log.append((int(number), dict(fields)))
+        issue = self.issues[int(number)]
+        issue.update(fields)
+        return dict(issue)
+
+    def ensure_label(self, repo, name, color="ededed", description=""):
+        return None
+
+    def add_labels(self, repo, number, names):
+        names = [name for name in names if name]
+        self.label_calls.append(("add", int(number), names))
+        issue = self.issues[int(number)]
+        have = {label["name"] for label in issue["labels"]}
+        for name in names:
+            if name not in have:
+                issue["labels"].append({"name": name})
+                have.add(name)
+        return None
+
+    def remove_label(self, repo, number, name):
+        self.label_calls.append(("remove", int(number), [name]))
+        issue = self.issues[int(number)]
+        issue["labels"] = [label for label in issue["labels"] if label["name"] != name]
+        return None
+
 
 def make_meta(*, error=None, wall=100.0, attempts=1):
     attempts_list = [{"kind": "preflight", "duration_s": 1.0}]
@@ -169,6 +229,9 @@ PAIRS = [
     {"pair": "pair11", "baseline": 46, "retrieved": 47},
     {"pair": "pair12", "baseline": 70, "retrieved": 71},
 ]
+
+NEW_PAIR_BODY = "## Задача\n\nДобавить поиск по ленте.\n\n## Критерии\n\n- тесты зелёные\n"
+NEW_PAIR = {"pair": "pair14", "title": "fain: поиск по ленте", "body": NEW_PAIR_BODY, "target": "fain"}
 
 
 def run_batch(fake: FakeGitHub, cfg: dict):
@@ -381,6 +444,214 @@ class BatchTest(unittest.TestCase):
         self.assertEqual(data["status"], "completed")
         self.assertEqual(data["target"], "fain")
         self.assertIn("finished_at", data)
+
+
+class EnsurePairMarkerTest(unittest.TestCase):
+    def test_marker_added_once(self):
+        once = ab_batch.ensure_pair_marker("тело\n", "pair14")
+        twice = ab_batch.ensure_pair_marker(once, "pair14")
+        self.assertEqual(once, twice)
+        self.assertEqual(once.count("<!-- ab-pair:pair14 -->"), 1)
+
+    def test_has_pair_marker_ignores_other_pair(self):
+        self.assertFalse(ab_batch.has_pair_marker("pair14", "<!-- ab-pair:pair15 -->"))
+        self.assertTrue(ab_batch.has_pair_marker("pair14", "x\n<!--  ab-pair:pair14  -->"))
+
+
+class NewPairsTest(unittest.TestCase):
+    """--create-issues: создание/переиспользование issue для new_pairs."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake = FakeGitHub()
+
+    def good_artifacts(self):
+        for run_id in (1002, 1004, 1006, 1008):
+            self.fake.artifacts[run_id] = fake_artifact(make_meta())
+
+    def config(self, *, create_issues=True, new_pairs=None, pairs=None):
+        return make_config(
+            self.tmp.name,
+            list(pairs or []),
+            new_pairs=list(new_pairs if new_pairs is not None else [dict(NEW_PAIR)]),
+            create_issues=create_issues,
+        )
+
+    def agent_issues(self):
+        return [
+            call["inputs"]["issue"]
+            for call in self.fake.dispatch_log
+            if call["workflow"] == "agent.yml"
+        ]
+
+    def test_creates_pair_without_harness_task_and_runs_baseline_then_retrieved(self):
+        self.good_artifacts()
+        report = run_batch(self.fake, self.config())
+
+        self.assertEqual(len(self.fake.issue_create_log), 2)
+        created = sorted(self.fake.issues)
+        self.assertEqual(len(created), 2)
+        for call in self.fake.issue_create_log:
+            labels = set(call["labels"])
+            self.assertEqual(labels, {"harness:backlog", "harness:dry-run", "target:fain"})
+            self.assertNotIn("harness:task", labels)
+            self.assertEqual(call["body"].count("<!-- ab-pair:pair14 -->"), 1)
+        # baseline создан первым и запущен первым, затем retrieved
+        self.assertEqual(self.agent_issues(), [created[0], created[1]])
+        agent_calls = [c for c in self.fake.dispatch_log if c["workflow"] == "agent.yml"]
+        self.assertEqual([c["inputs"]["memory_mode"] for c in agent_calls], ["baseline", "retrieved"])
+        self.assertEqual([c["inputs"]["target"] for c in agent_calls], ["fain", "fain"])
+        mapping = report["new_pairs"]["pair14"]
+        self.assertEqual((mapping["baseline"], mapping["retrieved"]), tuple(created))
+        self.assertEqual(mapping["action"], "created")
+        self.assertEqual(report["pairs"][0]["status"], "done")
+
+    def test_reuses_existing_open_issues_by_marker(self):
+        self.good_artifacts()
+        first = self.fake.add_issue(
+            "fain: поиск", NEW_PAIR_BODY + "\n<!-- ab-pair:pair14 -->\n",
+            labels=["harness:backlog", "harness:dry-run", "target:fain"],
+        )
+        second = self.fake.add_issue(
+            "fain: поиск", NEW_PAIR_BODY + "\n<!-- ab-pair:pair14 -->\n",
+            labels=["harness:backlog", "harness:dry-run", "target:fain"],
+        )
+        report = run_batch(self.fake, self.config())
+
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.agent_issues(), [first, second])
+        self.assertEqual(report["new_pairs"]["pair14"]["action"], "reused")
+
+    def test_reopens_archived_issue_and_repairs_labels(self):
+        self.good_artifacts()
+        first = self.fake.add_issue(
+            "fain: поиск", NEW_PAIR_BODY + "\n<!-- ab-pair:pair14 -->\n",
+            labels=["harness:backlog", "harness:task"], state="closed",
+        )
+        second = self.fake.add_issue(
+            "fain: поиск", NEW_PAIR_BODY + "\n<!-- ab-pair:pair14 -->\n",
+            labels=[], state="closed",
+        )
+        report = run_batch(self.fake, self.config())
+
+        self.assertEqual(self.fake.issue_create_log, [])
+        for number in (first, second):
+            issue = self.fake.issues[number]
+            self.assertEqual(issue["state"], "open")
+            labels = {label["name"] for label in issue["labels"]}
+            self.assertIn("harness:backlog", labels)
+            self.assertIn("harness:dry-run", labels)
+            self.assertIn("target:fain", labels)
+            self.assertNotIn("harness:task", labels)
+        self.assertIn((first, {"state": "open"}), self.fake.issue_patch_log)
+        self.assertEqual(self.agent_issues(), [first, second])
+        prepared = report["new_pairs"]["pair14"]["prepared"]
+        self.assertIn("reopened", prepared)
+        self.assertIn("unqueued", prepared)
+
+    def test_repeated_create_issues_does_not_duplicate(self):
+        self.good_artifacts()
+        first_report = run_batch(self.fake, self.config())
+        self.assertEqual(len(self.fake.issues), 2)
+        created = sorted(self.fake.issues)
+
+        second_report = run_batch(self.fake, self.config())
+        self.assertEqual(len(self.fake.issues), 2)
+        self.assertEqual(len(self.fake.issue_create_log), 2)
+        self.assertEqual(
+            (second_report["new_pairs"]["pair14"]["baseline"],
+             second_report["new_pairs"]["pair14"]["retrieved"]),
+            tuple(created),
+        )
+        # второй запуск не диспатчил уже done-пару
+        self.assertEqual(self.agent_issues(), created)
+        self.assertEqual(first_report["status"], "completed")
+        self.assertEqual(second_report["status"], "completed")
+
+    def test_partial_pair_creates_only_missing_issue(self):
+        self.good_artifacts()
+        existing = self.fake.add_issue(
+            "fain: поиск", NEW_PAIR_BODY + "\n<!-- ab-pair:pair14 -->\n",
+            labels=["harness:backlog", "harness:dry-run", "target:fain"],
+        )
+        report = run_batch(self.fake, self.config())
+
+        self.assertEqual(len(self.fake.issue_create_log), 1)
+        numbers = sorted(self.fake.issues)
+        self.assertEqual(report["new_pairs"]["pair14"]["baseline"], existing)
+        self.assertEqual(self.agent_issues(), numbers)
+        self.assertEqual(report["new_pairs"]["pair14"]["action"], "reused+created")
+
+    def test_resumes_from_report_mapping_without_flag(self):
+        report_path = Path(self.tmp.name) / "ab_batch_report.json"
+        report_path.write_text(json.dumps({
+            "version": 1,
+            "new_pairs": {"pair14": {"pair": "pair14", "target": "fain",
+                                     "baseline": 501, "retrieved": 502}},
+            "pairs": [{"pair": "pair14", "status": "pending",
+                       "baseline": {"status": "success", "run_id": 555},
+                       "retrieved": None}],
+        }), encoding="utf-8")
+        self.good_artifacts()
+        report = run_batch(self.fake, self.config(create_issues=False))
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.agent_issues(), [502])
+        self.assertEqual(report["pairs"][0]["status"], "done")
+
+    def test_without_flag_creates_nothing(self):
+        self.good_artifacts()
+        report = run_batch(self.fake, self.config(create_issues=False))
+
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.fake.issues, {})
+        self.assertEqual(self.agent_issues(), [])
+        workflows = [call["workflow"] for call in self.fake.dispatch_log]
+        self.assertEqual(workflows, ["check-models.yml"])
+        self.assertEqual(report["status"], "completed")
+
+    def test_explicit_numbers_skip_github_lookup(self):
+        self.good_artifacts()
+        cfg = make_config(self.tmp.name, [], new_pairs=[], create_issues=False)
+        # build_config складывает пронумерованные new_pairs в pairs — эмулируем
+        cfg["pairs"] = [{"pair": "pair14", "baseline": 46, "retrieved": 47, "target": "fain"}]
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.agent_issues(), [46, 47])
+        self.assertEqual(report["pairs"][0]["pair"], "pair14")
+
+
+class BuildConfigNewPairsTest(unittest.TestCase):
+    def test_manifest_folds_numbered_and_keeps_pending(self):
+        from argparse import Namespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "m.yml"
+            path.write_text(
+                "target: fain\n"
+                "model_route: glm-5.3-flash-nvidia\n"
+                "issue_repo: o/harness-core\n"
+                "pairs:\n"
+                "  - {pair: pair11, baseline: 46, retrieved: 47}\n"
+                "new_pairs:\n"
+                "  - pair: pair14\n"
+                "    title: t14\n"
+                "    body: b14\n"
+                "  - {pair: pair15, title: t15, body: b15, baseline: 80, retrieved: 81}\n",
+                encoding="utf-8",
+            )
+            args = Namespace(
+                pairs=None, pairs_file=str(path), create_issues=True,
+                target=None, model_route=None, issue_repo=None, work_repo=None,
+                routes=None, dry_run=True, max_pairs=None,
+                report=str(Path(tmp) / "r.json"), poll_interval=0,
+                run_timeout=60, publish_timeout=60, preflight_timeout=60,
+                skip_preflight=False,
+            )
+            cfg = ab_batch.build_config(args)
+        self.assertTrue(cfg["create_issues"])
+        self.assertEqual([p["pair"] for p in cfg["pairs"]], ["pair11", "pair15"])
+        self.assertEqual([s["pair"] for s in cfg["new_pairs"]], ["pair14"])
 
 
 if __name__ == "__main__":

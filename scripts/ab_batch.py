@@ -23,6 +23,13 @@ publish dry-run. GitHub Actions сам ничего не ждёт и не сра
 Остановка батча (fail-fast): любой failed agent-run останавливает батч;
 429/перегруз/квота провайдера распознаются по meta.json артефакта и дают
 статус ``provider_error``. Ни одна неудавшаяся пара не считается выполненной.
+
+Новые пары: секция ``new_pairs`` манифеста + ``--create-issues``. Для каждой
+пары скрипт ищет open+closed issue с маркером ``<!-- ab-pair:pairN -->``:
+существующие переиспользуются (closed переоткрываются, метки приводятся к
+backlog/dry-run/target), недостающие создаются через GitHub API. ``harness:task``
+не ставится — обычная очередь A/B-issue не видит. Номера пишутся в
+``report["new_pairs"]``, повторный запуск дублей не создаёт.
 """
 from __future__ import annotations
 
@@ -41,12 +48,19 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, HarnessError, load_target  # noqa: E402
+from scripts.common import GitHub, HarnessError, issue_labels, load_target  # noqa: E402
 from scripts.usage import aggregate  # noqa: E402
 
 DRY_RUN_VAR = "HARNESS_DRY_RUN"
 PIN_VAR = "HERMES_DISABLED_ROUTES"
 MODES = ("baseline", "retrieved")
+
+# Метки A/B-issue: backlog — парковка, dry-run — обычный dispatch НЕ должен
+# подхватить задачу. harness:task здесь запрещён: A/B гоняется только батчем.
+AB_LABELS = ("harness:backlog", "harness:dry-run")
+QUEUE_LABELS = ("harness:task", "harness:continue")
+PAIR_MARKER_TEMPLATE = "<!-- ab-pair:{pair} -->"
+PAIR_MARKER_RE = re.compile(r"<!--\s*ab-pair:([A-Za-z0-9_.-]+)\s*-->")
 
 # Копия work/scripts/model_chain.json на 2026-12-11. Используется только если
 # живой список не прочитался из work-репо; pin не должен молча сузиться.
@@ -96,6 +110,71 @@ def parse_pairs_spec(spec: str) -> list[dict[str, Any]]:
     return pairs
 
 
+def pair_marker(name: str) -> str:
+    return PAIR_MARKER_TEMPLATE.format(pair=name)
+
+
+def has_pair_marker(name: str, body: str) -> bool:
+    """Точный маркер пары в теле (пробелы внутри комментария допускаются)."""
+    return any(match.group(1) == name for match in PAIR_MARKER_RE.finditer(body or ""))
+
+
+def ensure_pair_marker(body: str, name: str) -> str:
+    """Гарантировать ровно один маркер пары в конце тела."""
+    if has_pair_marker(name, body):
+        return body
+    return body.rstrip() + "\n\n" + pair_marker(name) + "\n"
+
+
+def parse_new_pairs(data: dict[str, Any], path: Path | str = "<manifest>") -> list[dict[str, Any]]:
+    """Разобрать `new_pairs` из манифеста.
+
+    Элемент: pair, title, body (маркер добавляется автоматически), target.
+    Опционально baseline/retrieved — тогда пара считается уже созданной и
+    идёт в общий список без обращения к GitHub.
+    """
+    raw = data.get("new_pairs")
+    if raw is None:
+        return []
+    if not isinstance(raw, list):
+        raise HarnessError(f"манифест {path}: new_pairs должен быть списком")
+    out: list[dict[str, Any]] = []
+    seen: set[str] = set()
+    for item in raw:
+        if not isinstance(item, dict):
+            raise HarnessError(f"манифест {path}: элемент new_pairs должен быть mapping, есть {item!r}")
+        pair = str(item.get("pair") or "").strip()
+        if not re.fullmatch(r"[A-Za-z0-9_.-]+", pair):
+            raise HarnessError(f"манифест {path}: некорректное имя пары {pair!r} в new_pairs")
+        if pair in seen:
+            raise HarnessError(f"манифест {path}: пара {pair} повторяется в new_pairs")
+        seen.add(pair)
+        title = str(item.get("title") or "").strip()
+        body = str(item.get("body") or "")
+        if not title or not body.strip():
+            raise HarnessError(f"манифест {path}: у пары {pair} нужны title и body")
+        target = item.get("target")
+        target = str(target).strip() if target else None
+        if target is not None and not re.fullmatch(r"[a-z0-9_-]+", target):
+            raise HarnessError(f"манифест {path}: некорректный target {target!r} у пары {pair}")
+        entry: dict[str, Any] = {
+            "pair": pair,
+            "title": title,
+            "body": body,
+            "target": target,
+        }
+        if item.get("baseline") is not None or item.get("retrieved") is not None:
+            try:
+                entry["baseline"] = int(item["baseline"])
+                entry["retrieved"] = int(item["retrieved"])
+            except (KeyError, TypeError, ValueError) as exc:
+                raise HarnessError(
+                    f"манифест {path}: у пары {pair} baseline и retrieved задаются вместе"
+                ) from exc
+        out.append(entry)
+    return out
+
+
 def load_pairs_file(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
     """Прочитать манифест (YAML или JSON) → (pairs, defaults)."""
     text = path.read_text(encoding="utf-8")
@@ -110,8 +189,11 @@ def load_pairs_file(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         data = yaml.safe_load(text)
     if not isinstance(data, dict):
         raise HarnessError(f"манифест {path}: ожидается mapping верхнего уровня")
+    new_pairs = parse_new_pairs(data, path)
     raw_pairs = data.get("pairs")
-    if isinstance(raw_pairs, str):
+    if raw_pairs is None:
+        pairs: list[dict[str, Any]] = []
+    elif isinstance(raw_pairs, str):
         pairs = parse_pairs_spec(raw_pairs)
     elif isinstance(raw_pairs, list):
         pairs = []
@@ -128,9 +210,14 @@ def load_pairs_file(path: Path) -> tuple[list[dict[str, Any]], dict[str, Any]]:
                 raise HarnessError(f"манифест {path}: пара должна иметь pair/baseline/retrieved: {item!r}") from exc
     else:
         raise HarnessError(f"манифест {path}: нет ключа pairs (строка или список)")
-    if not pairs:
-        raise HarnessError(f"манифест {path}: пустой список pairs")
+    if not pairs and not new_pairs:
+        raise HarnessError(f"манифест {path}: пустой список pairs (и нет new_pairs)")
+    names = [str(p["pair"]) for p in pairs]
+    duplicate = next((p["pair"] for p in new_pairs if p["pair"] in names), None)
+    if duplicate:
+        raise HarnessError(f"манифест {path}: пара {duplicate} есть и в pairs, и в new_pairs")
     defaults = {k: v for k, v in data.items() if k != "pairs"}
+    defaults["new_pairs"] = new_pairs
     return pairs, defaults
 
 
@@ -182,9 +269,11 @@ class Batch:
             "target": config["target"],
             "model_route": config["model_route"],
             "dry_run": bool(config["dry_run"]),
+            "create_issues": bool(config.get("create_issues")),
         })
         self._saved_vars: list[tuple[str, str, str | None]] = []
         self._default_branch_cache: dict[str, str] = {}
+        self._target_repo_cache: dict[str, str] = {}
         self.status = "completed"
 
     # ---- переменные окружения (save/restore) --------------------------
@@ -343,8 +432,17 @@ class Batch:
                     return int(pr["number"])
         return None
 
+    def pair_target(self, pair: dict[str, Any]) -> tuple[str, str]:
+        """(alias, repo) target'а пары: у новой пары может быть свой target."""
+        target = str(pair.get("target") or self.cfg["target"])
+        if target == self.cfg["target"]:
+            return target, self.cfg["target_repo"]
+        if target not in self._target_repo_cache:
+            self._target_repo_cache[target] = load_target(target)["repo"]
+        return target, self._target_repo_cache[target]
+
     def run_mode(self, pair: dict[str, Any], mode: str, issue: int, base_sha: str, entry: dict[str, Any]) -> dict[str, Any]:
-        target_repo = self.cfg["target_repo"]
+        target, target_repo = self.pair_target(pair)
         result = entry.get(mode) or {}
         if result.get("status") == "success" and result.get("run_id"):
             log(f"{pair['pair']}/{mode}: уже успешно (issue #{issue}, run {result['run_id']}) — пропуск")
@@ -354,7 +452,7 @@ class Batch:
             self.cfg["work_repo"],
             AGENT_WORKFLOW,
             {
-                "target": self.cfg["target"],
+                "target": target,
                 "issue": issue,
                 "base_sha": base_sha,
                 "issue_repo": self.cfg["issue_repo"],
@@ -398,7 +496,7 @@ class Batch:
             self.cfg["issue_repo"],
             PUBLISH_WORKFLOW,
             {
-                "target": self.cfg["target"],
+                "target": target,
                 "issue": issue,
                 "run_id": str(run_id),
                 "work_repo": self.cfg["work_repo"],
@@ -422,6 +520,158 @@ class Batch:
         entry[mode] = result
         return result
 
+    # ---- создание issue для новых пар -----------------------------------
+    def ab_issue_labels(self, target: str) -> list[str]:
+        """Метки A/B-issue. harness:task сюда не попадает никогда."""
+        return [*AB_LABELS, f"target:{target}"]
+
+    def find_pair_issues(self, name: str) -> list[dict[str, Any]]:
+        """Все open+closed issue с маркером пары, по возрастанию номера."""
+        issues = self.api.list_issues(self.cfg["issue_repo"], state="all", limit=1000) or []
+        found: list[dict[str, Any]] = []
+        for issue in issues:
+            if issue.get("number") is None:
+                continue
+            if has_pair_marker(name, str(issue.get("body") or "")):
+                found.append(issue)
+        return sorted(found, key=lambda item: int(item["number"]))
+
+    def prepare_existing_issue(self, issue: dict[str, Any], target: str) -> list[str]:
+        """Переоткрыть archived issue и привести метки к A/B-виду.
+
+        Возвращает список выполненных действий (для отчёта/логов).
+        """
+        repo = self.cfg["issue_repo"]
+        number = int(issue["number"])
+        labels = set(issue_labels(issue))
+        actions: list[str] = []
+        if str(issue.get("state") or "").strip().lower() == "closed":
+            self.api.update_issue(repo, number, state="open")
+            actions.append("reopened")
+        # Чужой target: метка сделала бы target_alias неоднозначным.
+        foreign = [
+            label for label in labels
+            if label.startswith("target:") and label != f"target:{target}"
+        ]
+        for label in foreign:
+            self.api.remove_label(repo, number, label)
+            labels.discard(label)
+        if foreign:
+            actions.append("retargeted")
+        wanted = self.ab_issue_labels(target)
+        missing = [label for label in wanted if label not in labels]
+        if missing:
+            self.api.add_labels(repo, number, missing)
+            actions.append("labeled")
+        # Обычная очередь не должна подхватить A/B-issue даже при переиспользовании.
+        stale = [label for label in QUEUE_LABELS if label in labels]
+        for label in stale:
+            self.api.remove_label(repo, number, label)
+        if stale:
+            actions.append("unqueued")
+        return actions
+
+    def create_pair_issue(self, spec: dict[str, Any], target: str) -> int:
+        repo = self.cfg["issue_repo"]
+        labels = self.ab_issue_labels(target)
+        for label in labels:
+            self.api.ensure_label(repo, label)
+        issue = self.api.create_issue(
+            repo,
+            str(spec["title"]),
+            ensure_pair_marker(str(spec["body"]), str(spec["pair"])),
+            labels,
+        )
+        number = int(issue["number"])
+        log(f"new-pair {spec['pair']}: создан #{number} (labels {', '.join(labels)})")
+        return number
+
+    def ensure_pair(self, spec: dict[str, Any]) -> dict[str, Any]:
+        """Найти/создать два issue пары. Идемпотентно по маркеру."""
+        name = str(spec["pair"])
+        target = str(spec.get("target") or self.cfg["target"])
+        existing = self.find_pair_issues(name)
+        numbers = [int(issue["number"]) for issue in existing]
+        reused = list(numbers[:2])
+        prepared: list[str] = []
+        for issue in existing[:2]:
+            prepared.extend(self.prepare_existing_issue(issue, target))
+        created: list[int] = []
+        while len(numbers) < 2:
+            created.append(self.create_pair_issue(spec, target))
+            numbers.append(created[-1])
+        baseline, retrieved = numbers[0], numbers[1]
+        if len(numbers) > 2:
+            log(f"WARN: у {name} маркер найден у {len(numbers)} issue; берём #{baseline}/#{retrieved}")
+        action = "reused" if reused else "created"
+        if created and reused:
+            action = "reused+created"
+        log(f"new-pair {name}: baseline #{baseline}, retrieved #{retrieved} ({action})")
+        self.report.setdefault("new_pairs", {})[name] = {
+            "pair": name,
+            "target": target,
+            "baseline": baseline,
+            "retrieved": retrieved,
+            "action": action,
+            "reused": reused,
+            "created": created,
+            "prepared": sorted(set(prepared)),
+        }
+        return {"pair": name, "baseline": baseline, "retrieved": retrieved, "target": target}
+
+    def _known_new_pair(self, spec: dict[str, Any], mapping: dict[str, Any]) -> dict[str, Any] | None:
+        """Пара из локального маппинга отчёта (номера уже известны)."""
+        info = mapping.get(str(spec["pair"]))
+        if not info or not info.get("baseline") or not info.get("retrieved"):
+            return None
+        return {
+            "pair": str(spec["pair"]),
+            "baseline": int(info["baseline"]),
+            "retrieved": int(info["retrieved"]),
+            "target": info.get("target") or spec.get("target"),
+        }
+
+    def resolve_new_pairs(self) -> None:
+        """Развернуть new_pairs манифеста в обычные пары (или пропустить)."""
+        pending = self.cfg.get("new_pairs") or []
+        if not pending:
+            return
+        mapping = self.report.get("new_pairs") or {}
+        known = {str(pair["pair"]) for pair in self.cfg["pairs"]}
+        if not self.cfg.get("create_issues"):
+            # Без флага ничего не создаём, но локальный маппинг отчёта уже
+            # знает номера — батч может продолжить новую пару.
+            restored = 0
+            for spec in pending:
+                pair = self._known_new_pair(spec, mapping)
+                if spec["pair"] in known or pair is None:
+                    continue
+                self.cfg["pairs"].append(pair)
+                known.add(spec["pair"])
+                restored += 1
+            if restored:
+                log(f"new_pairs: {restored} пара(ы) восстановлены из отчёта (--create-issues не нужен)")
+                self._flush()
+            else:
+                log(f"new_pairs: {len(pending)} шаблон(ов) ждут --create-issues — пропуск")
+            return
+        for spec in pending:
+            if spec["pair"] in known:
+                log(f"new_pairs: {spec['pair']} уже в списке пар — пропуск")
+                continue
+            entry = pair_entry(self.report, str(spec["pair"]))
+            pair = self._known_new_pair(spec, mapping)
+            if entry and entry.get("status") == "done" and pair is not None:
+                # Пара уже done; не трогаем её issue (могли быть заархивированы).
+                self.cfg["pairs"].append(pair)
+                known.add(spec["pair"])
+                log(f"new_pairs: {spec['pair']} уже done — номера из отчёта")
+                continue
+            pair = self.ensure_pair(spec)
+            self.cfg["pairs"].append(pair)
+            known.add(spec["pair"])
+            self._flush()
+
     # ---- главный цикл ---------------------------------------------------
     def run(self) -> dict[str, Any]:
         self.report["started_at"] = utcnow()
@@ -434,6 +684,7 @@ class Batch:
                 if not self.preflight():
                     self.status = "preflight_failed"
             if self.status != "preflight_failed":
+                self.resolve_new_pairs()
                 self.save_and_set_variables()
                 for pair in self.cfg["pairs"]:
                     if self.cfg["max_pairs"] is not None and processed >= self.cfg["max_pairs"]:
@@ -449,7 +700,7 @@ class Batch:
                         continue
                     processed += 1
                     # base_sha — текущий main target'а на старте пары (общий для обоих режимов)
-                    target_repo = self.cfg["target_repo"]
+                    target_repo = self.pair_target(pair)[1]
                     base_sha = entry.get("base_sha") or self.api.branch_sha(
                         target_repo, self._default_branch(target_repo)
                     )
@@ -518,6 +769,24 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         else:
             raise HarnessError("нужны --pairs или --pairs-file (scripts/ab_batch.yml не найден)")
 
+    # new_pairs с явными номерами — уже созданные пары; остальные ждут
+    # --create-issues и разрешаются через GitHub API в начале батча.
+    pending_new: list[dict[str, Any]] = []
+    for spec in manifest.get("new_pairs") or []:
+        if spec.get("baseline") is not None and spec.get("retrieved") is not None:
+            pairs.append({
+                "pair": spec["pair"],
+                "baseline": int(spec["baseline"]),
+                "retrieved": int(spec["retrieved"]),
+                "target": spec.get("target"),
+            })
+        else:
+            pending_new.append(spec)
+    names = [str(pair["pair"]) for pair in pairs]
+    duplicate = next((name for name in set(names) if names.count(name) > 1), None)
+    if duplicate:
+        raise HarnessError(f"пара {duplicate} повторяется в манифесте")
+
     target = args.target or manifest.get("target") or "fain"
     model_route = args.model_route or manifest.get("model_route")
     if not model_route:
@@ -543,6 +812,8 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
 
     return {
         "pairs": pairs,
+        "new_pairs": pending_new,
+        "create_issues": bool(args.create_issues),
         "target": target,
         "target_repo": target_repo,
         "issue_repo": issue_repo,
@@ -564,6 +835,8 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--pairs", help="пары: 'pair11=46:47,pair12=70:71'")
     parser.add_argument("--pairs-file", help="YAML/JSON манифест (см. scripts/ab_batch.yml)")
+    parser.add_argument("--create-issues", action="store_true",
+                        help="создать недостающие issue для new_pairs (поиск по <!-- ab-pair:pairN -->, без дублей)")
     parser.add_argument("--target", default=None, help="alias target'а (по умолчанию fain)")
     parser.add_argument("--model-route", default=None, help="маршрут модели для pin, напр. glm-5.3-flash-nvidia")
     parser.add_argument("--issue-repo", default=None, help="owner/harness-core (env HARNESS_CORE_REPO/GITHUB_REPOSITORY)")
