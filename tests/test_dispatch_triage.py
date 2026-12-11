@@ -291,7 +291,7 @@ class TriageCreateRepoGatesTest(unittest.TestCase):
         }.get(name)
         self.api.default_branch.return_value = "main"
         self.api.dispatch_workflow.side_effect = HarnessError("no permission")
-        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/manage-settings"}):
+        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/fah-manage-settings"}):
             self.assertIsNone(self._create())
         self.assertIn("не удалось запустить", self.api.comment.call_args[0][2])
 
@@ -301,11 +301,11 @@ class TriageCreateRepoGatesTest(unittest.TestCase):
             dispatch.AUTO_CREATE_DAILY: "2",
         }.get(name)
         self.api.default_branch.return_value = "main"
-        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/manage-settings"}), \
+        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/fah-manage-settings"}), \
              mock.patch.object(dispatch, "load_target", side_effect=HarnessError("нет манифеста")):
             self.assertIsNone(self._create())
         self.api.dispatch_workflow.assert_called_once_with(
-            "o/manage-settings", "repo-new.yml", "main",
+            "o/fah-manage-settings", "repo-new.yml", "main",
             {"mode": "create", "name": "harness-notes", "alias": "notes", "template": "vite"},
         )
         self.api.add_labels.assert_any_call("o/core", 7, [dispatch.AUTO_CREATED_LABEL])
@@ -317,7 +317,7 @@ class TriageCreateRepoGatesTest(unittest.TestCase):
             dispatch.AUTO_CREATE_DAILY: "2",
         }.get(name)
         self.api.default_branch.return_value = "main"
-        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/manage-settings"}), \
+        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/fah-manage-settings"}), \
              mock.patch.object(dispatch, "load_target", return_value={}):
             alias = self._create()
         self.assertEqual(alias, "notes")

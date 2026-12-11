@@ -31,7 +31,7 @@ HARNESS_REPOS = [
     "free-autonomy-harness/harness-core",
     "free-autonomy-harness/harness-work",
     "free-autonomy-harness/fah-verify",
-    "free-autonomy-harness/manage-settings",
+    "free-autonomy-harness/fah-manage-settings",
 ]
 PR_MERGE_RE = re.compile(r"merge pull request|\(#\d+\)", re.IGNORECASE)
 TARGET_RE = re.compile(r"target:([a-z0-9_-]+)")

@@ -604,7 +604,7 @@ def dispatch_kernel_merge(
     Два события:
       1. `meta-review` в fah-verify (payload: repo/pr/head_sha) —
          check run `meta-review` на head SHA ставит независимый ревьюер;
-      2. `kernel-merge` в manage-settings (payload: repo/pr/head_sha/issue) —
+      2. `kernel-merge` в fah-manage-settings (payload: repo/pr/head_sha/issue) —
          доверенный мерджер сливает PR только при зелёных гейтах
          (review success от App ревьюера, harness/verify + external/verify +
          native `test`, immune-пути, kill switches).
@@ -616,7 +616,7 @@ def dispatch_kernel_merge(
     verify_repo = env("VERIFY_REPO").strip()
     verify_token = env("VERIFY_TOKEN").strip()
     manage_repo = env("HARNESS_MANAGE_REPO").strip() or (
-        f"{target_repo.split('/', 1)[0]}/manage-settings"
+        f"{target_repo.split('/', 1)[0]}/fah-manage-settings"
     )
     manage_token = env("MANAGE_TOKEN").strip()
     missing = [

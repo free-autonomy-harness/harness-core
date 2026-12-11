@@ -27,7 +27,7 @@ class TargetsTest(unittest.TestCase):
         # потому что core/tests не входят в kernel_paths.
         immune_repos = {
             "free-autonomy-harness/fah-verify",
-            "free-autonomy-harness/manage-settings",
+            "free-autonomy-harness/fah-manage-settings",
         }
         for path in sorted(TARGETS_DIR.glob("*.yml")):
             manifest = load_target(path.stem)

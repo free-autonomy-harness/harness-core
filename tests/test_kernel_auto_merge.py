@@ -1,7 +1,7 @@
 """Kernel PR auto-merge: dispatch независимого ревью и доверенного merge.
 
 Контур: `guard requires_approval` → publish не ждёт человека, а dispatch'ит
-`meta-review` (fah-verify) и `kernel-merge` (manage-settings). Если что-то
+`meta-review` (fah-verify) и `kernel-merge` (fah-manage-settings). Если что-то
 недоступно или выключено — fail-soft к needs-approval (контур не висит молча).
 """
 from __future__ import annotations
@@ -18,7 +18,7 @@ def _env(**overrides: str) -> dict[str, str]:
         "VERIFY_REPO": "o/verify",
         "VERIFY_TOKEN": "verify-token",
         "MANAGE_TOKEN": "manage-token",
-        "HARNESS_MANAGE_REPO": "o/manage-settings",
+        "HARNESS_MANAGE_REPO": "o/fah-manage-settings",
         "HARNESS_KERNEL_AUTO_MERGE": "true",
     }
     env.update(overrides)
@@ -101,7 +101,7 @@ class DispatchKernelMergeTest(unittest.TestCase):
             },
         )
         manage.post.assert_called_once_with(
-            "/repos/o/manage-settings/dispatches",
+            "/repos/o/fah-manage-settings/dispatches",
             {
                 "event_type": "kernel-merge",
                 "client_payload": {
@@ -137,7 +137,7 @@ class DispatchKernelMergeTest(unittest.TestCase):
         self.assertTrue(ok)
         clients["manage-token"].post.assert_called_once()
         self.assertIn(
-            "/repos/o/manage-settings/dispatches",
+            "/repos/o/fah-manage-settings/dispatches",
             clients["manage-token"].post.call_args.args[0],
         )
 

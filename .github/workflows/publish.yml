@@ -85,8 +85,8 @@ jobs:
           # repository_dispatch требует Contents: write (одних Actions недостаточно).
           permission-contents: write
 
-      # Токен на manage-settings для dispatch `kernel-merge` (ядро: kernel PRs).
-      # continue-on-error: если App не установлен на manage-settings или токен
+      # Токен на fah-manage-settings для dispatch `kernel-merge` (ядро: kernel PRs).
+      # continue-on-error: если App не установлен на fah-manage-settings или токен
       # не создался — publish не падает, а publish/run.py откатывается на
       # needs-approval (fail-soft для владельца, а не красный прогон).
       - name: Manage repo name
@@ -94,7 +94,7 @@ jobs:
         env:
           MANAGE_REPO: ${{ vars.HARNESS_MANAGE_REPO }}
         run: |
-          repo="${MANAGE_REPO:-${{ github.repository_owner }}/manage-settings}"
+          repo="${MANAGE_REPO:-${{ github.repository_owner }}/fah-manage-settings}"
           case "$repo" in
             */*) ;;
             *) echo "HARNESS_MANAGE_REPO must be owner/name, got $repo" >&2; exit 1 ;;

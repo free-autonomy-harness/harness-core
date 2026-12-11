@@ -666,7 +666,7 @@ AUTO_REPO_PREFIX = "harness-"
 # и именем манифеста, и лейблом target:<alias>.
 AUTO_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 # Доверенный путь создания: workflow `manage / repo-new` (mode=create) в
-# manage-settings — там Admin App token с правом создавать репо, и сам он
+# fah-manage-settings — там Admin App token с правом создавать репо, и сам он
 # запускает core/scripts/repo_new.py. Прямое создание из dispatch токеном
 # core-App ненадёжно: право Administration у установки не гарантировано.
 MANAGE_REPO_ENV = "HARNESS_MANAGE_REPO"
@@ -1006,7 +1006,7 @@ def _triage_create_repo(
         )
         return None
     alias = repo_name[len(AUTO_REPO_PREFIX) :]
-    manage_repo = env(MANAGE_REPO_ENV) or f"{core_repo.split('/', 1)[0]}/manage-settings"
+    manage_repo = env(MANAGE_REPO_ENV) or f"{core_repo.split('/', 1)[0]}/fah-manage-settings"
     try:
         api.dispatch_workflow(
             manage_repo,
