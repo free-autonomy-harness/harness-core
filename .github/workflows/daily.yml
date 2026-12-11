@@ -5,7 +5,8 @@ name: core / daily
 #      однотипные комментарии сворачиваются (minimizeComment, scripts/diary_archive.py);
 #   3) проектный отчёт P2.9 -> дневник (только если текст изменился, scripts/project_report.py);
 #   4) тестирующий юзер по каждому живому проекту из core/targets (cap внутри test-user);
-#   5) будим dispatch — очередь продолжает работать 24/7.
+#   5) будим dispatch — очередь продолжает работать 24/7;
+#   6) событие в harness-integrations (P4.2, harness-event) отдельным токеном.
 # Расписание можно менять; workflow также запускается вручную.
 on:
   schedule:
@@ -74,10 +75,44 @@ jobs:
           repositories: harness-work
           permission-actions: write
 
+      # P4.2: harness-event в harness-integrations — ВНЕШНИЙ репо-лист.
+      # Core-токен имеет scope только на этот репозиторий, поэтому событие
+      # шлётся отдельным токеном, а не «расширением» core-token.
+      - name: Resolve integrations repo (P4.2)
+        id: integrations
+        env:
+          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/harness-integrations' }}
+        run: |
+          name="${INTEGRATIONS_REPO#*/}"
+          if [ -z "$name" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "INTEGRATIONS_REPO пуст — harness-event пропущен (fail-soft)"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+            echo "name=$name" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Integrations dispatch token (только harness-integrations)
+        id: integrations-token
+        # Fail-soft: пустая переменная и отсутствие доступа App к репо не
+        # должны ронять дневной цикл (дайджест важнее коннектора).
+        if: steps.integrations.outputs.skip != 'true'
+        continue-on-error: true
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          # repositories ждёт имя БЕЗ owner (owner передан отдельно выше).
+          repositories: ${{ steps.integrations.outputs.name }}
+          permission-actions: write
+
       - name: Daily digest -> дневник
         id: digest
         env:
           GH_TOKEN: ${{ steps.core-token.outputs.token }}
+          INTEGRATIONS_GH_TOKEN: ${{ steps.integrations-token.outputs.token }}
+          INTEGRATIONS_REPO: ${{ vars.INTEGRATIONS_REPO || 'free-autonomy-harness/harness-integrations' }}
           DIARY_ISSUE: ${{ github.event.inputs.diary_issue || '15' }}
         run: |
           python - <<'PY'
@@ -85,7 +120,8 @@ jobs:
           sys.path.insert(0, ".")
           from pathlib import Path
           from scripts.daily import (
-              GitHub, collect_digest, enumerate_projects, render_digest,
+              GitHub, collect_digest, enumerate_projects, kick_integrations,
+              render_digest,
           )
           from datetime import datetime, timezone
 
@@ -111,6 +147,15 @@ jobs:
           Path("digest.md").write_text(markdown, encoding="utf-8")
           gh.comment(core_repo, diary_issue, markdown)
           print(f"digest posted to diary #{os.environ['DIARY_ISSUE']}, projects={len(projects)}, run_sources={len(run_sources)}")
+          # P4.2: событие в harness-integrations. kick_integrations берёт
+          # отдельный INTEGRATIONS_GH_TOKEN и сам гасит 403/404 (fail-soft):
+          # без токена/доступа дайджест не ломается.
+          kick_integrations(
+              "daily_digest",
+              f"Дайджест {date_iso}",
+              detail=f"проектов: {len(projects)}, вердиктов: {len(digest.get('verdicts') or [])}",
+              url="",
+          )
           PY
 
       # Гигиена дневника: сворачивает старые однотипные комментарии

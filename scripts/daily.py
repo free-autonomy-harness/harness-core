@@ -40,6 +40,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import sys
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -76,6 +77,11 @@ TEST_USER_MARKER = "<!-- test-user:verdict -->"
 # Сколько строк таблицы «Тестирующий юзер» показывает рендер; сборщик
 # отдаёт все сводки дневника (иначе часть вердиктов терялась бы по пути).
 TEST_USER_LIMIT = 10
+# P4.2: harness-integrations (Telegram и др.) — внешний репо-лист, куда
+# daily шлёт repository_dispatch. Отдельный от core токен обязателен:
+# core-scoped GH_TOKEN на внешнем репо отвечает 403.
+INTEGRATIONS_DEFAULT_REPO = "free-autonomy-harness/harness-integrations"
+INTEGRATIONS_EVENT_TYPE = "harness-event"
 
 
 class GitHubError(RuntimeError):
@@ -200,6 +206,14 @@ class GitHub:
             f"/repos/{repo}/actions/runs",
             params={"per_page": str(int(per_page))},
         ) or {}
+
+    def dispatch_event(self, repo: str, payload: dict[str, Any]) -> None:
+        """repository_dispatch: POST /repos/{repo}/dispatches (204, пустое тело).
+
+        Успех — без исключения; 403/404 и сетевые ошибки поднимаются как
+        GitHubError (вызывающий код гасит их fail-soft).
+        """
+        return self._request("POST", f"/repos/{repo}/dispatches", data=payload)
 
 
 # Ключи полей в сводке тест-юзера (русские подписи -> технические ключи).
@@ -796,20 +810,59 @@ def enumerate_projects(targets_dir: Path) -> list[dict[str, Any]]:
     return projects
 
 
+def integrations_credentials() -> tuple[str, str]:
+    """(token, repo) для repository_dispatch в harness-integrations (P4.2).
+
+    Токен обязан быть ОТДЕЛЬНЫМ (INTEGRATIONS_GH_TOKEN c actions:write на
+    harness-integrations): GH_TOKEN в daily выдаётся App-токеном со scope
+    только на core-репозиторий, и dispatch во внешний репо отвечал бы 403.
+    Правила:
+    - INTEGRATIONS_GH_TOKEN задан (даже пустой) — используется как есть;
+      workflow всегда передаёт его явно, поэтому пустое значение = осознанный
+      «коннектор отключён» (fail-soft skip, БЕЗ fallback на core-токен);
+    - INTEGRATIONS_GH_TOKEN не задан (ручные прогоны вне workflow) — fallback
+      на GH_TOKEN только при явном INTEGRATIONS_ALLOW_CORE_TOKEN=1: core-scoped
+      токен даёт гарантированный 403 на внешнем репо, поэтому молчаливый
+      fallback превратил бы каждый прогон в шум.
+    INTEGRATIONS_REPO: не задана -> дефолт, пустая (осознанное отключение)
+    -> пустая строка (kick_integrations молча пропустит dispatch).
+    """
+    dedicated = os.environ.get("INTEGRATIONS_GH_TOKEN")
+    if dedicated is not None:
+        token = dedicated.strip()
+    elif os.environ.get("INTEGRATIONS_ALLOW_CORE_TOKEN", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+    ):
+        token = os.environ.get("GH_TOKEN", "").strip()
+    else:
+        token = ""
+    raw_repo = os.environ.get("INTEGRATIONS_REPO")
+    repo = INTEGRATIONS_DEFAULT_REPO if raw_repo is None else raw_repo.strip()
+    return token, repo
+
+
 def kick_integrations(event_type: str, title: str, detail: str = "", url: str = "") -> None:
-    """P4.2: событие в harness-integrations (Telegram и др.), fail-soft."""
-    import os
-    token = os.environ.get("GH_TOKEN", "").strip()
-    if not token:
+    """P4.2: событие в harness-integrations (Telegram и др.), fail-soft.
+
+    repository_dispatch типа `harness-event` с payload {type,title,detail,url}.
+    Токен — отдельный INTEGRATIONS_GH_TOKEN (см. integrations_credentials):
+    основной GH_TOKEN имеет scope только на core. 403/404 (токен без scope,
+    репо нет), сетевые ошибки и пустой INTEGRATIONS_REPO гасятся: ошибка —
+    только в лог, дневной цикл не ломается.
+    """
+    token, repo = integrations_credentials()
+    if not token or not repo:
+        print("[daily] integrations skipped: нет токена или репо (fail-soft)", file=sys.stderr)
         return
-    repo = os.environ.get("INTEGRATIONS_REPO", "free-autonomy-harness/harness-integrations").strip()
     payload = {
-        "event_type": "harness-event",
+        "event_type": INTEGRATIONS_EVENT_TYPE,
         "client_payload": {"type": event_type, "title": title, "detail": detail, "url": url},
     }
     try:
-        gh = GitHub()
-        gh.post(f"/repos/{repo}/dispatches", payload)
+        GitHub(token=token).dispatch_event(repo, payload)
+        print(f"[daily] integrations kicked: {event_type}")
     except Exception as exc:  # noqa: BLE001
         print(f"[daily] integrations dispatch failed (не влияет на цикл): {exc}", file=sys.stderr)
 
