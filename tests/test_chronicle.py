@@ -562,6 +562,19 @@ class SiteTest(unittest.TestCase):
             comments={24: [{"body": MERGE_BODY, "created_at": "2026-12-07T10:01:00Z"}]},
         )
 
+    def test_site_header_contains_github_organization_link(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            chronicle.write_day(root, facts_for_day(self.gh))
+            index = chronicle.build_site(root)
+            text = index.read_text(encoding="utf-8")
+        header = text.split("<header>", 1)[1].split("</header>", 1)[0]
+        self.assertIn(
+            '<a class="github-link" href="https://github.com/free-autonomy-harness">GitHub</a>',
+            header,
+        )
+        self.assertLess(header.index('class="github-link"'), header.index('id="q"'))
+
     def test_site_groups_by_repo_then_days(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
