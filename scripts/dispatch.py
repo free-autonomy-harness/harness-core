@@ -13,7 +13,7 @@ import re
 import sys
 import urllib.error
 import urllib.request
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
 
@@ -155,11 +155,15 @@ def verify_payload(manifest: dict[str, Any]) -> str:
     )
 
 
-def comment_label(event: dict[str, Any]) -> str | None:
-    """Разобрать доверенную issue-command; bot/PR/обычные комментарии игнорировать."""
-    issue = event.get("issue") or {}
-    comment = event.get("comment") or {}
-    if not isinstance(issue, dict) or not isinstance(comment, dict) or issue.get("pull_request"):
+def command_from_comment(comment: dict[str, Any]) -> str | None:
+    """Доверенный автор + первая непустая строка `/harness …` → queue-label.
+
+    Автор-фильтры живут ЗДЕСЬ, а не только в job-level `if` workflow:
+    rescue-скан на schedule/issues-прогонах видит комментарии без
+    workflow-guard, и без этих фильтров собственные ack-комментарии бота
+    создавали бы петлю команд.
+    """
+    if not isinstance(comment, dict):
         return None
     author = comment.get("user") or {}
     login = str(author.get("login") or "")
@@ -179,12 +183,26 @@ def comment_label(event: dict[str, Any]) -> str | None:
     return COMMENT_COMMANDS.get(first_line)
 
 
+def comment_label(event: dict[str, Any]) -> str | None:
+    """Разобрать доверенную issue-command; bot/PR/обычные комментарии игнорировать."""
+    issue = event.get("issue") or {}
+    comment = event.get("comment") or {}
+    if not isinstance(issue, dict) or not isinstance(comment, dict) or issue.get("pull_request"):
+        return None
+    return command_from_comment(comment)
+
+
 def apply_comment_command(api: GitHub, repo: str, event: dict[str, Any]) -> bool:
     """Применить `/harness …` до обычного прохода очереди в этом же workflow."""
     label = comment_label(event)
     if label is None:
         return False
     number = int((event.get("issue") or {})["number"])
+    return apply_issue_command(api, repo, number, label)
+
+
+def apply_issue_command(api: GitHub, repo: str, number: int, label: str) -> bool:
+    """Применить разобранную команду: общий путь event-прогона и rescue-скана."""
     issue = api.get_issue(repo, number)
     labels = set(issue_labels(issue))
     if label in QUEUE_LABELS and DRY_RUN_LABEL in labels:
@@ -225,6 +243,136 @@ def apply_comment_command(api: GitHub, repo: str, event: dict[str, Any]) -> bool
     upsert_progress(api, repo, number, queued={"state": "running", "detail": detail})
     log(f"issue #{number}: comment command -> {label}")
     return True
+
+
+# ------------------------------------------------------------ rescue-скан
+# Инцидент 2026-12-09 (#48): `/harness retry` пришёл, пока dispatch-прогон
+# уже работал — issue_comment-прогон был отменён конкуренси, и команда
+# исчезла: повторного события не бывает, а schedule/workflow_dispatch/issues
+# прогоны комментарии не сканировали. Теперь ЛЮБОЙ прогон dispatch перед
+# проходом очереди дособирает свежие `/harness …`-команды сканом комментариев
+# репо, поэтому отмена или падение issue_comment-прогона больше не теряет
+# команду — её применит следующий прогон без ручного перепоста.
+COMMENT_WATERMARK_VAR = "HARNESS_COMMENT_WATERMARK"
+RESCUE_MINUTES_ENV = "HARNESS_COMMAND_RESCUE_MINUTES"
+# Первый прогон после включения скана (watermark ещё не записан) историю не
+# проигрываем: иначе старый `/harness publish` форс-мержил бы давний PR.
+# Берём только команды моложе этого окна (минут).
+DEFAULT_RESCUE_MINUTES = 30
+
+
+def rescue_minutes() -> float:
+    """Окно bootstrap-скана; override env HARNESS_COMMAND_RESCUE_MINUTES."""
+    raw = str(os.environ.get(RESCUE_MINUTES_ENV) or "").strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        return float(DEFAULT_RESCUE_MINUTES)
+    return value if value >= 0 else float(DEFAULT_RESCUE_MINUTES)
+
+
+def issue_number_from_comment(comment: dict[str, Any]) -> int | None:
+    """Номер issue из issue_url: в repo-списке комментариев поля issue нет."""
+    match = re.search(r"/issues/(\d+)/?$", str(comment.get("issue_url") or ""))
+    return int(match.group(1)) if match else None
+
+
+def apply_scanned_comment(api: GitHub, repo: str, comment: dict[str, Any]) -> bool:
+    """Применить команду из комментария скана; PR-комментарии игнорируем."""
+    label = command_from_comment(comment)
+    if label is None:
+        return False
+    number = issue_number_from_comment(comment)
+    if number is None:
+        return False
+    # Полный issue нужен для проверки «это не PR» (как в comment_label) —
+    # в списке комментариев репо его нет; лейблы apply_issue_command читает сам.
+    issue = api.get_issue(repo, number)
+    if issue.get("pull_request"):
+        return False
+    return apply_issue_command(api, repo, number, label)
+
+
+def rescue_comment_commands(api: GitHub, core_repo: str) -> int:
+    """Дособрать потерянные `/harness …`-команды; вернуть число применённых.
+
+    Watermark — repo variable `HARNESS_COMMENT_WATERMARK` (id последнего
+    обработанного комментария; id комментариев возрастают со временем), поэтому
+    команда применяется ровно один раз, повторные прогоны её не дублируют.
+    Прогонов с переменной нет — окно bootstrap (см. DEFAULT_RESCUE_MINUTES).
+    Идемпотентность второго рубежа: apply_issue_command сам безопасен при
+    повторе (guards dry-run/active/blocked/done), acknowledge_manual_retry
+    идемпотентен. Падение записи watermark применённые команды не теряет —
+    следующий прогон пересканирует хвост в пределах окна bootstrap.
+    """
+    raw: Any
+    try:
+        raw = api.get_variable(core_repo, COMMENT_WATERMARK_VAR)
+    except (GitHubError, HarnessError) as exc:
+        log(f"comment rescue: watermark недоступен ({str(exc)[:120]}) — сканируем окно bootstrap")
+        raw = None
+    watermark = 0
+    if raw is not None and str(raw).strip():
+        try:
+            watermark = int(str(raw).strip())
+        except ValueError:
+            log(f"comment rescue: watermark {raw!r} не число — сканируем окно bootstrap")
+
+    try:
+        comments = api.repo_issue_comments(core_repo)
+    except (GitHubError, HarnessError) as exc:
+        log(f"comment rescue: список комментариев недоступен ({str(exc)[:120]}) — пропуск")
+        return 0
+    if not comments:
+        return 0
+    if watermark > 0:
+        fresh = [item for item in comments if int(item.get("id") or 0) > watermark]
+    else:
+        cutoff = datetime.now(timezone.utc) - timedelta(minutes=rescue_minutes())
+        fresh = []
+        for item in comments:
+            raw_created = str(item.get("created_at") or "")
+            try:
+                created = datetime.fromisoformat(raw_created.replace("Z", "+00:00"))
+            except ValueError:
+                continue
+            if created >= cutoff:
+                fresh.append(item)
+
+    applied = 0
+    failed_ids: list[int] = []
+    for comment in sorted(fresh, key=lambda item: int(item.get("id") or 0)):
+        try:
+            if apply_scanned_comment(api, core_repo, comment):
+                applied += 1
+        except (GitHubError, HarnessError) as exc:
+            comment_id = int(comment.get("id") or 0)
+            # 404/410 — перманентно битый комментарий (issue удалён): пропуск
+            # обработан, watermark можно двигать. 5xx/сеть/таймаут — временный
+            # сбой: watermark НЕ должен обогнать его, иначе команда потеряна
+            # ровно так же, как в исходном инциденте #48.
+            if isinstance(exc, GitHubError) and exc.status in (404, 410):
+                log(f"comment rescue: комментарий {comment_id} пропущен навсегда: {exc.status}")
+            else:
+                failed_ids.append(comment_id)
+                log(f"comment rescue: комментарий {comment_id} отложен до следующего прогона: {str(exc)[:160]}")
+
+    ids = [int(item["id"]) for item in comments if isinstance(item.get("id"), int)]
+    new_watermark = max([watermark, *ids])
+    if failed_ids:
+        # Не продвигаемся мимо самой ранней временной ошибки. Уже применённые
+        # команды после неё следующий прогон применит повторно — это безопасно:
+        # apply_issue_command идемпотентен (guards dry-run/active/blocked/done).
+        new_watermark = min(new_watermark, min(failed_ids) - 1)
+    if new_watermark > watermark:
+        try:
+            api.set_variable(core_repo, COMMENT_WATERMARK_VAR, str(new_watermark))
+        except (GitHubError, HarnessError) as exc:
+            log(
+                "comment rescue: не сохранил watermark "
+                f"({str(exc)[:120]}) — следующий прогон пересканирует хвост"
+            )
+    return applied
 
 
 def fail_issue(api: GitHub, repo: str, number: int, reason: str, *, stage: str = "dispatch") -> None:
@@ -1016,6 +1164,16 @@ def main() -> int:
         event_path = env("GITHUB_EVENT_PATH", required=True)
         event = json.loads(Path(event_path).read_text(encoding="utf-8"))
         apply_comment_command(api, core_repo, event)
+
+    # Вариант A (инцидент #48): на ЛЮБОМ событии дособираем `/harness …`-
+    # команды, потерянные отменённым или упавшим issue_comment-прогоном.
+    # Скан — страховка: его сбой не должен ломать основной проход очереди.
+    try:
+        rescued = rescue_comment_commands(api, core_repo)
+        if rescued:
+            log(f"comment rescue: применено {rescued} команда(ы)")
+    except Exception as exc:  # noqa: BLE001 — страховка не роняет dispatch
+        log(f"comment rescue: пропущен ({str(exc)[:160]})")
 
     paused = truthy(api.get_variable(core_repo, "HARNESS_PAUSED"))
     promote_subissues(api, core_repo)

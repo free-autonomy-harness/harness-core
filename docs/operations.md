@@ -36,6 +36,22 @@ COLLABORATOR/CONTRIBUTOR): `/harness run` или `/harness start`, `/harness ret
 комментарии ботов (включая progress/state/notify) отфильтрованы и не образуют
 цикл. Команды не обходят active/blocked/done и проверки автора issue.
 
+Команда не теряется, даже если её issue_comment-прогон был отменён конкуренси
+или упал (инцидент #48 от 2026-12-09): каждый прогон `core / dispatch` — на
+любом событии (schedule, workflow_dispatch, issues, issue_comment) — перед
+проходом очереди дособирает свежие `/harness …`-команды сканом комментариев
+репо (`scripts/dispatch.py:rescue_comment_commands`). Позиция скана — repo
+variable `HARNESS_COMMENT_WATERMARK` (id последнего обработанного комментария,
+id возрастают со временем), поэтому команда применяется ровно один раз и
+повторные прогоны её не дублируют. Первый прогон после включения скана историю
+не проигрывает: без watermark берутся только команды моложе
+`HARNESS_COMMAND_RESCUE_MINUTES` минут (env, по умолчанию 30). Команды в тредах
+PR и комментарии ботов/посторонних игнорируются; при недоступности variables-API
+скан просто пропускается или пересканируется на следующем прогоне — применение
+команды идемпотентно (guards dry-run/active/blocked/done). Прогоны не
+перекрываются: concurrency-группа `core-dispatch` с `cancel-in-progress: false`
+выстраивает их в очередь.
+
 Комментарий называется `Harness: что происходит`. Каждый upsert обновляет поле
 `heartbeat_at`; новый комментарий создаётся только если живого комментария бота
 с маркером ещё нет. Heartbeat приходит от `core/health`, а переходы также пишут
@@ -136,6 +152,7 @@ GH_TOKEN=... python scripts/notify.py \
 | Guard: `node_modules`/`dist`/client secret | агент вёл сгенерированные файлы или ключ в бандл; переписать задачу/промпт, повторить прогон |
 | `external / verify` failure | смотреть job в `harness-verify`: токен, `base_sha`, проверки из `verify/checks.yml`; статус не выставлен — PR останется в pending |
 | Dispatch молчит при живом `harness:task` | проверить `HARNESS_PAUSED`/active/blocked; для failed выполнить `/harness retry` или добавить task — одновременный failed теперь снимается как явный retry |
+| Команда `/harness …` не применилась (issue_comment-прогон отменён/упал) | перепост не нужен: следующий dispatch-прогон дособерёт команду сканом комментариев (watermark `HARNESS_COMMENT_WATERMARK`); факт применения — строки `comment rescue` в логе dispatch |
 | `harness:active` завис, notify потерян | watchdog снимет active/task/continue и поставит failed после `WATCHDOG_MINUTES` (по умолчанию 450 мин); затем разобрать run и сделать manual retry |
 | Kernel PR ждёт approve | merge вручную, затем закрыть issue |
 | Dry-run PR | проверить diff, перезапустить publish с `force_merge=true` |

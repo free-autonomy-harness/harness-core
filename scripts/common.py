@@ -761,6 +761,33 @@ class GitHub:
             page += 1
         return out
 
+    def repo_issue_comments(
+        self,
+        repo: str,
+        *,
+        sort: str = "created",
+        direction: str = "desc",
+        max_pages: int = 3,
+    ) -> list[dict[str, Any]]:
+        """Свежие комментарии по ВСЕМУ репо (GET /repos/{repo}/issues/comments).
+
+        Нужен dispatch-rescue: потерянные `/harness …`-команды могут лежать в
+        любом issue, постраничный обход всех ишью слишком дорог, а один
+        repo-список с sort=created даёт их за 1-2 запроса. В каждом элементе
+        есть id, issue_url, body, author_association и user — этого хватает,
+        чтобы разобрать команду; полный issue при применении читается отдельно.
+        """
+        out: list[dict[str, Any]] = []
+        for page in range(1, max(1, max_pages) + 1):
+            batch = self.get(
+                f"/repos/{repo}/issues/comments"
+                f"?per_page=100&page={page}&sort={sort}&direction={direction}"
+            ) or []
+            out.extend(item for item in batch if isinstance(item, dict))
+            if len(batch) < 100:
+                break
+        return out
+
     def ensure_label(self, repo: str, name: str, color: str = "ededed", description: str = "") -> None:
         key = (repo, name)
         if key in self._labels_checked:
