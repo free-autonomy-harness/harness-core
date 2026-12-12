@@ -503,6 +503,34 @@ class GitHubError(HarnessError):
         super().__init__(f"GitHub API {status} for {url}: {body[:800]}")
 
 
+class CrossHostRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Редирект на ДРУГОЙ хост — без заголовка Authorization.
+
+    GitHub отдаёт zip артефакта редиректом на pre-signed S3-URL. Заголовок
+    `Authorization: Bearer <App-токен>` от api.github.com ломает подпись S3:
+    storage отвечает 401 `InvalidAuthenticationInfo` («access token was
+    missing or malformed») — живой баг 2026-12-12, run 48955727455: скачивание
+    артефакта агента падало всегда, и ab-batch списывал это на «истёкший
+    App-токен (TTL 1 ч)». На ТОМ ЖЕ хосте (переименование репо) токен
+    оставляем — там редирект остаётся внутри GitHub API.
+    """
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # type: ignore[override]
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is None:
+            return None
+        old_host = urllib.parse.urlsplit(req.full_url).netloc
+        new_host = urllib.parse.urlsplit(newurl).netloc
+        if new_host != old_host:
+            new.headers.pop("Authorization", None)
+            new.headers.pop("authorization", None)
+        return new
+
+
+# Один opener на процесс: снимает Authorization только на cross-host редирект.
+_HTTP_OPENER = urllib.request.build_opener(CrossHostRedirectHandler())
+
+
 class CommentPage(list):
     """Список комментариев + метаданные пагинации repo_issue_comments.
 
@@ -557,7 +585,7 @@ class GitHub:
             headers["Content-Type"] = "application/json"
         req = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(req, timeout=timeout) as resp:
+            with _HTTP_OPENER.open(req, timeout=timeout) as resp:
                 payload = resp.read()
                 resp_headers = dict(resp.headers.items())
                 status = resp.status
