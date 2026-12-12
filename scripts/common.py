@@ -168,7 +168,9 @@ def _clean_step(value: str) -> str:
     return " ".join(text.split())
 
 
-def normalize_state(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+def normalize_state(
+    raw: dict[str, Any], *, previous_iteration: int | None = None
+) -> tuple[dict[str, Any], list[str]]:
     """Привести state агента к канонической форме; вернуть (state, warnings).
 
     Агент пишет harness-state.json как умеет: план одной строкой с
@@ -176,6 +178,11 @@ def normalize_state(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
     такой план молча пропадал из state-комментария (state_comment рисует
     только список) — «план ломано пишется». Нормализация происходит на
     стороне publish, до показа; все поправки видны в комментарии.
+
+    ``previous_iteration`` — номер прошлой опубликованной итерации из
+    state-комментария issue. Если он передан, счётчик принадлежит core:
+    ``iteration = previous_iteration + 1``, а число, которое модель записала
+    (или не записала) сама, больше не влияет на MAX_ITERATIONS.
     """
     warnings: list[str] = []
     state = dict(raw or {})
@@ -187,6 +194,11 @@ def normalize_state(raw: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
         if raw_iteration is not None:
             warnings.append(f"iteration {raw_iteration!r} не число — поле удалено")
         state.pop("iteration", None)
+
+    if previous_iteration is not None:
+        # Core-счётчик, а не самоотчёт модели: иначе iteration=1 в каждом
+        # harness-state.json делает MAX_ITERATIONS недостижимым.
+        state["iteration"] = int(previous_iteration) + 1
 
     raw_finished = state.get("finished")
     if isinstance(raw_finished, bool):

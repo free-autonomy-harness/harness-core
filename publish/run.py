@@ -833,6 +833,130 @@ def record_iteration_limit(core: GitHub, repo: str, issue: int, iteration: int, 
     return 1
 
 
+# Две итерации подряд без изменений кода при зелёном verify и finished=false —
+# это уже петля, а не легальный многошаговый прогресс. Одна такая итерация
+# бывает законной (финальная проверка/интеграция), поэтому порог 2, а не 1:
+# останавливаемся до того, как агент потратит 5+ прогонов (issue #65).
+STAGNATION_LIMIT = 2
+
+
+def latest_published_state(core: GitHub, repo: str, issue: int) -> dict[str, Any] | None:
+    """Последний state из комментария issue — источник core-счётчиков.
+
+    Числа в harness-state.json пишет модель, поэтому iteration и
+    nochange_streak берём из опубликованного state-комментария (его пишет
+    publish) и не доверяем самоотчёту текущей итерации.
+    """
+    try:
+        bot_login = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
+        for comment in reversed(core.issue_comments(repo, issue)):
+            author = str((comment.get("user") or {}).get("login") or "")
+            if bot_login and author != bot_login:
+                continue
+            parsed = parse_state_comment(str(comment.get("body") or ""))
+            if parsed is not None:
+                return parsed
+    except (HarnessError, TypeError) as exc:
+        log(f"cannot read previous state for issue #{issue}: {exc}")
+    return None
+
+
+def previous_iteration_of(state: dict[str, Any] | None) -> int | None:
+    """Номер прошлой опубликованной итерации; None — предыдущего state нет.
+
+    Dispatch оставляет заготовку с iteration=1 до первого publish: это не
+    завершённая итерация, поэтому считаем её нулём (первый publish = 1).
+    Старые state без run-ledger полей сохраняют своё число, кроме заготовки.
+    """
+    if state is None:
+        return None
+    try:
+        value = int(state.get("iteration") or 0)
+    except (TypeError, ValueError):
+        return 0
+    if value <= 0:
+        return 0
+    published = any(
+        state.get(key)
+        for key in ("run_id", "head_sha", "publish_run_url", "verify", "nochange_streak")
+    )
+    if not published and value == 1:
+        return 0
+    return value
+
+
+def previous_nochange_streak(state: dict[str, Any] | None) -> int:
+    if not state:
+        return 0
+    try:
+        return max(0, int(state.get("nochange_streak") or 0))
+    except (TypeError, ValueError):
+        return 0
+
+
+def next_nochange_streak(
+    previous: int, *, state_only: bool, verify_ok: bool, finished: bool
+) -> int:
+    """Streak растёт только на «пустых» итерациях; любой прогресс его сбрасывает."""
+    if not state_only or not verify_ok or finished:
+        return 0
+    return previous + 1
+
+
+def record_stagnation(
+    core: GitHub,
+    repo: str,
+    issue: int,
+    iteration: int,
+    streak: int,
+    next_step: str,
+    run_url: str | None,
+) -> int:
+    """Остановить цикл без изменений кода, не закрывая issue.
+
+    Это не ошибка агента и не auto-merge: внешние пункты (live-проверка после
+    деплоя, merge, ручное подтверждение) решает оператор/test-user. Задача
+    остаётся открытой, следующая итерация не диспатчится.
+    """
+    next_text = next_step or "внешние пункты Done when (см. issue)"
+    body = (
+        "## Harness: остановка по стагнации\n\n"
+        f"Код не менялся {streak} итерации подряд, verify зелёный, "
+        "`finished=false`. Следующая итерация не запускается: повторная проверка "
+        "без изменений кода не приближает задачу.\n\n"
+        f"Остались внешние пункты: {next_text}\n\n"
+        "Добавлен `harness:blocked`, issue оставлен открытым — закрытие и внешние "
+        "шаги решает оператор или test-user. Если пункт требует merge/деплоя, "
+        "выполните его и переформулируйте Done when так, чтобы проверка была "
+        "доступна до merge; затем снимите `harness:blocked` и продолжите "
+        "(`core / resume`)."
+    )
+    if run_url:
+        body += f"\n\nRun: {run_url}"
+    upsert_progress(
+        core,
+        repo,
+        issue,
+        done={
+            "state": "failed",
+            "detail": f"стагнация: нет изменений кода {streak} итерации подряд",
+        },
+    )
+    try:
+        core.add_labels(repo, issue, ["harness:blocked"])
+        for label in (
+            "harness:active",
+            "harness:task",
+            "harness:continue",
+            "harness:dry-run",
+        ):
+            core.remove_label(repo, issue, label)
+        core.comment(repo, issue, body)
+    except HarnessError as exc:
+        log(f"cannot update issue on stagnation: {exc}")
+    return 0
+
+
 def verify_in_copy(target_dir: Path, manifest: dict[str, Any]) -> dict[str, Any]:
     workdir = Path(tempfile.mkdtemp(prefix="fah-verify-copy-"))
     copy = workdir / "target"
@@ -1080,16 +1204,30 @@ def publish(args: argparse.Namespace) -> int:
     iteration = 0
     pr: dict[str, Any] | None = None
     head: str | None = None
+    # Core-счётчики читаем из опубликованного state, а не из harness-state.json:
+    # модель может писать iteration=1 и finished=false бесконечно (issue #65).
+    previous_state = latest_published_state(core, issue_repo, args.issue)
+    previous_iteration = previous_iteration_of(previous_state)
+    previous_streak = previous_nochange_streak(previous_state)
     try:
         clone_target(target_repo, base_sha, target_dir, target_token)
         apply_patch(target_dir, patch)
         state = take_state(target_dir)
+        # Итерация может легально не менять код (только обновить state/проверить
+        # интеграцию). Тогда guard на пустом diff падать не должен.
+        state_only = state is not None and not has_staged_changes(target_dir)
         if state:
             # Агент пишет state как умеет (план строкой, iteration "2.0"):
             # приводим к канону ДО показа, иначе план молча пропадает из issue.
-            state, state_warnings = normalize_state(state)
+            # previous_iteration делает номер итерации core-счётчиком.
+            state, state_warnings = normalize_state(
+                state, previous_iteration=previous_iteration
+            )
             for warning in state_warnings:
                 log(f"state normalized: {warning}")
+            # Любой прогресс кода сбрасывает серию пустых итераций; иначе
+            # продолжаем серию из опубликованного ранее state.
+            state["nochange_streak"] = previous_streak if state_only else 0
             iteration = int(state.get("iteration") or 1)
             branch = f"harness/issue-{args.issue}-continue"
             log(f"iterative task: iteration={iteration} finished={state.get('finished')}")
@@ -1105,23 +1243,11 @@ def publish(args: argparse.Namespace) -> int:
             # Частичный результат без state-файла: нумерацию итерации берём из
             # последнего state-комментария issue, иначе цикл продолжений не
             # ограничен лимитом итераций.
-            previous_iteration = 0
-            try:
-                for comment in reversed(core.issue_comments(issue_repo, args.issue)):
-                    parsed = parse_state_comment(str(comment.get("body") or ""))
-                    if parsed:
-                        previous_iteration = int(parsed.get("iteration") or 0)
-                        break
-            except (HarnessError, TypeError, ValueError) as exc:
-                log(f"cannot read previous state for partial run: {exc}")
-            iteration = previous_iteration + 1
+            iteration = (previous_iteration or 0) + 1
             branch = f"harness/issue-{args.issue}-continue"
             log(f"partial result: iteration={iteration}, branch={branch}")
             if iteration > MAX_ITERATIONS:
                 return record_iteration_limit(core, issue_repo, args.issue, iteration, run_url)
-        # Итерация может легально не менять код (только обновить state/проверить
-        # интеграцию). Тогда guard на пустом diff падать не должен.
-        state_only = state is not None and not has_staged_changes(target_dir)
         reuse_pr_only = False
         report_base = base_sha
         message = f"harness: {title} (#{args.issue})"
@@ -1197,7 +1323,14 @@ def publish(args: argparse.Namespace) -> int:
 
         if state_only:
             reset_failures(core, issue_repo, args.issue)
-            if truthy(str(state.get("finished"))):
+            finished = truthy(str(state.get("finished")))
+            # Счётчик пустых итераций пишет core: агент может «забыть» его в
+            # harness-state.json, а прошлое значение уже взято из issue.
+            streak = next_nochange_streak(
+                previous_streak, state_only=True, verify_ok=True, finished=finished
+            )
+            state["nochange_streak"] = streak
+            if finished:
                 post_state(
                     core, issue_repo, args.issue, state, iteration,
                     head=head or None, run_id=args.run_id,
@@ -1347,6 +1480,27 @@ def publish(args: argparse.Namespace) -> int:
                         reset_failures(core, issue_repo, args.issue)
                         return 0
             else:
+                if streak >= STAGNATION_LIMIT:
+                    plan = state.get("plan")
+                    next_step = str(state.get("next") or "").strip()
+                    if not next_step and previous_state:
+                        next_step = str(previous_state.get("next") or "").strip()
+                    if not next_step and isinstance(plan, list) and plan:
+                        next_step = str(plan[-1])
+                    post_state(
+                        core, issue_repo, args.issue, state, iteration,
+                        pr_url=state.get("pr"), head=head or None,
+                        run_id=str(args.run_id),
+                        verify=f"stagnation: no code changes x{streak}",
+                    )
+                    log(
+                        f"iteration {iteration}: no code changes for {streak} "
+                        "iterations in a row — escalating instead of dispatching"
+                    )
+                    return record_stagnation(
+                        core, issue_repo, args.issue, iteration, streak,
+                        next_step, run_url,
+                    )
                 transition_to_continue(core, issue_repo, args.issue)
                 post_state(
                     core, issue_repo, args.issue, state, iteration,
@@ -1510,6 +1664,7 @@ def publish(args: argparse.Namespace) -> int:
                 **(state or {}),
                 "iteration": iteration,
                 "finished": False,
+                "nochange_streak": 0,
                 "summary": (
                     "Partial result: маршруты не завершили задачу, сделанное сохранено "
                     f"в PR #{pr.get('number')} (ветка {branch})."
