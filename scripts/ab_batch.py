@@ -788,17 +788,23 @@ class Batch:
         stopped_by_limit = False
         failed_pair = False
         try:
-            busy = self.wait_for_free_slot()
-            if busy:
-                self.status = "slot_busy"
-                self.report["busy_issues"] = busy
-                self.report["error"] = (
-                    "основная очередь занята harness:active "
-                    + ", ".join(f"#{number}" for number in busy)
-                    + "; батч не стартует, переменные не изменены"
-                )
-                log(self.report["error"])
-            elif not self.cfg.get("skip_preflight"):
+            # --create-issues --max-pairs 0 только создаёт issue: агентов не
+            # запускает, слот ключа не нужен — пропускаем busy_active_issues /
+            # wait_for_free_slot (статус не slot_busy). Прогон пар
+            # (max_pairs > 0) — прежняя логика слота.
+            create_issues_only = bool(self.cfg.get("create_issues")) and self.cfg["max_pairs"] == 0
+            if not create_issues_only:
+                busy = self.wait_for_free_slot()
+                if busy:
+                    self.status = "slot_busy"
+                    self.report["busy_issues"] = busy
+                    self.report["error"] = (
+                        "основная очередь занята harness:active "
+                        + ", ".join(f"#{number}" for number in busy)
+                        + "; батч не стартует, переменные не изменены"
+                    )
+                    log(self.report["error"])
+            if self.status != "slot_busy" and not self.cfg.get("skip_preflight"):
                 if not self.preflight():
                     self.status = "preflight_failed"
             if self.status not in {"preflight_failed", "slot_busy"}:

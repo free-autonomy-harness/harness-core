@@ -516,12 +516,13 @@ class NewPairsTest(unittest.TestCase):
         for run_id in (1002, 1004, 1006, 1008):
             self.fake.artifacts[run_id] = fake_artifact(make_meta())
 
-    def config(self, *, create_issues=True, new_pairs=None, pairs=None):
+    def config(self, *, create_issues=True, new_pairs=None, pairs=None, **overrides):
         return make_config(
             self.tmp.name,
             list(pairs or []),
             new_pairs=list(new_pairs if new_pairs is not None else [dict(NEW_PAIR)]),
             create_issues=create_issues,
+            **overrides,
         )
 
     def agent_issues(self):
@@ -655,6 +656,31 @@ class NewPairsTest(unittest.TestCase):
         workflows = [call["workflow"] for call in self.fake.dispatch_log]
         self.assertEqual(workflows, ["check-models.yml"])
         self.assertEqual(report["status"], "completed")
+
+    def test_create_issues_only_skips_busy_slot(self):
+        # --create-issues --max-pairs 0 только создаёт issue: занят слот не
+        # должен блокировать (slot_busy неApply), агентов не запускает.
+        self.fake.add_issue("обычная задача", "занимает слот", ["harness:active"])
+        self.fake.variables[(CORE, "HARNESS_DRY_RUN")] = "false"
+        report = run_batch(self.fake, self.config(max_pairs=0, skip_preflight=True))
+
+        # max_pairs=0 → пар не было, статус partial (лимит), но не slot_busy
+        self.assertNotEqual(report["status"], "slot_busy")
+        self.assertNotIn("slot_busy", report.get("error") or "")
+        self.assertEqual(len(self.fake.issue_create_log), 2)
+        self.assertEqual(self.agent_issues(), [])
+        # переменные восстановлены (агентов не было, но save/restore отработал)
+        self.assertEqual(self.fake.variables[(CORE, "HARNESS_DRY_RUN")], "false")
+
+    def test_create_issues_with_pairs_still_slot_busy(self):
+        # create_issues + max_pairs>0: пары пойдут в прогон, слот проверяется
+        # по-прежнему — занятый слот даёт slot_busy, issue не создаются.
+        self.fake.add_issue("обычная задача", "занимает слот", ["harness:active"])
+        report = run_batch(self.fake, self.config(max_pairs=1, skip_preflight=True))
+
+        self.assertEqual(report["status"], "slot_busy")
+        self.assertEqual(self.fake.issue_create_log, [])
+        self.assertEqual(self.agent_issues(), [])
 
     def test_explicit_numbers_skip_github_lookup(self):
         self.good_artifacts()
