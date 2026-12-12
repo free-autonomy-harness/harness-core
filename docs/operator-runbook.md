@@ -42,7 +42,7 @@
 | `harness:active` | взята в работу; второй агент не запустится |
 | `harness:continue` | многошаговая задача, идёт следующая итерация (ветка `harness/issue-N-continue`) |
 | `harness:failed` | пайплайн остановлен, **ничего не смерджено**; вернуть: `/harness retry` или добавить `harness:task` — явный retry снимает `failed` |
-| `harness:blocked` | 2 ошибки подряд в этой задаче; лейблом task не обходится — нужен разбор и `core / resume` |
+| `harness:blocked` | либо 2 ошибки подряд в задаче, либо стоп-гард stagnation (`STAGNATION_LIMIT=2`, `bb4bde8`, см. §6); лейблом task не обходится — нужен разбор и снятие лейбла / `core / resume` |
 | `harness:backlog` | идея/находка, не в работе; автоматически продвигается в task по 1/день/проект |
 | `harness:done` | закрыта после merge; финальный «## Harness: готово»: Сделано / Проверено / Осталось |
 | `harness:dry-run` | PR создан без merge (`HARNESS_DRY_RUN`); решение за оператором |
@@ -50,10 +50,28 @@
 | `harness:needs-labels` | не failure: guard ждёт `allow-deps` / `allow-tests` |
 | `harness:publish` | повтор publish для уже созданного PR; для continue-задачи используйте ручной `core / publish` с run_id |
 | `target:<alias>` | какой проект (например `fain`, `core`); без лейбла/префикса target выбирает авто-triage по тексту задачи (CV144) — лейбл или `[alias]` в title это ручной override |
+| `harness:project` | umbrella-родитель проекта (учредительное issue target'а); вне очереди — dispatch его не берёт как задачу. **В реализации** (ниже) |
 
 Прогресс внутри issue — один комментарий «Harness: что происходит»
 (`<!-- harness-progress v1 -->`): этапы от «Issue в очереди» до «Итог», у каждого
 состояние `pending / running / done / failed / skipped` и ссылки на runs и PR.
+Heartbeat в этом комментарии (`heartbeat_at`) — сигнал жизни для
+idle-watchdog (см. §2, `HARNESS_ACTIVE_IDLE_MINUTES`).
+
+### Один родитель на target (sub-issues) — в реализации
+
+Статус: **дизайн готов, в реализации — не считать сделанным** (2026-12-12,
+`docs/plan/SUBISSUES_DESIGN.md`):
+
+- umbrella-родитель = учредительное issue target'а, поле `founding_issue` в
+  `core/targets/<alias>.yml` (fain=#25, console=#48); родитель получает лейбл
+  `harness:project` и **не dispatch'ится** как задача — он вне очереди;
+- новые issue с `target:<alias>` автоматически линкуются как native sub-issues
+  родителя в точке резолва target в `core / dispatch` (идемпотентно, fail-soft;
+  A/B-пары с маркером `<!-- ab-pair: -->` не привязываются);
+- миграция существующих issue #63–#91 — скрипт-привязка в **dry-run по
+  умолчанию** (только печатает план «issue #N → родитель #M»), реальный attach
+  — по явному флагу после ручного подтверждения плана оператором.
 
 ### PR и check runs (`fain` / `harness-core`)
 
@@ -98,7 +116,8 @@ Actions → Variables** (если ниже не сказано иное).
 | `HARNESS_PAUSED=true` | dispatch не берёт задачи: `core/scripts/dispatch.py` выходит с `HARNESS_PAUSED=true, skip`, задачи остаются в очереди. Харнес сам ставит паузу на 3-й ошибке в той же issue | `core / resume` или вручную `false`; предупреждение о resume — ниже |
 | `HARNESS_DRY_RUN=true` | merge запрещён: `core / publish` создаёт PR, ставит `harness:dry-run` и комментарий «## Dry-run», merge = skipped (`core/publish/run.py`). Для одного осознанного merge — ручной publish с `force_merge=true` | вручную `false`; `core / resume` тоже ставит `false` глобально |
 | `HARNESS_META_EDIT_PAUSE=true` | **Задаётся не в core**, а в `manage-settings`; merger дополнительно читает её в `harness-work`. Значение `true` в любом месте запрещает `manage / harness-edit-merge` слить PR мета-редактора | снять `true` во всех заданных местах. Не задана = не на паузе; ошибка чтения или значение кроме `true`/`false` = merge запрещён (fail-closed) |
-| `WATCHDOG_MINUTES` (число) | резервный watchdog: если `harness:active` завис и notify потерян, после N минут снимаются active/task/continue и ставится `harness:failed` (`core/scripts/dispatch.py`) | default **450**; обычно менять не нужно. Удаление переменной возвращает default в `core/.github/workflows/dispatch.yml` |
+| `WATCHDOG_MINUTES` (число) | резервный watchdog (hard limit): если `harness:active` завис и notify потерян, после N минут снимаются active/task/continue и ставится `harness:failed` (`core/scripts/dispatch.py`). С `7283d41` — только резерв: основной сброс зависшего active делает idle-watchdog по heartbeat, см. `HARNESS_ACTIVE_IDLE_MINUTES` ниже | default **450**; обычно менять не нужно. Удаление переменной возвращает default в `core/.github/workflows/dispatch.yml` |
+| `HARNESS_ACTIVE_IDLE_MINUTES` (число) | idle-watchdog (`7283d41`): у `harness:active` нет свежего heartbeat в progress-комментарии (`heartbeat_at`) дольше N минут → снимаются active/task/continue, ставится `harness:failed`, слот освобождается. Вернуть issue после сброса — `/harness retry` (или лейбл `harness:task`) | default **90** (запас на длинные модельные вызовы, выбросы до 90 мин по CV108); некорректное или неположительное значение → default. Оговорка: health heartbeat может освежать метку и маскировать зомби-агента — настоящий `last_activity` из run_chain в работе |
 | `HARNESS_PROBE_BUDGET` (число) | максимум probe-прогонов (`playbook`/`retrieved`) на пакет A/B; сейчас заведено **50** (2026-12-06). `core/scripts/probe_budget.py`: превышение = exit 1, новые пробы не запускать | это гейт отчёта, **сам dispatch он не останавливает**. Нет переменной и `--budget`, нет доступа или значение не число = exit 2 (fail-closed) |
 
 **`core / resume` — не точечная кнопка одной issue.** Он ставит
@@ -385,11 +404,22 @@ retrieved) со статусом `success`; `provider_error` и `slot_busy` ви
 | Guard отклонил патч | нарушение правил: например `node_modules` / `dist`, клиентский секрет, запрещённый путь | не ослаблять guard; переписать задачу/промпт и повторить прогон |
 | Только `requires label …` / `harness:needs-labels` | guard ждёт явного разрешения на tests/deps; это не failure | если изменение действительно нужно, добавить указанные `allow-tests` / `allow-deps` и повторить `core / publish` с тем же `run_id` |
 | Verify красный | тест/проверка target упала; смотреть `external / verify` в `harness-verify` и логи артефакта | чинить новой задачей с причиной из лога; если статус не выставлен, PR остаётся pending |
-| `harness:active` завис | notify потерян; watchdog снимет active после `WATCHDOG_MINUTES` (default 450) | дождаться `harness:failed`, разобрать run, затем manual retry |
+| `harness:active` завис, нет heartbeat | idle-watchdog (`7283d41`): heartbeat в progress-комментарии старше `HARNESS_ACTIVE_IDLE_MINUTES` (default 90, repo variable) → active снят, `harness:failed`, слот освобождён. Hard limit `WATCHDOG_MINUTES` (default 450) — резерв на потерянный notify | дождаться `harness:failed`, разобрать run, вернуть задачу — `/harness retry` |
+| Stagnation: `harness:blocked` после 2 пустых итераций | стоп-гард `bb4bde8`: `STAGNATION_LIMIT=2` — 2 итерации подряд без изменений кода при зелёном verify и `finished=false` → `harness:blocked` + комментарий с оставшимися внешними пунктами; issue **не закрывается**, следующая итерация **не диспатчится**. Счётчик итераций считается core-side из последнего опубликованного state-комментария — модель не может его обнулить | внешние пункты (OAuth/прод/деплой после merge) решает оператор/test-user; разблокировать: снять `harness:blocked` вручную и вернуть в очередь (`/harness retry` / лейбл `harness:task`) либо `core / resume` — помнить, что resume глобален (§2) |
 
 `harness:blocked` снимается через `core / resume`: сбрасываются счётчики и
 возвращаются в очередь все открытые failed/blocked/dry-run, поэтому перед запуском
-проверьте глобальное действие из раздела 2.
+проверьте глобальное действие из раздела 2. Лейбл `harness:task` / `/harness retry`
+`harness:blocked` **не** снимает — только ручное снятие лейбла или `core / resume`.
+
+**Anti-loop в промпте агента** (`cd7fa68`, work, 2026-12-12 — сторона work дедлока
+#65; сторона core — стоп-гард stagnation выше): внешние требования из Done-when
+(OAuth, прод, деплой после merge, права оператора) — **не блокер** `finished=true`,
+агент выносит их в `next` как внешние пункты для оператора/test-user; пустой diff +
+зелёный verify — не повод для нового прогона (запрет повторных верификаций без
+изменений кода); «число продолжений не ограничено» заменено на реальный лимит
+`HARNESS_MAX_CONTINUES_PER_ISSUE` (repo variable `harness-work`, default **30**) —
+при приближении к лимиту агент обязан эскалировать с внятным `next`.
 
 **Если очередь молчит, не ждите cron.** В `core/.github/workflows/dispatch.yml`
 расписание `*/15`, но GitHub реально запускает его с задержкой в часы (org-wide
@@ -610,8 +640,10 @@ github.com → callback → консоль открылась с сессией 
   если та явно упоминает dependency-файлы (CV141,
   `core/scripts/common.py:auto_grant_labels`); на легитимных правках
   `package.json` лейбл `harness:needs-labels` больше не встаёт.
-- [x] авто — watchdog снимает зависший `harness:active` после
-  `WATCHDOG_MINUTES` и ставит `harness:failed` без участия человека.
+- [x] авто — watchdog снимает зависший `harness:active` без участия человека:
+  idle-watchdog по heartbeat после `HARNESS_ACTIVE_IDLE_MINUTES` (default 90,
+  `7283d41`) плюс hard limit `WATCHDOG_MINUTES` (450) резервом; ставится
+  `harness:failed`, слот освобождается.
 
 ### Retry
 
@@ -686,7 +718,8 @@ github.com → callback → консоль открылась с сессией 
 ### Variables
 
 - [ ] ручное — постановка `HARNESS_PAUSED` / `HARNESS_DRY_RUN` /
-  `WATCHDOG_MINUTES` / `HARNESS_PROBE_BUDGET`: значения меняются в UI
+  `WATCHDOG_MINUTES` / `HARNESS_ACTIVE_IDLE_MINUTES` / `HARNESS_PROBE_BUDGET`:
+  значения меняются в UI
   Settings → Variables. Частично уже само: `core / resume` снимает паузу и
   dry-run без UI, health печатает значения в сводке каждые 10 минут.
   Гипотеза: расширить `core / resume` входами (`--watchdog N`,
