@@ -85,6 +85,11 @@ def author_allowed(association: str, login: str = "") -> bool:
 # завершить active и при принудительной остановке work/job (hard limit 360 мин);
 # watchdog 450 мин — резерв на потерянный notify с запасом на setup/verify.
 DEFAULT_WATCHDOG_MINUTES = 450
+# Idle-watchdog: если у active-ишью нет сигнала жизни дольше N минут — снимаем
+# active, не дожидаясь hard limit. Живые прогоны терпят длинные модельные
+# вызовы без heartbeat (выбросы до 90 мин по CV108), поэтому default 90;
+# override — repo variable HARNESS_ACTIVE_IDLE_MINUTES.
+DEFAULT_ACTIVE_IDLE_MINUTES = 90
 COMMENT_COMMANDS = {
     "/harness run": "harness:task",
     "/harness start": "harness:task",
@@ -440,6 +445,19 @@ def age_minutes(issue: dict) -> float:
     return (datetime.now(timezone.utc) - then).total_seconds() / 60.0
 
 
+def _parse_ts(raw: str) -> datetime | None:
+    raw = raw.strip()
+    if not raw:
+        return None
+    try:
+        ts = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if ts.tzinfo is None:
+        ts = ts.replace(tzinfo=timezone.utc)
+    return ts
+
+
 def run_age_minutes(issue: dict, progress: dict) -> float:
     """Возраст прогона по времени dispatch, а не по issue.updated_at.
 
@@ -447,14 +465,44 @@ def run_age_minutes(issue: dict, progress: dict) -> float:
     обновляет issue.updated_at. Возраст по updated_at никогда не достигал
     порога — issue #10 висел в active сутки.
     """
-    raw = str(progress.get("run_started_at") or "")
-    if raw:
-        try:
-            started = datetime.fromisoformat(raw.replace("Z", "+00:00"))
-            return max(0.0, (datetime.now(timezone.utc) - started).total_seconds() / 60.0)
-        except ValueError:
-            pass
+    started = _parse_ts(str(progress.get("run_started_at") or ""))
+    if started is not None:
+        return max(0.0, (datetime.now(timezone.utc) - started).total_seconds() / 60.0)
     return age_minutes(issue)
+
+
+def active_idle_minutes(issue: dict, progress: dict) -> float:
+    """Минуты с последнего сигнала жизни в progress (heartbeat / старт прогона).
+
+    Health обновляет progress-комментарий (heartbeat_at) каждые ~10 минут,
+    но при голодании cron'а или мёртвом work/agent комментарий не трогается —
+    тогда idle-возраст растёт, и issue можно снимать с active задолго до
+    hard limit 450 мин. updated_at — только запасной вариант: его дёргает
+    любой комментарий/лейбл, поэтому как основной сигнал он бесполезен.
+    """
+    stamps = [
+        ts
+        for ts in (
+            _parse_ts(str(progress.get("heartbeat_at") or "")),
+            _parse_ts(str(progress.get("run_started_at") or "")),
+        )
+        if ts is not None
+    ]
+    if not stamps:
+        # Нет progress-данных (старый комментарий/его нет) — падаем на updated_at.
+        return age_minutes(issue)
+    newest = max(stamps)
+    return max(0.0, (datetime.now(timezone.utc) - newest).total_seconds() / 60.0)
+
+
+def active_idle_limit_minutes() -> float:
+    raw = env("HARNESS_ACTIVE_IDLE_MINUTES", str(DEFAULT_ACTIVE_IDLE_MINUTES))
+    try:
+        value = float(raw)
+    except (TypeError, ValueError):
+        log(f"watchdog: некорректный HARNESS_ACTIVE_IDLE_MINUTES={raw!r}, использую {DEFAULT_ACTIVE_IDLE_MINUTES}")
+        return float(DEFAULT_ACTIVE_IDLE_MINUTES)
+    return value if value > 0 else float(DEFAULT_ACTIVE_IDLE_MINUTES)
 
 
 def seed_state(previous_state: dict[str, Any] | None) -> dict[str, Any]:
@@ -503,18 +551,37 @@ def acknowledge_manual_retry(
 def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
     """Снять застрявшие active, если прогон не завершился за отведённое время.
 
+    Два независимых порога:
+      * idle — heartbeat в progress-комментарии (heartbeat_at) старше
+        HARNESS_ACTIVE_IDLE_MINUTES (по умолчанию 90): прогон мёртв или висит
+        без прогресса, active снимается задолго до hard limit;
+      * hard limit — run_started_at старше WATCHDOG_MINUTES (по умолчанию
+        450): резерв на потерянный notify.
+
     С P5.1 активных может быть несколько (по числу слотов) — проверяем все.
     Возвращает True, если хотя бы один active был снят.
     """
     # Должен быть позже принудительного завершения всей цепочки work + notify.
     limit = float(env("WATCHDOG_MINUTES", str(DEFAULT_WATCHDOG_MINUTES)))
+    idle_limit = active_idle_limit_minutes()
     bot = env("HARNESS_BOT_LOGIN") or "free-autonomy-harness-bot[bot]"
     reset = False
     for issue in active:
         number = int(issue["number"])
         progress = load_progress(api.issue_comments(repo, number), bot)
         minutes = run_age_minutes(issue, progress)
-        if minutes < limit:
+        idle_minutes = active_idle_minutes(issue, progress)
+        if minutes >= limit:
+            note = f"активность {minutes:.0f} мин, лимит {limit:.0f} мин"
+            progress_detail = f"watchdog: {note}"
+        elif idle_minutes >= idle_limit:
+            # Idle-сброс: heartbeat в progress-комментарии молчит дольше
+            # HARNESS_ACTIVE_IDLE_MINUTES (по умолчанию 90). Hard limit выше
+            # остаётся резервом для случая, когда heartbeat свежий, но
+            # прогон явно превысил все бюджеты маршрутов.
+            note = f"нет heartbeat {idle_minutes:.0f} мин, лимит {idle_limit:.0f} мин"
+            progress_detail = f"watchdog: {note} (idle)"
+        else:
             continue
         for label in ("harness:active", "harness:task", "harness:continue"):
             api.remove_label(repo, number, label)
@@ -524,20 +591,17 @@ def watchdog(api: GitHub, repo: str, active: list[dict]) -> bool:
             repo,
             number,
             agent={"state": "failed", "detail": "watchdog остановил ожидание work/agent"},
-            done={
-                "state": "failed",
-                "detail": f"watchdog: активность {minutes:.0f} мин, лимит {limit:.0f} мин",
-            },
+            done={"state": "failed", "detail": progress_detail},
             run_ended_at=utcnow(),
         )
         api.comment(
             repo,
             number,
-            f"## Watchdog\n\n`harness:active` висел {minutes:.0f} мин (лимит {limit:.0f}). "
+            f"## Watchdog\n\n`harness:active`: {note}. "
             "Задача помечена `harness:failed` и не будет перезапущена автоматически: "
             "проверьте `work / agent`, затем верните `harness:task` вручную.",
         )
-        log(f"watchdog: reset stale active #{number} ({minutes:.0f}m)")
+        log(f"watchdog: reset stale active #{number} ({note})")
         reset = True
     return reset
 

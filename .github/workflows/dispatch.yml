@@ -51,6 +51,9 @@ jobs:
       HARNESS_BOT_LOGIN: free-autonomy-harness-bot[bot]
       # 450 мин — резерв при потерянном notify; можно согласовать с work через variable.
       WATCHDOG_MINUTES: ${{ vars.WATCHDOG_MINUTES || '450' }}
+      # Idle-watchdog: нет heartbeat в progress-комментарии дольше N мин →
+      # active снимается в harness:failed, не дожидаясь hard limit.
+      HARNESS_ACTIVE_IDLE_MINUTES: ${{ vars.HARNESS_ACTIVE_IDLE_MINUTES || '90' }}
     steps:
       - uses: actions/checkout@v4
         with:
