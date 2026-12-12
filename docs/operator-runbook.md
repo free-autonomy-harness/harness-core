@@ -363,6 +363,80 @@ retrieved) со статусом `success`; `provider_error` и `slot_busy` ви
    app-permissions` и чек-лист Harness² из раздела 3; для fain обязательных
    секретов нет.
 
+## 8. Вход в консоль (OAuth, P6)
+
+Консоль живёт на `https://free-autonomy-harness.github.io/harness-console/`
+(Pages `build_type=workflow` включён 2026-12-10, CV145; сайт отдаёт 200).
+Код входа (модули `auth`/`session` в `harness-console`) смержен 2026-12-11
+(CV147, PR `harness-console#3`), живой дашборд — CV155 (PR #4); ручной вход
+владельцем ни разу не проверялся (оговорка CV147/CV155). Строка этого шага
+в инвентаре «Что остаётся руками» ниже.
+
+### 8.1 Как оператор входит сегодня (degraded/PAT)
+
+- Страница входа — **только GitHub OAuth**, без паролей и без поля PAT в UI.
+  Кнопка «Войти через GitHub» неактивна, пока в браузере не заданы
+  `clientId` + `exchangeUrl` (localStorage `oauth:app-config`,
+  `src/auth/appConfig.ts`).
+- Живой диагноз владельца 2026-12-11 (комментарий `harness-core#81`):
+  `oauth:app-config` пуст → кнопка disabled, callback возвращает
+  `config_missing`; без exchange endpoint authorization-code flow не
+  завершается.
+- Поэтому сейчас консоль в **degraded-режиме**: живой OAuth-вход
+  невозможен, оператор смотрит те же данные напрямую — GitHub UI/API со
+  своим PAT (спринт-план §5: «только PAT-режим»). Сам сайт при этом
+  работает: deploy + live browser verify зелёные (run `48757379796`).
+
+### 8.2 Ручные шаги владельца — GitHub OAuth App (API-невозможно, срок до 12-13)
+
+App создаётся только в UI GitHub; client secret GitHub отдаёт только в UI и
+по контракту не может лежать во фронтенде/Pages (проверка
+`no-client-secrets` в `core/targets/console.yml`):
+
+1. GitHub → Settings → Developer settings → OAuth Apps → **New OAuth App**
+   (имя не критично: `fah-console` / `FAH Console` — факт из #81).
+2. Homepage URL = `https://free-autonomy-harness.github.io/harness-console/`
+   (Pages URL из `core/targets/console.yml`, `deployment.url`).
+3. Authorization callback URL = тот же URL: `callbackUrl()` = origin +
+   `BASE_PATH` `/harness-console/` (`src/auth/oauth.ts`), то есть
+   `https://free-autonomy-harness.github.io/harness-console/`.
+4. Публичный **Client ID** скопировать и ввести в консоль: поле на странице
+   входа (сохраняется в localStorage браузера `oauth:app-config`); публичное
+   значение допустимо и как переменная репо `harness-console`.
+5. **Client Secret — только в exchange-сервис** (серверный обмен
+   code→token); в Pages/репо/конфиг фронтенда — запрещено.
+6. Scope по коду: `read:user public_repo` (`OAUTH_SCOPE` в
+   `src/auth/oauth.ts`; private-репо не запрашиваются).
+
+Статус: App `fah-console` создан, Client ID есть (факт в `harness-core#81`,
+2026-12-11; в инвентаре ниже строка от 2026-12-11 говорит «ещё не создан» —
+расхождение зафиксировано, не исправлено здесь), но в консоль clientId ещё
+не введён. Срок по спринту — **до 12-13** (`docs/plan/JANUARY_SPRINT.md` §5,
+шаг 1); если к checkpoint 12-14 решения нет — #74 уходит в буфер, консоль
+остаётся в degraded-режиме.
+
+### 8.3 Нерешённое: `exchangeUrl` и serverless OAuth — в работе
+
+- Текущая реализация требует `exchangeUrl` (адрес exchange-прокси): без
+  него callback падает с `config_missing`, вход не завершается.
+- Решение по `exchangeUrl` не принято: варианты **static-only / внешний
+  exchange / Device Flow**. Задача `harness-core#81` (open, `harness:task`,
+  в очереди на 2026-12-12): основной вариант — Device Flow в
+  `src/auth/oauth.ts` без exchange-сервера и client secret во фронтенде,
+  запасной — минимальный serverless exchange endpoint (client secret
+  только там). Статус: **в работе**, деталей реализации пока нет — не
+  считать сделанным.
+- Задача `harness-core#74` (open, `harness:task` + `harness:backlog`, в
+  очереди): OAuth-вход + личные хроника/права текущего пользователя.
+  Тоже **в работе**.
+
+### 8.4 Критерий готовности OAuth-входа
+
+Живой вход владельцем: live URL → «Войти через GitHub» → redirect на
+github.com → callback → консоль открылась с сессией владельца; ошибки API
+401/403 показываются, а не маскируются (критерий спринта §4 для #74).
+До этого момента OAuth-вход считается **не сделанным**.
+
 ## Резюме в пяти строках
 
 - Начинайте с `harness-core#15`: дайджест и «Итог:» показывают состояние без чтения кода.
