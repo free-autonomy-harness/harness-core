@@ -62,6 +62,27 @@ jobs:
         run: |
           python scripts/health.py
 
+      # Ограниченный kick `core / dispatch` (#78): org-wide cron starvation
+      # оставляет очередь `harness:task` без запуска на часы. Успешный health
+      # сам будит dispatch (явный API-kick, не workflow_run-триггер: health уже
+      # слушает dispatch, взаимная пара workflow_run зациклила бы события).
+      # Предохранители — в scripts/dispatch_self_kick.py: анти-цикл (health,
+      # запущенный workflow_run от `core / dispatch`, → exit 0), guard от
+      # дублей (активный прогон dispatch) и кап DISPATCH_KICK_MINUTES.
+      # `if: always()` намеренно НЕ используется: сломанный health не должен
+      # будить dispatch. Шаг стоит до health self-kick: пробуждение очереди
+      # важнее продления цепочки health.
+      - name: Dispatch kick (bounded)
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          # Имя workflow, чьё завершение запустило этот health:
+          # "core / dispatch" — цикл (в этом случае kick пропускается),
+          # "core / daily"/"core / publish" — обычные цепочки, пусто — cron/manual.
+          HEALTH_TRIGGER_WORKFLOW: ${{ github.event.workflow_run.name }}
+          DISPATCH_KICK_MINUTES: ${{ vars.DISPATCH_KICK_MINUTES || '15' }}
+        run: python scripts/dispatch_self_kick.py
+
       # Ограниченный self-kick: после УСПЕШНОГО health диспатчит health.yml
       # с reason=stale-watchdog, не чаще раза в HEALTH_KICK_MINUTES (по
       # умолчанию 30). Анти-цикл в scripts/health_self_kick.py: прогон с

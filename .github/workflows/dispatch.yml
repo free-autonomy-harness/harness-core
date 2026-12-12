@@ -3,6 +3,12 @@ on:
   schedule:
     - cron: "*/15 * * * *"
   workflow_dispatch:
+    inputs:
+      reason:
+        description: "причина запуска (manual / health-self-kick)"
+        required: false
+        type: string
+        default: ""
   # Стартовать сразу, как только на issue поставлен harness:task, а не ждать cron.
   # `closed` — тоже триггер: закрытие активной задачи освобождает слот, и
   # следующая задача должна стартовать немедленно. Живой факт 2026-12-07:
@@ -49,6 +55,13 @@ jobs:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      # Кто разбудил dispatch (manual / health-self-kick) — видно в логах, когда
+      # очередь стоит. Значение приходит через env, не интерполяцией в run.
+      - name: Trigger reason
+        env:
+          DISPATCH_REASON: ${{ inputs.reason }}
+        run: 'echo "dispatch trigger reason: ${DISPATCH_REASON:-manual}"'
 
       - uses: actions/setup-python@v5
         with:
