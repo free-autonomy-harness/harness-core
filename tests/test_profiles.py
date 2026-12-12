@@ -9,6 +9,8 @@ node-зависимостей у него нет. Профили разведе�
 from __future__ import annotations
 
 import json
+import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -375,6 +377,166 @@ class ModesTest(unittest.TestCase):
     def test_mode_checks_unknown_is_error(self) -> None:
         with self.assertRaisesRegex(HarnessError, "unknown verification mode"):
             mode_checks(Path("."), "react-app", {})
+
+
+class ModeRegressionTest(unittest.TestCase):
+    """Регрессии режима #87: последовательность checks и маркеры автодетекта.
+
+    Проверки выполняются как в verify/run.run_check: bash -lc в ОДНОМ workdir —
+    compile/tests не должны оставлять артефактов, которые валит python:artefacts,
+    а secrets не должен падать на собственном кавычении паттерна.
+    """
+
+    def run_checks(self, root: Path, checks: list[dict]) -> list[dict]:
+        env = {
+            "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+            "HOME": os.environ.get("HOME", "/tmp"),
+            "LANG": os.environ.get("LANG", "C.UTF-8"),
+            "CI": "1",
+        }
+        results = []
+        for check in checks:
+            proc = subprocess.run(
+                ["bash", "-lc", str(check["run"])],
+                cwd=str(root), env=env, text=True, capture_output=True,
+            )
+            results.append({"name": check["name"], "ok": proc.returncode == 0,
+                            "code": proc.returncode, "stderr": proc.stderr[-500:]})
+        return results
+
+    def python_repo(self, root: Path) -> None:
+        (root / "pyproject.toml").write_text("[project]\nname = \"x\"\n")
+        (root / "app.py").write_text("VALUE = 1\n")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_app.py").write_text(
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_x(self):\n"
+            "        self.assertEqual(1, 1)\n"
+        )
+
+    def bot_repo(self, root: Path) -> None:
+        (root / "bot.py").write_text("TOKEN_ENV = 'TELEGRAM_BOT_TOKEN'\n")
+        (root / "tests").mkdir()
+        (root / "tests" / "test_bot.py").write_text(
+            "import unittest\n"
+            "class T(unittest.TestCase):\n"
+            "    def test_x(self):\n"
+            "        self.assertEqual(1, 1)\n"
+        )
+
+    def test_python_sequence_green_in_one_workdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            results = self.run_checks(root, python_checks(root, {}))
+            for item in results:
+                self.assertTrue(item["ok"], f"{item['name']}: {item['stderr']}")
+
+    def test_bot_sequence_green_in_one_workdir(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.bot_repo(root)
+            results = self.run_checks(root, bot_checks(root, {}))
+            for item in results:
+                self.assertTrue(item["ok"], f"{item['name']}: {item['stderr']}")
+
+    def test_secrets_dummy_token_in_tests_is_not_a_failure(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            (root / "tests" / "test_fixtures.py").write_text(
+                'TOKEN = "1234567890:AAEdummy-token-for-tests-0000"\n'
+            )
+            results = self.run_checks(root, python_checks(root, {}))
+            secrets = next(item for item in results if item["name"] == "python:secrets")
+            self.assertTrue(secrets["ok"], secrets["stderr"])
+
+    def test_secrets_value_with_dot_is_caught(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            (root / "config.py").write_text(
+                'NVIDIA_API_KEY = "sk-proj.abcd1234abcd1234.abcd1234"\n'
+            )
+            results = self.run_checks(root, python_checks(root, {}))
+            secrets = next(item for item in results if item["name"] == "python:secrets")
+            self.assertFalse(secrets["ok"], "hardcoded secret with dots must fail")
+
+    def test_artefacts_git_based_ignores_run_generated_caches(self) -> None:
+        """Кэши, созданные проверками в workdir, не валидят artefacts;
+        закоммиченные/застейдженные — валидят (независимо от порядка)."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            git = ["git", "-c", "user.email=t@t", "-c", "user.name=t"]
+            subprocess.run(["git", "init", "-q"], cwd=root, check=True)
+            subprocess.run([*git, "add", "-A"], cwd=root, check=True)
+            subprocess.run([*git, "commit", "-qm", "init"], cwd=root, check=True)
+            results = self.run_checks(root, python_checks(root, {}))
+            for item in results:
+                self.assertTrue(item["ok"], f"{item['name']}: {item['stderr']}")
+            (root / "tests" / "__pycache__").mkdir()
+            (root / "tests" / "__pycache__" / "junk.pyc").write_text("junk")
+            subprocess.run([*git, "add", "-A"], cwd=root, check=True)
+            results = self.run_checks(root, python_checks(root, {}))
+            artefacts = next(i for i in results if i["name"] == "python:artefacts")
+            self.assertFalse(artefacts["ok"], "committed __pycache__ must fail")
+
+    def test_autodetect_readme_mentions_do_not_make_bot(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            (root / "README.md").write_text(
+                "# x\nSet TELEGRAM_BOT_TOKEN in secrets.\n"
+            )
+            self.assertEqual(detect_mode(root), PYTHON)
+
+    def test_load_target_mode_bot_accepted_react_app_rejected(self) -> None:
+        path = TARGETS_DIR / "test-mode-bot.yml"
+        path.write_text(
+            "alias: test-mode-bot\nrepo: o/r\nbranch: main\nmode: bot\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(path.unlink)
+        manifest = load_target("test-mode-bot")
+        self.assertEqual(manifest["mode"], BOT)
+        path2 = TARGETS_DIR / "test-mode-react.yml"
+        path2.write_text(
+            "alias: test-mode-react\nrepo: o/r\nbranch: main\nmode: react-app\n",
+            encoding="utf-8",
+        )
+        self.addCleanup(path2.unlink)
+        with self.assertRaisesRegex(HarnessError, "unknown verification mode"):
+            load_target("test-mode-react")
+
+    def test_expand_profiles_mode_profile_conflict_fails_closed(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            checks = expand_profiles(root, {"mode": BOT, "profile": "node-app"})
+            self.assertEqual(len(checks), 1)
+            self.assertEqual(checks[0]["name"], "mode:conflict")
+            self.assertTrue(checks[0]["fail_guard"])
+
+    def test_expand_profiles_reads_legacy_profile_options(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            self.python_repo(root)
+            checks = expand_profiles(root, {
+                "mode": PYTHON,
+                "profile_options": {"python": {"timeouts": {"tests": 777}}},
+            })
+            tests = next(c for c in checks if c["name"] == "python:tests")
+            self.assertEqual(tests["timeout_seconds"], 777)
+            # Legacy-ключ по имени профиля не теряется для site/app.
+            (root / "index.html").write_text("<html></html>")
+            site = expand_profiles(root, {
+                "profile": STATIC_SITE,
+                "profile_options": {"static-site": {"timeouts": {"structure": 55}}},
+            })
+            structure = next(c for c in site if c["name"] == "static-site:structure")
+            self.assertEqual(structure["timeout_seconds"], 55)
 
 
 if __name__ == "__main__":

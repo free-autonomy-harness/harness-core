@@ -4,9 +4,12 @@ branch: main
 require_native_ci: true
 # Внешняя проверка включается только если задан HARNESS_VERIFY_REPO и токен.
 require_external_verify: true
-# Профиль не объявлен: harness-core — не сайт и не Node-приложение, поэтому
-# auto-detect не находит ни того, ни другого и профильные проверки не
-# добавляются (проверки ниже — полный набор для этого target'а).
+# Явный режим: harness-core — python-репозиторий. Автодетект здесь
+# недопустим: в README/docs/тестах упоминаются bot-секреты (TELEGRAM_BOT_TOKEN
+# и т.п.), и content-скан не должен решать режим за манифест.
+mode: python
+# Проверки ниже — полный набор для этого target'а; python-режим добавляет
+# compile/artefacts/secrets к штатным unit-tests.
 kernel_paths:
   - "guard/"
   - "verify/"

@@ -43,6 +43,9 @@ APP = "app"
 PYTHON = "python"
 BOT = "bot"
 PROFILE_TO_MODE = {STATIC_SITE: SITE, NODE_APP: APP, NODE_VITE: APP}
+# Обратный маппинг: старые ключи `profile_options` по имени профиля читаются
+# и после маппинга на режим (не теряются при переходе на `mode:`).
+MODE_TO_PROFILE = {SITE: STATIC_SITE, APP: NODE_APP}
 KNOWN_MODES: tuple[str, ...] = (SITE, APP, PYTHON, BOT)
 LOCKFILES = ("package-lock.json", "npm-shrinkwrap.json")
 VITE_CONFIGS = (
@@ -69,6 +72,41 @@ BOT_FILES = ("bot.py", "run_bot.py")
 BOT_DIRS = ("bot", "telegram", "discord")
 BOT_ENV_RE = re.compile(
     r"(TELEGRAM|BOT|DISCORD)_.*_(TOKEN|KEY|SECRET)"
+)
+
+# Каталоги, которые не сканируем никогда: VCS, зависимости, сборка, кэши.
+SCAN_SKIP_DIRS = frozenset({
+    ".git", "__pycache__", ".pytest_cache", "node_modules",
+    "dist", "build", ".next", ".turbo", "coverage",
+})
+# Content-скан bot-маркеров: только код/конфиг. README/docs/тесты не делают
+# репозиторий ботом (упоминания секретов в текстах и фикстурах — не маркер).
+BOT_SCAN_CODE_EXTS = frozenset({
+    ".py", ".js", ".mjs", ".cjs", ".jsx", ".ts", ".tsx", ".sh", ".yml", ".yaml", ".toml",
+})
+BOT_SCAN_SKIP_DIRS = SCAN_SKIP_DIRS | {"tests", "test", "docs", "doc", "examples"}
+
+# Паттерны hardcoded-секретов для grep (single-quoted через shlex.quote, так
+# что кавычки внутри безопасны). Класс значения допускает спецсимволы реальных
+# токенов (точки, двоеточия, слэши), а не только [A-Za-z0-9_-].
+SECRETS_ERE = (
+    "(TELEGRAM|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*(KEY|TOKEN|SECRET)"
+    "[[:space:]]*[:=][[:space:]]*[\"'][-A-Za-z0-9_.:/+=]{16,}[\"']"
+)
+BOT_SECRETS_ERE = (
+    "(TELEGRAM_BOT_TOKEN|BOT_TOKEN|DISCORD_TOKEN|NVIDIA|OPENAI|ANTHROPIC)"
+    "_[A-Z_]*(KEY|TOKEN|SECRET)"
+    "[[:space:]]*[:=][[:space:]]*[\"'][-A-Za-z0-9_.:/+=]{16,}[\"']"
+)
+# tests/ исключены: dummy-токены в фикстурах — не утечка (FP).
+SECRETS_EXCLUDES = (
+    "--exclude-dir=.git",
+    "--exclude-dir=__pycache__",
+    "--exclude-dir=.pytest_cache",
+    "--exclude-dir=node_modules",
+    "--exclude-dir=dist",
+    "--exclude-dir=build",
+    "--exclude-dir=tests",
 )
 
 # Режим -> генератор проверок (заполняется после объявления всехビルдеров:
@@ -339,7 +377,13 @@ def normalize_mode(name: str) -> str:
 
 
 def _has_html(workdir: Path) -> bool:
-    return any(workdir.rglob("*.html"))
+    for path in workdir.rglob("*.html"):
+        if path.is_symlink():
+            continue
+        if any(part in SCAN_SKIP_DIRS for part in path.parts):
+            continue
+        return True
+    return False
 
 
 def _has_node_vite(workdir: Path) -> bool:
@@ -372,10 +416,16 @@ def _has_bot_markers(workdir: Path) -> bool:
     for d in BOT_DIRS:
         if (workdir / d).is_dir():
             return True
-    # Ссылки на bot-секреты в коде (без чтения значений — только паттерн).
+    # Ссылки на bot-секреты в коде/конфигах (без чтения значений — только
+    # паттерн). Сканируем точечно: без .git/зависимостей/сборки/тестов/доков,
+    # только файлы кода и конфигурации.
     try:
         for path in workdir.rglob("*"):
             if not path.is_file() or path.is_symlink():
+                continue
+            if path.suffix.lower() not in BOT_SCAN_CODE_EXTS:
+                continue
+            if any(part in BOT_SCAN_SKIP_DIRS for part in path.parts):
                 continue
             try:
                 text = path.read_text(encoding="utf-8", errors="ignore")
@@ -407,20 +457,64 @@ def detect_mode(workdir: Path) -> str:
 
 def _py_sources(workdir: Path) -> list[Path]:
     """Python-файлы для проверки компиляции (без артефактов)."""
-    skip_dirs = {".git", "__pycache__", ".pytest_cache", "node_modules", "dist", "build", ".next", ".turbo"}
     sources: list[Path] = []
     for path in workdir.rglob("*.py"):
-        if any(part in skip_dirs for part in path.parts):
+        if any(part in SCAN_SKIP_DIRS for part in path.parts):
             continue
         sources.append(path)
     return sources
 
 
-def python_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]]:
-    """Проверки для режима python: компиляция, тесты, артефакты, секреты.
+# Компиляция и unittest пишут .pyc в workdir; уводим кэш из checkout'а, чтобы
+# проверка артефактов не падала на собственном выводе (compile использует
+# PYTHONPYCACHEPREFIX, tests — PYTHONDONTWRITEBYTECODE).
+_PYCACHE_PREFIX = "${TMPDIR:-/tmp}/fah-verify-pycache"
 
-    Без выдуманных внешних сервисов — только stdlib и содержимое репо.
-    """
+_COMPILE_RUN = "PYTHONPYCACHEPREFIX={prefix} python3 -m py_compile {{srcs}}"
+
+_TESTS_RUN = (
+    "out=$(PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests -q 2>&1); "
+    'status=$?; printf "%s\\n" "$out"; '
+    'if [ "$status" -eq 0 ] && printf "%s" "$out" | grep -q "Ran 0 tests"; then '
+    'echo "warning: unittest found no tests (pytest-only repo?)" >&2; exit 0; fi; '
+    'exit "$status"'
+)
+
+# Артефакты ловим в ИНДЕКСЕ git (закоммиченные/застейдженные), а не в
+# рабочем дереве: compile/tests в том же workdir создают кэши, и любой
+# порядок проверок тогда валил бы режим на собственном выводе. Патч
+# применяется через `git apply --index`, так что добавленные патчем артефакты
+# видны. Для не-git workdir (юнит-фикстуры) — fallback на find по дереву.
+_ARTEFACTS_GREP = (
+    r"(^|/)(__pycache__|\.pytest_cache)/"
+    r"|(^|/)(dist|build)(/|$)|^node_modules(/|$)|\.pyc$"
+)
+_ARTEFACTS_RUN = (
+    "if [ -d .git ]; then "
+    f"if git ls-files | grep -qE {shlex.quote(_ARTEFACTS_GREP)}; then "
+    'echo "generated artefacts are committed (dist/build/node_modules/'
+    '__pycache__/.pytest_cache/*.pyc)"; exit 1; fi; '
+    "else "
+    "test ! -d dist && test ! -d build && test -z \"$(find . "
+    "-name .git -prune -o -name node_modules -prune -o "
+    '-type d \\( -name __pycache__ -o -name .pytest_cache \\) -print)"; '
+    "fi"
+)
+
+
+def _secrets_run(ere: str) -> str:
+    """grep-команда с безопасным кавычением паттерна (shlex.quote)."""
+    excludes = " ".join(SECRETS_EXCLUDES)
+    return (
+        f"if grep -RInE {shlex.quote(ere)} {excludes} . ; then "
+        'echo "hardcoded secret found"; exit 1; fi'
+    )
+
+
+def _py_mode_checks(
+    mode: str, workdir: Path, options: dict[str, Any], secrets_ere: str
+) -> list[dict[str, Any]]:
+    """Общий набор python/bot: компиляция, тесты, артефакты, секреты."""
     timeouts = {**DEFAULT_TIMEOUTS, **dict(options.get("timeouts") or {})}
     sources = _py_sources(workdir)
     checks: list[dict[str, Any]] = []
@@ -429,18 +523,18 @@ def python_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]
         src_list = " ".join(shlex.quote(str(p)) for p in sources)
         checks.append(
             {
-                "name": "python:compile",
-                "run": f"python3 -m py_compile {src_list}",
+                "name": f"{mode}:compile",
+                "run": f"PYTHONPYCACHEPREFIX={_PYCACHE_PREFIX} python3 -m py_compile {src_list}",
                 "timeout_seconds": int(timeouts["compile"]),
-                "profile": PYTHON,
+                "profile": mode,
             }
         )
     else:
         checks.append(
             fail_check(
-                "python:compile",
-                f"mode {PYTHON}: нет Python-источников (*.py) для компиляции",
-                profile=PYTHON,
+                f"{mode}:compile",
+                f"mode {mode}: нет Python-источников (*.py) для компиляции",
+                profile=mode,
             )
         )
 
@@ -448,49 +542,47 @@ def python_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]
     if tests_dir.is_dir():
         checks.append(
             {
-                "name": "python:tests",
-                "run": "python3 -m unittest discover -s tests -q",
+                "name": f"{mode}:tests",
+                "run": _TESTS_RUN,
                 "timeout_seconds": int(timeouts["tests"]),
-                "profile": PYTHON,
+                "profile": mode,
             }
         )
     else:
         checks.append(
             fail_check(
-                "python:tests",
-                f"mode {PYTHON}: нет каталога tests/ — fail-closed, unittest не найден",
-                profile=PYTHON,
+                f"{mode}:tests",
+                f"mode {mode}: нет каталога tests/ — fail-closed, unittest не найден",
+                profile=mode,
             )
         )
 
     checks.append(
         {
-            "name": "python:artefacts",
-            "run": (
-                "test ! -d __pycache__ && "
-                "test ! -d tests/__pycache__ && "
-                "test ! -d .pytest_cache && "
-                "test ! -d dist && "
-                "test ! -d build"
-            ),
+            "name": f"{mode}:artefacts",
+            "run": _ARTEFACTS_RUN,
             "timeout_seconds": int(timeouts["artefacts"]),
-            "profile": PYTHON,
+            "profile": mode,
         }
     )
 
     checks.append(
         {
-            "name": "python:secrets",
-            "run": (
-                "if grep -RInE '(TELEGRAM|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*(KEY|TOKEN|SECRET)[[:space:]]*[:=][[:space:]]*[\"'][A-Za-z0-9_-]{16,}[\"'] "
-                "--exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=.pytest_cache . ; then "
-                "echo \"hardcoded secret found\"; exit 1; fi"
-            ),
+            "name": f"{mode}:secrets",
+            "run": _secrets_run(secrets_ere),
             "timeout_seconds": int(timeouts["secrets"]),
-            "profile": PYTHON,
+            "profile": mode,
         }
     )
     return checks
+
+
+def python_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]]:
+    """Проверки для режима python: компиляция, тесты, артефакты, секреты.
+
+    Без выдуманных внешних сервисов — только stdlib и содержимое репо.
+    """
+    return _py_mode_checks(PYTHON, Path(workdir), options, SECRETS_ERE)
 
 
 def bot_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]]:
@@ -499,76 +591,7 @@ def bot_checks(workdir: Path, options: dict[str, Any]) -> list[dict[str, Any]]:
     Бот — серверный Python-проект; клиентских секретов/токенов в коде быть не
     должно. Без внешних сервисов.
     """
-    timeouts = {**DEFAULT_TIMEOUTS, **dict(options.get("timeouts") or {})}
-    sources = _py_sources(workdir)
-    checks: list[dict[str, Any]] = []
-
-    if sources:
-        src_list = " ".join(shlex.quote(str(p)) for p in sources)
-        checks.append(
-            {
-                "name": "bot:compile",
-                "run": f"python3 -m py_compile {src_list}",
-                "timeout_seconds": int(timeouts["compile"]),
-                "profile": BOT,
-            }
-        )
-    else:
-        checks.append(
-            fail_check(
-                "bot:compile",
-                f"mode {BOT}: нет Python-источников (*.py) для компиляции",
-                profile=BOT,
-            )
-        )
-
-    tests_dir = workdir / "tests"
-    if tests_dir.is_dir():
-        checks.append(
-            {
-                "name": "bot:tests",
-                "run": "python3 -m unittest discover -s tests -q",
-                "timeout_seconds": int(timeouts["tests"]),
-                "profile": BOT,
-            }
-        )
-    else:
-        checks.append(
-            fail_check(
-                "bot:tests",
-                f"mode {BOT}: нет каталога tests/ — fail-closed, unittest не найден",
-                profile=BOT,
-            )
-        )
-
-    checks.append(
-        {
-            "name": "bot:artefacts",
-            "run": (
-                "test ! -d __pycache__ && "
-                "test ! -d tests/__pycache__ && "
-                "test ! -d .pytest_cache && "
-                "test ! -d dist && "
-                "test ! -d build"
-            ),
-            "timeout_seconds": int(timeouts["artefacts"]),
-            "profile": BOT,
-        }
-    )
-
-    checks.append(
-        {
-            "name": "bot:secrets",
-            "run": (
-                "if grep -RInE '(TELEGRAM_BOT_TOKEN|BOT_TOKEN|DISCORD_TOKEN|NVIDIA|OPENAI|ANTHROPIC)_[A-Z_]*(KEY|TOKEN|SECRET)[[:space:]]*[:=][[:space:]]*[\"'][A-Za-z0-9_-]{16,}[\"'] "
-                "--exclude-dir=.git --exclude-dir=__pycache__ --exclude-dir=.pytest_cache . ; then "
-                "echo \"hardcoded secret found\"; exit 1; fi"
-            ),
-            "timeout_seconds": int(timeouts["secrets"]),
-            "profile": BOT,
-        }
-    )
-    return checks
+    return _py_mode_checks(BOT, Path(workdir), options, BOT_SECRETS_ERE)
 
 
 MODE_REGISTRY[SITE] = static_site_checks
@@ -635,16 +658,52 @@ def manifest_mode(manifest: dict[str, Any]) -> str:
 
 def _modes_from_manifest(manifest: dict[str, Any]) -> list[str]:
     """Режимы манифеста: явный `mode:` приоритетен, иначе `profile:`/`profiles:`
-    маппятся на режимы. Возвращает список режимов (может быть пустым)."""
-    mode = manifest_mode(manifest)
-    if mode:
-        return [normalize_mode(mode)]
-    modes: list[str] = []
+    маппятся на режимы. Возвращает список режимов (может быть пустым).
+
+    `mode:` вместе с профилем, маппящимся на ДРУГОЙ режим, — противоречие:
+    fail-closed ошибка, а не тихий приоритет одного из полей.
+    """
+    declared = manifest_mode(manifest)
+    profile_modes: list[str] = []
     for name in manifest_profiles(manifest):
         mode = normalize_mode(name)  # normalize_mode принимает и профили
-        if mode not in modes:
-            modes.append(mode)
-    return modes
+        if mode not in profile_modes:
+            profile_modes.append(mode)
+    if declared:
+        mode = normalize_mode(declared)
+        if profile_modes and any(item != mode for item in profile_modes):
+            raise HarnessError(
+                f"conflicting verification settings: mode {declared!r} with "
+                f"profile(s) {manifest_profiles(manifest)!r} resolving to "
+                f"{profile_modes!r} — keep one"
+            )
+        return [mode]
+    return profile_modes
+
+
+def _mode_options(options_all: dict[str, Any], mode: str) -> dict[str, Any]:
+    """Опции режима: ключ режима и legacy-ключи по имени профиля.
+
+    Опции, заданные по старому имени профиля (`static-site:`/`node-app:`/
+    `node-vite:`), не теряются после маппинга профиля на режим: читаем по
+    обоим ключам; ключ режима перекрывает legacy при конфликте.
+    """
+    keys: list[str] = []
+    legacy = MODE_TO_PROFILE.get(mode)
+    if legacy is not None:
+        keys.append(legacy)
+        if legacy == NODE_APP:
+            keys.append(NODE_VITE)
+    keys.append(mode)
+    merged: dict[str, Any] = {}
+    for key in keys:
+        value = options_all.get(key)
+        if value is None:
+            continue
+        if not isinstance(value, dict):
+            raise HarnessError(f"profile_options[{key!r}] must be a mapping")
+        merged.update(value)
+    return merged
 
 
 def expand_profiles(workdir: Path, manifest: dict[str, Any]) -> list[dict[str, Any]]:
@@ -660,8 +719,10 @@ def expand_profiles(workdir: Path, manifest: dict[str, Any]) -> list[dict[str, A
     try:
         modes = _modes_from_manifest(manifest)
     except HarnessError as exc:
-        # Неизвестный mode/profile — fail-closed: одна падающая проверка.
-        return [fail_check("mode:unknown", str(exc))]
+        # Неизвестный mode/profile или конфликт mode+profile — fail-closed:
+        # одна падающая проверка с понятным сообщением.
+        label = "mode:conflict" if "conflict" in str(exc) else "mode:unknown"
+        return [fail_check(label, str(exc))]
     explicit = bool(modes)
     if not modes:
         # Режим не объявлен — определяем по содержимому checkout'а.
@@ -671,11 +732,7 @@ def expand_profiles(workdir: Path, manifest: dict[str, Any]) -> list[dict[str, A
             return [fail_check("mode:auto-detect", str(exc))]
     checks: list[dict[str, Any]] = []
     for mode in modes:
-        options = options_all.get(mode) or {}
-        if not isinstance(options, dict):
-            options = {}
-        else:
-            options = dict(options)
+        options = _mode_options(options_all, mode)
         # Явный режим — строгий; авто-режим — терпимый.
         options["strict"] = explicit
         # Явный static-site на Node/Vite-проекте — конфликт (fail-closed),
