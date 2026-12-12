@@ -560,6 +560,60 @@ github.com → callback → консоль открылась с сессией 
 (`repositories:` в App-манифестах/workflow) и Pages `url`/`base_path`
 (для `fah-verify`/`fah-manage-settings` уже обновлены).
 
+## 10. Пилот freellmapi — failover между LLM-провайдерами (opt-in, `llm: freellmapi`)
+
+Статус: **в реализации — не запускать до готовности** (2026-12-12; поддержка
+`HERMES_BASE_URL` + маркера — в работе у Inkling, не смержено).
+
+**Зачем.** Боль харнеса — NVIDIA NIM отвечает 429/503, агенты зависают на
+модельном вызове (дальше их снимает idle-watchdog, §6). [freellmapi](https://github.com/tashfeenahmed/freellmapi)
+— локальный OpenAI-compatible роутер (`http://localhost:3001/v1`) с failover
+при 429/5xx между free-провайдерами (NVIDIA, Z.ai/GLM, Mistral, Groq, Cerebras,
+DeepSeek), единый unified key, ключи провайдеров зашифрованы в SQLite на хосте.
+Внедряем **opt-in по issue**, не глобально: A/B — явным маркером в теле issue.
+
+### Шаги владельца (pilot, на своём хосте)
+
+1. Установка: `curl -fsSL https://freellmapi.co/install.sh | bash`
+   (нужен Node 20+; роутер слушает 127.0.0.1:3001).
+2. Dashboard `http://localhost:3001` → добавить ключи провайдеров:
+   `NVIDIA_API_KEY` уже есть; для настоящего failover добавить ещё 2–3 ключа
+   (Groq / Cerebras / Z.ai / Mistral / OpenRouter) — с одним NVIDIA-ключом
+   роутер просто проксирует NVIDIA, failover не будет.
+3. Unified key взять на странице Keys дашборда — им ходят агенты.
+4. **Регистрация в freellmapi не нужна** (локальный аккаунт); регистрации нужны
+   только у самих провайдеров ключей (Groq, Cerebras, …).
+
+### Opt-in по issue
+
+- Маркер `llm: freellmapi` в теле issue → агент этой задачи идёт через
+  `http://localhost:3001/v1` (unified key); без маркера — прежний
+  nvidia-режим, ничего не меняется.
+- Для A/B маркер ставится явно в issue — это и есть дизайн теста.
+- Пока поддержка маркера/`HERMES_BASE_URL` **в реализации**: до merge маркер
+  ни на что не влияет.
+
+### Покрытие моделей нашего стека
+
+| Модель | Через freellmapi |
+|---|---|
+| GLM-5.3-flash | ✅ 4 провайдера |
+| MiniMax M3.1 | ✅ |
+| Mistral Large 4 | ✅ |
+| Nemotron Super VL | ✅ 1 провайдер |
+| DeepSeek | ✅ |
+| Inkling / Kimi | ❌ — маршруты придётся менять или оставить на прямом NVIDIA |
+
+A/B pin (`model_route` + `HERMES_DISABLED_ROUTES`, §5) совместим: failover
+strict — только внутри группы одной модели.
+
+### Откат и риски
+
+- Откат: убрать маркер из issue и `HERMES_BASE_URL` — агент снова на прямом
+  NVIDIA; `HERMES_DISABLED_ROUTES` вернуть к прежнему значению (§5).
+- Риски: ещё один moving part (Docker роутера на хосте владельца); free-tier
+  лимиты и качество доп. провайдеров; unified key лежит на хосте владельца.
+
 ## Резюме в пяти строках
 
 - Начинайте с `harness-core#15`: дайджест и «Итог:» показывают состояние без чтения кода.
