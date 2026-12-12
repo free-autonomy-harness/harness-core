@@ -35,7 +35,32 @@
 - `core/scripts/daily.py` — `core / daily`: дневной цикл, дайджест, тест-юзер,
   backlog → task (кап 1/день/проект).
 - `core/scripts/resume.py` — `core / resume`: снять паузу, вернуть failed/blocked в очередь.
-- `core/.github/workflows/` — dispatch.yml, publish.yml, daily.yml, health.yml, lessons.yml.
+- `core/.github/workflows/` — dispatch.yml, publish.yml, daily.yml, health.yml, lessons.yml,
+  target-register.yml, ab-batch.yml, harness2-lab.yml.
+
+## Verify mode (site|app|python|bot) #87
+
+Поле манифеста target `mode: site|app|python|bot`. Порядок разрешения режима:
+1. явный `mode:` — приоритет;
+2. `profile:` / `profiles:` — алиасы на режимы: `static-site → site`, `node-app` / `node-vite → app`;
+3. автодетект по содержимому checkout'а (бот-маркеры → python → app → site).
+Неизвестный mode/profile — fail-closed ошибка (падающая проверка, не silent skip).
+site/app переиспользуют текущие проверки; python и bot — compile/tests/артефакты/безопасные
+секреты без внешних сервисов. Во внешнем verify (`fah-verify`) `checks.yml` — секция `modes:`.
+
+## Регистрация target после create_repo #88
+
+После `triage create_repo` (задача требует новый репо) цепочка:
+1. `_triage_create_repo` — гейты (`HARNESS_AUTOCREATE_REPOS=1`, дневной кэп `HARNESS_AUTOCREATE_DAILY`,
+   валидное имя `harness-<slug>`), доверенный workflow `manage / repo-new` создаёт репо, ставит
+   лейбл `harness:autocreated`.
+2. Авто-регистрация target — clarify **не нужен**: workflow `.github/workflows/target-register.yml`
+   открывает PR с `targets/<alias>.yml`, а repo variable `HARNESS_TARGET_<ALIAS>` (JSON манифеста)
+   работает мостом до merge.
+3. `load_target` читает **файл первыми**, переменную — только если файла ещё нет (файл
+   приоритетнее переменной).
+4. При 404 target-репо (репо ещё создаётся асинхронно) issue **откладывается** (`deferred`) — не
+   `failed`; следующий dispatch подхватит после создания репо.
 
 ## Лейблы и FSM
 
@@ -102,6 +127,40 @@ FSM: `task` → `active` → (publish/done) или `failed` → `blocked` (2 о�
   switches `HARNESS_META_EDIT_PAUSE` / `HARNESS_PAUSED` выключены; multi-file PR
   разрешён.
 - Контур недоступен → `harness:needs-approval` (ручной merge как fallback).
+
+## Dispatch: самопробуждение без cron #78
+
+Health (`core / health`) будит `core / dispatch` через явный API-kick, а не
+`workflow_run`-триггер (health уже слушает завершение dispatch — взаимная пара
+workflow_run зациклила бы события). Предохранители:
+- анти-цикл: если health запущен `workflow_run` от `core / dispatch` → `exit 0`, кик не шлёт;
+- guard от дублей: если прогон dispatch уже `queued`/`in_progress` — кик не шлёт;
+- кап: не чаще одного кика за `DISPATCH_KICK_MINUTES` (по умолчанию 15 мин, repo variable).
+Любая ошибка API — лог и `exit 0`; health никогда не падает из-за кика.
+
+## ab-batch: ожидание слота и TTL токена
+
+Ожидание свободного слота — отдельный шаг workflow **до** выдачи App-токена и без него:
+`ab_batch.py --wait-only` на `GITHUB_TOKEN` (issues: read). App-токен выпускается после
+ожидания, поэтому его TTL (1 ч) покрывает только активную фазу (preflight → set variables →
+dispatch/poll → restore).
+- guard: `slot_wait_seconds > 2700` (45 мин) → `::warning::` в лог и `report.warnings`;
+- 401 во время poll/restore → явная ошибка «GitHub token expired (TTL 1h)…»; restore
+  переменных повторяет попытку свежим клиентом из env, при неудаче — warning в report вместо
+  тихого падения.
+
+## Harness² durable lab
+
+Лаборатория живёт в `.harness-state/harness2-lab` (переопределить `HARNESS2_LAB_DIR`) — не в
+`/tmp` (эфемерный). Путь приводится к абсолютному **до** `cd "$LAB_DIR"`.
+Режимы `scripts/harness2_lab.sh`:
+- `setup` — checkout/venv/JobBench setup (кэш dependencies);
+- `check` — конфигурация без модельных вызовов;
+- `run` — k=1, один домен/одна задача + judge + report (нужен `NVIDIA_API_KEY`);
+- `path` — печатает разрешённые durable-пути, без сети и клонов; guard на не-clone каталог.
+В CI: `actions/cache` на `.harness-state/harness2-lab` (ключ по `hashFiles('scripts/harness2_lab.sh')`)
++ `actions/upload-artifact` для `runs/jb/` (персистентная копия результатов). `.gitignore`:
+`.harness-state/`.
 
 ## Команды тестов (core)
 
