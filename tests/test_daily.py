@@ -21,6 +21,7 @@ from scripts.daily import (  # noqa: E402
     collect_digest,
     render_digest,
 )
+import yaml  # noqa: E402
 
 
 def make_issue(number: int, title: str, label_names: list[str], *, state: str = "open") -> dict:
@@ -711,6 +712,80 @@ class CliTest(unittest.TestCase):
         self.assertEqual(code, 0)
         self.assertIn("# Дневной дайджест ", buf.getvalue())
         self.assertEqual(gh.posted, [])
+
+
+class AbExperimentHygieneTest(unittest.TestCase):
+    """A/B-пары памяти не попадают в обычную очередь (2026-12-11: #46/#47/#70).
+
+    Daily продвигал A/B-ишью из backlog в task: пара получала harness:task
+    (обычная очередь её не берёт) и теряла harness:backlog.
+    """
+
+    @staticmethod
+    def ab_issue(number: int, labels: list[str], *, created: str = "2026-12-01T00:00:00Z") -> dict:
+        issue = make_issue(number, f"A/B pair {number}", labels)
+        issue["body"] = "## Задача\n\nтекст\n\n<!-- ab-pair:pair17 -->"
+        issue["created_at"] = created
+        return issue
+
+    def test_ab_experiment_detected_by_marker(self) -> None:
+        self.assertTrue(daily.is_ab_experiment(self.ab_issue(1, [])))
+        self.assertFalse(daily.is_ab_experiment(make_issue(2, "обычная", [])))
+
+    def test_backlog_candidate_skips_ab_experiments(self) -> None:
+        ab = self.ab_issue(1, ["harness:backlog"], created="2026-12-01T00:00:00Z")
+        normal = make_issue(2, "обычная задача", ["harness:backlog"])
+        normal["created_at"] = "2026-12-05T00:00:00Z"
+        pr = make_issue(3, "PR", ["harness:backlog"])
+        pr["pull_request"] = {"url": "https://example.invalid/pr/1"}
+        pr["created_at"] = "2026-12-02T00:00:00Z"
+        self.assertEqual(daily.pick_backlog_candidate([ab, normal, pr])["number"], 2)
+
+    def test_backlog_candidate_none_when_only_ab_experiments(self) -> None:
+        ab = self.ab_issue(1, ["harness:backlog"])
+        self.assertIsNone(daily.pick_backlog_candidate([ab]))
+
+    def test_ab_label_plan_removes_queue_labels_and_restores_backlog(self) -> None:
+        issue = self.ab_issue(46, ["harness:task", "harness:failed", "harness:dry-run", "target:fain"])
+        self.assertEqual(
+            daily.ab_label_plan(issue),
+            {"add": ["harness:backlog"], "remove": ["harness:task"]},
+        )
+
+    def test_ab_label_plan_noop_for_correct_pair(self) -> None:
+        issue = self.ab_issue(71, ["harness:dry-run", "harness:backlog", "target:fain"])
+        self.assertEqual(daily.ab_label_plan(issue), {"add": [], "remove": []})
+
+    def test_ab_label_plan_noop_while_active(self) -> None:
+        issue = self.ab_issue(72, ["harness:active", "harness:dry-run", "harness:task"])
+        self.assertEqual(daily.ab_label_plan(issue), {"add": [], "remove": []})
+
+    def test_ab_label_plan_noop_without_dry_run(self) -> None:
+        """`core / resume` вернул пару в очередь — метки не трогаем."""
+        issue = self.ab_issue(73, ["harness:task", "harness:backlog"])
+        self.assertEqual(daily.ab_label_plan(issue), {"add": [], "remove": []})
+
+
+class DailyWorkflowWiringTest(unittest.TestCase):
+    """daily.yml: A/B-гигиена подключена, promotion берёт чистого кандидата."""
+
+    @classmethod
+    def setUpClass(cls) -> None:
+        cls.doc = yaml.safe_load((ROOT / ".github" / "workflows" / "daily.yml").read_text(encoding="utf-8"))
+        cls.steps = cls.doc["jobs"]["daily"]["steps"]
+
+    def _step(self, prefix: str) -> dict:
+        return next(s for s in self.steps if (s.get("name") or "").startswith(prefix))
+
+    def test_ab_hygiene_step_present_and_uses_core_token(self) -> None:
+        step = self._step("A/B label hygiene")
+        self.assertEqual(step["env"]["GH_TOKEN"], "${{ steps.core-token.outputs.token }}")
+        self.assertIn("ab_label_plan", step["run"])
+
+    def test_promotion_step_uses_clean_candidate(self) -> None:
+        step = self._step("Promote one backlog issue")
+        self.assertIn("pick_backlog_candidate", step["run"])
+        self.assertNotIn('backlog = [i for i in backlog if "pull_request" not in i]', step["run"])
 
 
 if __name__ == "__main__":

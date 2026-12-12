@@ -83,6 +83,18 @@ TEST_USER_LIMIT = 10
 INTEGRATIONS_DEFAULT_REPO = "free-autonomy-harness/fah-connection"
 INTEGRATIONS_EVENT_TYPE = "harness-event"
 
+# A/B-эксперименты (пары памяти) — issue с маркером `<!-- ab-pair:pairN -->`.
+# Их ведёт A/B-батч (scripts/ab_batch.py), обычная очередь dispatch такие issue
+# не берёт: парковка — harness:dry-run + harness:backlog (+ target:<alias>),
+# и НИКОГДА harness:task/harness:continue. Живой баг 2026-12-11: daily
+# продвигал A/B-ишью из backlog в task (как любую очередь) — #46/#47/#70
+# получили harness:task, а #70 ещё и потерял harness:backlog.
+AB_MARKER = "<!-- ab-pair:"
+AB_PARK_LABEL = "harness:dry-run"
+AB_BACKLOG_LABEL = "harness:backlog"
+AB_QUEUE_LABELS = ("harness:task", "harness:continue")
+AB_ACTIVE_LABEL = "harness:active"
+
 
 class GitHubError(RuntimeError):
     """Ошибка GitHub API (статус и URL), безопасная для показа в логах."""
@@ -470,6 +482,60 @@ def collect_project_status(
 def _title(issue: dict[str, Any]) -> str:
     """Безопасно достать заголовок issue (API может вернуть null)."""
     return str(issue.get("title") or "")
+
+
+# ---------------------------------------------------------------- A/B-пары
+def is_ab_experiment(issue: dict[str, Any]) -> bool:
+    """A/B-пара памяти: маркер `<!-- ab-pair:... -->` в теле issue."""
+    return AB_MARKER in str(issue.get("body") or "")
+
+
+def issue_label_names(issue: dict[str, Any]) -> set[str]:
+    """Имена меток issue (битые записи игнорируются)."""
+    return {
+        str(item.get("name") or "")
+        for item in (issue.get("labels") or [])
+        if isinstance(item, dict)
+    }
+
+
+def pick_backlog_candidate(issues: list[dict[str, Any]]) -> dict[str, Any] | None:
+    """Самый старый issue backlog, который можно продвинуть в очередь.
+
+    A/B-эксперименты исключены: у них harness:dry-run, обычный dispatch их
+    всё равно пропустит, а метка harness:task сломала бы инвариант A/B-issue
+    (создаётся без task — scripts/ab_batch.py, --create-issues). PR не тронут.
+    """
+    candidates = [
+        issue
+        for issue in issues
+        if "pull_request" not in issue and not is_ab_experiment(issue)
+    ]
+    if not candidates:
+        return None
+    return min(
+        candidates,
+        key=lambda issue: (
+            str(issue.get("created_at") or ""),
+            int(issue.get("number") or 0),
+        ),
+    )
+
+
+def ab_label_plan(issue: dict[str, Any]) -> dict[str, list[str]]:
+    """Метки A/B-issue, которые надо добавить/снять (инвариант пары).
+
+    Паркованная пара: harness:dry-run + harness:backlog (+ target:<alias>),
+    и НИКОГДА harness:task/harness:continue — иначе обычная очередь подхватит
+    пару и сломает A/B-эксперимент. Идёт работа (harness:active) — не трогаем;
+    issue без harness:dry-run (``core / resume`` вернул пару в очередь) — тоже.
+    """
+    labels = issue_label_names(issue)
+    if AB_PARK_LABEL not in labels or AB_ACTIVE_LABEL in labels:
+        return {"add": [], "remove": []}
+    add = [] if AB_BACKLOG_LABEL in labels else [AB_BACKLOG_LABEL]
+    remove = [name for name in AB_QUEUE_LABELS if name in labels]
+    return {"add": add, "remove": remove}
 
 
 def collect_digest(

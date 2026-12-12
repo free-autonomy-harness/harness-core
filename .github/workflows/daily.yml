@@ -193,6 +193,37 @@ jobs:
             --out report.md \
             --comment-if-changed "$DIARY_ISSUE"
 
+      # A/B-пары памяти (маркер <!-- ab-pair: -->): обычная очередь их не берёт
+      # (harness:dry-run), поэтому метки приводим к A/B-виду, а task/continue
+      # снимаем — иначе пара попадает в общую очередь и ломает эксперимент.
+      # Живой баг 2026-12-11: #46/#47/#70 получили harness:task, #70 ещё и
+      # потерял harness:backlog.
+      - name: A/B label hygiene (пары памяти не попадают в обычную очередь)
+        env:
+          GH_TOKEN: ${{ steps.core-token.outputs.token }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          sys.path.insert(0, ".")
+          from scripts.common import GitHub
+          from scripts.daily import ab_label_plan, is_ab_experiment
+
+          gh = GitHub(os.environ["GH_TOKEN"])
+          repo = os.environ["GITHUB_REPOSITORY"]
+          issues = gh.list_issues(repo, state="open", limit=500)
+          for issue in issues:
+              if not is_ab_experiment(issue):
+                  continue
+              plan = ab_label_plan(issue)
+              number = int(issue["number"])
+              for name in plan["remove"]:
+                  gh.remove_label(repo, number, name)
+              if plan["add"]:
+                  gh.add_labels(repo, number, plan["add"])
+              if plan["add"] or plan["remove"]:
+                  print(f"ab #{number}: add={plan['add']} remove={plan['remove']}")
+          PY
+
       - name: Promote one backlog issue to queue (кап 1/день)
         env:
           GH_TOKEN: ${{ steps.core-token.outputs.token }}
@@ -201,6 +232,7 @@ jobs:
           import os, sys
           sys.path.insert(0, ".")
           from scripts.common import GitHub
+          from scripts.daily import pick_backlog_candidate
 
           gh = GitHub(os.environ["GH_TOKEN"])
           repo = os.environ["GITHUB_REPOSITORY"]
@@ -208,11 +240,11 @@ jobs:
           # список уходил в query как repr(['harness:backlog']) — не совпадал ни
           # с одной меткой и шаг «promote backlog» молча не делал ничего.
           backlog = gh.list_issues(repo, labels="harness:backlog", state="open")
-          backlog = [i for i in backlog if "pull_request" not in i]
-          if not backlog:
+          # A/B-эксперименты из backlog в task НЕ двигаем (см. шаг выше).
+          oldest = pick_backlog_candidate(backlog)
+          if oldest is None:
               print("backlog пуст — продвигать нечего")
           else:
-              oldest = min(backlog, key=lambda i: (i.get("created_at") or "", i["number"]))
               gh.remove_label(repo, oldest["number"], "harness:backlog")
               gh.add_labels(repo, oldest["number"], ["harness:task"])
               print(f"promoted #{oldest['number']}: {oldest['title'][:80]}")
