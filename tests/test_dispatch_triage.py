@@ -7,6 +7,7 @@
 """
 from __future__ import annotations
 
+import json
 import os
 import sys
 import tempfile
@@ -295,21 +296,39 @@ class TriageCreateRepoGatesTest(unittest.TestCase):
             self.assertIsNone(self._create())
         self.assertIn("не удалось запустить", self.api.comment.call_args[0][2])
 
-    def test_success_without_manifest_clarifies(self) -> None:
+    def test_success_registers_target_without_clarify(self) -> None:
         self.api.get_variable.side_effect = lambda repo, name: {
             dispatch.AUTO_CREATE_SWITCH: "1",
             dispatch.AUTO_CREATE_DAILY: "2",
         }.get(name)
         self.api.default_branch.return_value = "main"
-        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/fah-manage-settings"}), \
-             mock.patch.object(dispatch, "load_target", side_effect=HarnessError("нет манифеста")):
-            self.assertIsNone(self._create())
-        self.api.dispatch_workflow.assert_called_once_with(
-            "o/fah-manage-settings", "repo-new.yml", "main",
-            {"mode": "create", "name": "harness-notes", "alias": "notes", "template": "vite"},
+        with mock.patch.dict(os.environ, {"HARNESS_MANAGE_REPO": "o/fah-manage-settings"}):
+            alias = self._create()
+        self.assertEqual(alias, "notes")
+        # repo-new — на manage-репо, target-register — на core.
+        register = [
+            call for call in self.api.dispatch_workflow.call_args_list
+            if call.args[1] == dispatch.TARGET_REGISTER_WORKFLOW
+        ]
+        self.assertEqual(len(register), 1)
+        self.assertEqual(register[0].args[0], "o/core")
+        self.assertEqual(
+            register[0].args[3],
+            {"alias": "notes", "repo": "o/harness-notes", "branch": "main", "issue": 7},
         )
-        self.api.add_labels.assert_any_call("o/core", 7, [dispatch.AUTO_CREATED_LABEL])
-        self.assertIn("манифест", self.api.comment.call_args[0][2])
+        # Variable-мост: JSON минимального манифеста (PR может быть ещё не смержен).
+        self.api.set_variable.assert_called_once()
+        repo, name, value = self.api.set_variable.call_args.args
+        self.assertEqual(repo, "o/core")
+        self.assertEqual(name, "HARNESS_TARGET_NOTES")
+        manifest = json.loads(value)
+        self.assertEqual(manifest["repo"], "o/harness-notes")
+        self.assertEqual(manifest["mode"], "app")
+        self.assertEqual(manifest["auto_labels"], ["allow-tests"])
+        self.api.add_labels.assert_any_call("o/core", 7, ["target:notes", "allow-deps"])
+        # Clarify оператору больше не нужен.
+        bodies = [call.args[2] for call in self.api.comment.call_args_list]
+        self.assertFalse(any("нужен оператор" in body for body in bodies))
 
     def test_success_with_manifest_returns_alias(self) -> None:
         self.api.get_variable.side_effect = lambda repo, name: {

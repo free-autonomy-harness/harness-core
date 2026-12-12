@@ -36,6 +36,7 @@ from scripts.common import (  # noqa: E402
     previous_run_snapshot,
     redact_secret_values,
     target_alias,
+    target_variable_name,
     truthy,
     truncate,
     upsert_progress,
@@ -670,6 +671,10 @@ AUTO_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9-]{1,30}$")
 # запускает core/scripts/repo_new.py. Прямое создание из dispatch токеном
 # core-App ненадёжно: право Administration у установки не гарантировано.
 MANAGE_REPO_ENV = "HARNESS_MANAGE_REPO"
+# Регистрация target'а сразу после создания репо (issue #88): workflow
+# открывает PR с core/targets/<alias>.yml, variable HARNESS_TARGET_<ALIAS> —
+# временный мост, пока PR не смержен (ручной коммит манифеста больше не нужен).
+TARGET_REGISTER_WORKFLOW = "target-register.yml"
 TRIAGE_FALLBACK_REASON = (
     "модель triage недоступна или вернула невалидный ответ "
     "(нет NVIDIA_API_KEY / ошибка сети / не строгий JSON)"
@@ -962,6 +967,72 @@ def count_autocreated_today(api: GitHub, core_repo: str) -> int:
     )
 
 
+def new_target_manifest(alias: str, repo: str, branch: str = "main") -> dict[str, Any]:
+    """Минимальный манифест нового target'а (образец `targets/console.yml`).
+
+    Vite-template: `mode: app`; проверки добавит agent/verify по мере
+    bootstrap'а. `allow-tests` разрешаем сразу — новый проект приходит без
+    тестов, и guard иначе остановил бы первый же патч.
+    """
+    return {
+        "alias": alias,
+        "repo": repo,
+        "branch": branch,
+        "mode": "app",
+        "verify": [],
+        "auto_labels": ["allow-tests"],
+        "require_external_verify": False,
+    }
+
+
+def register_target(
+    api: GitHub, core_repo: str, alias: str, repo: str, number: int
+) -> dict[str, Any]:
+    """Зарегистрировать target без ручного коммита: workflow + variable-мост.
+
+    (а) `target-register.yml` открывает PR с `core/targets/<alias>.yml`;
+    (б) variable `HARNESS_TARGET_<ALIAS>` (JSON манифеста) — временный мост,
+    пока PR не смержен: `load_target` читает его, если файла ещё нет.
+    Обе части пробуем независимо: даже если workflow не запустился, мост
+    позволяет задаче поехать, а PR догонит следующим dispatch.
+    """
+    manifest = new_target_manifest(alias, repo)
+    try:
+        api.dispatch_workflow(
+            core_repo,
+            TARGET_REGISTER_WORKFLOW,
+            api.default_branch(core_repo),
+            {
+                "alias": alias,
+                "repo": repo,
+                "branch": manifest["branch"],
+                "issue": number,
+            },
+        )
+    except (GitHubError, HarnessError) as exc:
+        log(f"target-register: dispatch failed for {alias}: {exc}")
+    try:
+        api.set_variable(
+            core_repo,
+            target_variable_name(alias),
+            json.dumps(manifest, ensure_ascii=False),
+        )
+    except (GitHubError, HarnessError) as exc:
+        log(f"target-register: variable bridge failed for {alias}: {exc}")
+    return manifest
+
+
+def target_repo_ready(api: GitHub, manifest: dict[str, Any]) -> bool:
+    """Существует ли target-репозиторий (404 — асинхронное создание идёт)."""
+    try:
+        api.get_repo(manifest["repo"])
+    except GitHubError as exc:
+        if exc.status == 404:
+            return False
+        raise
+    return True
+
+
 def _triage_create_repo(
     api: GitHub, core_repo: str, number: int, decision: dict[str, Any], source: str
 ) -> str | None:
@@ -969,8 +1040,9 @@ def _triage_create_repo(
 
     Гейты (до любых мутаций): variable-выключатель HARNESS_AUTOCREATE_REPOS=1,
     дневной кап HARNESS_AUTOCREATE_DAILY, валидное имя harness-<slug>.
-    После создания — лейбл harness:autocreated, комментарий и лог; без
-    манифеста target'а (repo_new его не пишет) — clarify оператору.
+    После создания — лейбл harness:autocreated, комментарий и автоматическая
+    регистрация target'а (PR target-register + variable-мост), лейбл
+    `target:<alias>`; clarify не нужен.
     """
     switch = str(api.get_variable(core_repo, AUTO_CREATE_SWITCH) or "").strip()
     if switch != "1":
@@ -1025,36 +1097,27 @@ def _triage_create_repo(
         return None
     api.add_labels(core_repo, number, [AUTO_CREATED_LABEL])
     owner = core_repo.split("/", 1)[0]
+    target_repo = f"{owner}/{repo_name}"
     api.comment(
         core_repo,
         number,
         "## Harness: репозиторий создан\n\n"
-        f"[{repo_name}](https://github.com/{owner}/{repo_name}) создан по этому ишью "
+        f"[{repo_name}](https://github.com/{target_repo}) создан по этому ишью "
         f"через доверенный workflow `manage / repo-new` "
-        f"(mode=create, alias `{alias}`, template `vite`), лейбл `{AUTO_CREATED_LABEL}`.",
+        f"(mode=create, alias `{alias}`, template `vite`), лейбл `{AUTO_CREATED_LABEL}`. "
+        f"Target `{alias}` регистрируется автоматически: PR с "
+        f"`core/targets/{alias}.yml` и variable `{target_variable_name(alias)}`.",
     )
     log(f"issue #{number}: triage({source}) -> created repo {repo_name} (alias {alias})")
-    # Манифест target: repo_new его НЕ пишет — файл core/targets/<alias>.yml
-    # заводит оператор (автопубликация манифеста — открытый вопрос). Без
-    # манифеста issue нельзя dispatch'нуть: оставляем clarify-вопрос, а не
-    # молчаливое «Неизвестный target» на следующем прогоне.
-    try:
-        load_target(alias)
-    except HarnessError as exc:
-        clarify_issue(
-            api,
-            core_repo,
-            number,
-            f"репозиторий `{repo_name}` создаётся, но манифест "
-            f"`core/targets/{alias}.yml` не зарегистрирован автоматически ({exc}). "
-            "Оператору: создайте манифест по образцу `core/targets/fain.yml` и "
-            f"верните задачу лейблом `harness:task` (запуск пойдёт по "
-            f"`target:{alias}`).",
-        )
-        return None
+    # Manifest target'а больше не требует ручного коммита: workflow
+    # target-register открывает PR, variable — мост до merge (issue #88).
+    register_target(api, core_repo, alias, target_repo, number)
     extra = [item for item in decision["labels"] if item in TRIAGE_ALLOWED_LABELS]
     api.add_labels(core_repo, number, [f"target:{alias}"] + extra)
-    log(f"issue #{number}: target:{alias} зарегистрирован, issue в очередь")
+    log(
+        f"issue #{number}: target:{alias} зарегистрирован автоматически, "
+        "issue в очередь"
+    )
     return alias
 
 
@@ -1115,8 +1178,8 @@ def triage_issue(
     3. action=label: alias обязан резолвиться load_target() — тогда лейбл
        `target:<alias>` (+ разрешённые labels) и возврат alias; иначе clarify.
     4. action=create_repo: гейты (выключатель, дневной кап, имя), доверенное
-       создание через `manage / repo-new`, лейбл harness:autocreated; без
-       манифеста target'а — clarify.
+       создание через `manage / repo-new`, лейбл harness:autocreated; target
+       регистрируется автоматически (PR target-register + variable-мост).
     5. action=clarify (и любой fail): комментарий-вопрос оператору; дальше
        main ведёт issue существующим fail_issue путём. НИКОГДА не молчим.
 
@@ -1338,8 +1401,13 @@ def main() -> int:
             fail_issue(api, core_repo, number, "triage: target не определён")
             continue
 
+        # Файл манифеста приоритетнее; bridge (repo variable) читается только
+        # когда файла ещё нет — временный мост target-register до merge PR.
+        bridge_manifest = not (TARGETS_DIR / f"{target}.yml").exists()
         try:
-            manifest = load_target(target)
+            manifest = load_target(
+                target, bridge=lambda name: api.get_variable(core_repo, name)
+            )
         except HarnessError as exc:
             fail_issue(api, core_repo, number, str(exc))
             api.comment(core_repo, number, f"Неизвестный target: {exc}")
@@ -1352,6 +1420,15 @@ def main() -> int:
                 f"Target `{target}` помечен `enabled: false` (архив/фикстура): "
                 "репозиторий удалён. Выберите живой target — файл `core/targets/*.yml` "
                 "с `enabled: true` (по умолчанию).",
+            )
+            continue
+        # Гонка с асинхронным `manage / repo-new`: манифест уже есть (мост), а
+        # репозиторий ещё не создан (GitHub API 404). Не фейлим issue — просто
+        # откладываем, следующий dispatch подхватит после создания репо.
+        if bridge_manifest and not target_repo_ready(api, manifest):
+            log(
+                f"issue #{number}: target {target} repo {manifest['repo']} ещё не "
+                "создан (repo-new async) — deferred to a later dispatch"
             )
             continue
 
@@ -1392,7 +1469,17 @@ def main() -> int:
                 if exc.status != 404:
                     raise
         if not base_sha:
-            base_sha = api.branch_sha(target_repo, manifest["branch"])
+            try:
+                base_sha = api.branch_sha(target_repo, manifest["branch"])
+            except GitHubError as exc:
+                # Тот же race: репо исчез/ещё не готов — откладываем, а не падаем.
+                if exc.status == 404 and bridge_manifest:
+                    log(
+                        f"issue #{number}: target {target} repo {target_repo} "
+                        "недоступен (404) — deferred to a later dispatch"
+                    )
+                    continue
+                raise
         api.add_labels(core_repo, number, ["harness:active"])
         api.remove_label(core_repo, number, "harness:task")
         if iterative:

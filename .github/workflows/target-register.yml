@@ -1,0 +1,174 @@
+name: core / target-register
+# Регистрация target'а сразу после создания репозитория (issue #88).
+# Triage create_repo больше не просит оператора коммитить манифест руками:
+# этот workflow открывает PR с `targets/<alias>.yml`, а repo variable
+# `HARNESS_TARGET_<ALIAS>` (JSON того же манифеста) работает мостом, пока PR
+# не смержен. Load_target читает файл первым, переменную — только если файла
+# ещё нет.
+on:
+  workflow_dispatch:
+    inputs:
+      alias:
+        description: "alias target'а (slug: a-z0-9-, без префикса harness-)"
+        required: true
+        type: string
+      repo:
+        description: "owner/name нового target-репозитория"
+        required: true
+        type: string
+      branch:
+        description: "ветка target-репо по умолчанию"
+        required: false
+        type: string
+        default: main
+      issue:
+        description: "ишью core, где регистрируется target (для ссылки на PR)"
+        required: false
+        type: string
+        default: ""
+
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+
+concurrency:
+  group: core-target-register-${{ inputs.alias }}
+  cancel-in-progress: false
+
+jobs:
+  register:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Validate inputs
+        env:
+          ALIAS: ${{ inputs.alias }}
+          TARGET_REPO: ${{ inputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+        run: |
+          case "$ALIAS" in
+            ''|*[!a-z0-9-]*)
+              echo "alias must match [a-z0-9-]" >&2
+              exit 1
+              ;;
+          esac
+          case "$TARGET_REPO" in
+            */*) ;;
+            *)
+              echo "repo must be owner/name" >&2
+              exit 1
+              ;;
+          esac
+          if [ -z "$BRANCH" ]; then
+            echo "branch must not be empty" >&2
+            exit 1
+          fi
+
+      # App-токен без permission-*: Variables API не имеет отдельного input в
+      # create-github-app-token, поэтому токен наследует права установки
+      # (как в dispatch.yml) — иначе variable-мост не выставить.
+      - name: GitHub App token
+        id: app
+        uses: actions/create-github-app-token@v2
+        with:
+          app-id: ${{ secrets.APP_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ github.event.repository.name }}
+
+      - uses: actions/checkout@v4
+        with:
+          token: ${{ steps.app.outputs.token }}
+
+      - name: Write manifest and branch
+        id: manifest
+        env:
+          ALIAS: ${{ inputs.alias }}
+          TARGET_REPO: ${{ inputs.repo }}
+          BRANCH: ${{ inputs.branch }}
+          RUNNER_TMP: ${{ runner.temp }}
+        run: |
+          python3 - "$RUNNER_TMP/target.json" <<'PY'
+          import json
+          import os
+          import sys
+
+          alias = os.environ["ALIAS"]
+          manifest = {
+              "alias": alias,
+              "repo": os.environ["TARGET_REPO"],
+              "branch": os.environ.get("BRANCH") or "main",
+              "mode": "app",
+              "verify": [],
+              "auto_labels": ["allow-tests"],
+              "require_external_verify": False,
+          }
+          with open(sys.argv[1], "w", encoding="utf-8") as fh:
+              json.dump(manifest, fh, ensure_ascii=False)
+
+          # JSON — валидный YAML-flow; alias выводится из имени файла.
+          header = (
+              f"# Target `{alias}`: репозиторий создан харнесом (triage create_repo).\n"
+              "# Манифест минимальный: verify/профили дополняются по мере bootstrap.\n"
+          )
+          with open(f"targets/{alias}.yml", "w", encoding="utf-8") as fh:
+              fh.write(header)
+              for key, value in manifest.items():
+                  if key == "alias":
+                      continue
+                  fh.write(f"{key}: {json.dumps(value, ensure_ascii=False)}\n")
+          PY
+          git config user.name "free-autonomy-harness-bot"
+          git config user.email "free-autonomy-harness-bot[bot]@users.noreply.github.com"
+          git checkout -B "harness/target-register/$ALIAS"
+          git add "targets/$ALIAS.yml"
+          if git diff --cached --quiet; then
+            echo "targets/$ALIAS.yml unchanged — nothing to commit"
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            git commit -m "targets: register $ALIAS"
+            git push -f origin "harness/target-register/$ALIAS"
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish variable bridge
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ALIAS: ${{ inputs.alias }}
+          RUNNER_TMP: ${{ runner.temp }}
+        run: |
+          name="HARNESS_TARGET_$(printf '%s' "$ALIAS" | tr 'a-z-' 'A-Z_')"
+          value="$(cat "$RUNNER_TMP/target.json")"
+          if ! gh api --method POST "repos/$GITHUB_REPOSITORY/actions/variables" \
+               -f name="$name" -f value="$value" >/dev/null 2>&1; then
+            gh api --method PATCH "repos/$GITHUB_REPOSITORY/actions/variables/$name" \
+              -f name="$name" -f value="$value" >/dev/null
+          fi
+          echo "variable $name set (bridge until manifest PR merges)"
+
+      - name: Open pull request
+        if: steps.manifest.outputs.changed == 'true'
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
+          ALIAS: ${{ inputs.alias }}
+          TARGET_REPO: ${{ inputs.repo }}
+          ISSUE: ${{ inputs.issue }}
+        run: |
+          branch="harness/target-register/$ALIAS"
+          if gh pr view "$branch" --repo "$GITHUB_REPOSITORY" --json number >/dev/null 2>&1; then
+            echo "PR for $branch already open"
+          else
+            gh pr create \
+              --repo "$GITHUB_REPOSITORY" \
+              --base main \
+              --head "$branch" \
+              --title "targets: register $ALIAS" \
+              --body "Автоматическая регистрация target'а $ALIAS для $TARGET_REPO (triage create_repo, issue #88). Мост до merge: variable HARNESS_TARGET_$(printf '%s' "$ALIAS" | tr 'a-z-' 'A-Z_')."
+          fi
+          url="$(gh pr view "$branch" --repo "$GITHUB_REPOSITORY" --json url --jq .url)"
+          echo "manifest PR: $url"
+          if [ -n "$ISSUE" ]; then
+            gh issue comment "$ISSUE" --repo "$GITHUB_REPOSITORY" \
+              --body "Target $ALIAS зарегистрирован автоматически: PR $url (файл targets/$ALIAS.yml). Variable-мост HARNESS_TARGET_$(printf '%s' "$ALIAS" | tr 'a-z-' 'A-Z_') выставлена до merge."
+          fi

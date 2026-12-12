@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable
+from typing import Any, Callable, Iterable
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS_DIR = ROOT / "targets"
@@ -1166,17 +1166,48 @@ def target_alias(labels: Iterable[str]) -> str | None:
     return None
 
 
-def load_target(alias: str) -> dict[str, Any]:
+def target_variable_name(alias: str) -> str:
+    """Имя repo variable-моста: `HARNESS_TARGET_<ALIAS>` (дефисы → подчёркивания)."""
+    normalized = re.sub(r"[^A-Za-z0-9]+", "_", str(alias)).strip("_").upper()
+    return f"HARNESS_TARGET_{normalized}"
+
+
+def load_target(
+    alias: str, *, bridge: Callable[[str], str | None] | None = None
+) -> dict[str, Any]:
+    """Манифест target'а: файл `targets/<alias>.yml` или bridge-переменная.
+
+    `bridge` — необязательный getter repo variable (callable: имя переменной →
+    JSON-строка манифеста или None). Он вызывается ТОЛЬКО когда YAML-файла
+    нет, поэтому офлайн-вызовы без bridge не ходят в сеть. Файл приоритетнее
+    переменной: мост — временный, пока PR `target-register` не смержен.
+    Невалидный JSON или пустая переменная — HarnessError.
+    """
     if not re.fullmatch(r"[a-z0-9_-]+", str(alias)):
         raise HarnessError(f"invalid target alias {alias!r}")
     path = TARGETS_DIR / f"{alias}.yml"
-    if not path.exists():
+    if path.exists():
+        try:
+            import yaml
+        except ImportError as exc:  # pragma: no cover
+            raise HarnessError("PyYAML is required (pip install -r requirements.txt)") from exc
+        data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
+    elif bridge is not None:
+        name = target_variable_name(alias)
+        raw = bridge(name)
+        if not raw:
+            raise HarnessError(
+                f"unknown target {alias!r}: {path} not found and repo variable "
+                f"{name} is empty"
+            )
+        try:
+            data = json.loads(raw)
+        except json.JSONDecodeError as exc:
+            raise HarnessError(
+                f"target {alias}: invalid JSON in repo variable {name}: {exc}"
+            ) from exc
+    else:
         raise HarnessError(f"unknown target {alias!r}: {path} not found")
-    try:
-        import yaml
-    except ImportError as exc:  # pragma: no cover
-        raise HarnessError("PyYAML is required (pip install -r requirements.txt)") from exc
-    data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
     if not isinstance(data, dict):
         raise HarnessError(f"target {alias}: manifest must be a mapping")
     data.setdefault("alias", alias)
