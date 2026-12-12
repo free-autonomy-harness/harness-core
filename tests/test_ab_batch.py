@@ -657,6 +657,37 @@ class NewPairsTest(unittest.TestCase):
         self.assertEqual(workflows, ["check-models.yml"])
         self.assertEqual(report["status"], "completed")
 
+    def test_max_new_pairs_limits_created_pairs(self):
+        self.good_artifacts()
+        new_pairs = [
+            dict(NEW_PAIR, pair="pair14"),
+            dict(NEW_PAIR, pair="pair15"),
+            dict(NEW_PAIR, pair="pair16"),
+        ]
+        cfg = self.config(new_pairs=new_pairs, max_new_pairs=2)
+        report = run_batch(self.fake, cfg)
+
+        # не более 2 пар → 4 issue создано (по 2 на пару), третья не трогается
+        self.assertEqual(len(self.fake.issue_create_log), 4)
+        self.assertEqual(set(report["new_pairs"]), {"pair14", "pair15"})
+        self.assertNotIn("pair16", report["new_pairs"])
+        created_numbers = {n for n in self.fake.issues}
+        self.assertEqual(set(self.agent_issues()), created_numbers)
+        self.assertEqual(report["status"], "completed")
+
+    def test_without_max_new_pairs_creates_all(self):
+        self.good_artifacts()
+        new_pairs = [
+            dict(NEW_PAIR, pair="pair14"),
+            dict(NEW_PAIR, pair="pair15"),
+        ]
+        cfg = self.config(new_pairs=new_pairs)  # без лимита — прежнее поведение
+        report = run_batch(self.fake, cfg)
+
+        self.assertEqual(len(self.fake.issue_create_log), 4)
+        self.assertEqual(set(report["new_pairs"]), {"pair14", "pair15"})
+        self.assertEqual(report["status"], "completed")
+
     def test_create_issues_only_skips_busy_slot(self):
         # --create-issues --max-pairs 0 только создаёт issue: занят слот не
         # должен блокировать (slot_busy неApply), агентов не запускает.
@@ -715,7 +746,7 @@ class BuildConfigNewPairsTest(unittest.TestCase):
             args = Namespace(
                 pairs=None, pairs_file=str(path), create_issues=True,
                 target=None, model_route=None, issue_repo=None, work_repo=None,
-                routes=None, dry_run=True, max_pairs=None,
+                routes=None, dry_run=True, max_pairs=None, max_new_pairs=None,
                 report=str(Path(tmp) / "r.json"), poll_interval=0,
                 run_timeout=60, publish_timeout=60, preflight_timeout=60,
                 skip_preflight=False,

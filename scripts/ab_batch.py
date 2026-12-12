@@ -329,6 +329,7 @@ class Batch:
             "model_route": config["model_route"],
             "dry_run": bool(config["dry_run"]),
             "create_issues": bool(config.get("create_issues")),
+            "llm": config.get("llm") or None,
         })
         self._saved_vars: list[tuple[str, str, str | None]] = []
         self._default_branch_cache: dict[str, str] = {}
@@ -551,23 +552,27 @@ class Batch:
 
     def run_mode(self, pair: dict[str, Any], mode: str, issue: int, base_sha: str, entry: dict[str, Any]) -> dict[str, Any]:
         target, target_repo = self.pair_target(pair)
+        llm = pair_llm(pair, self.cfg.get("llm") or "")
         result = entry.get(mode) or {}
         if result.get("status") == "success" and result.get("run_id"):
             log(f"{pair['pair']}/{mode}: уже успешно (issue #{issue}, run {result['run_id']}) — пропуск")
             return result
-        log(f"{pair['pair']}/{mode}: issue #{issue}, base {base_sha[:12]}")
+        log(f"{pair['pair']}/{mode}: issue #{issue}, base {base_sha[:12]}" + (f", llm={llm}" if llm else ""))
+        agent_inputs = {
+            "target": target,
+            "issue": issue,
+            "base_sha": base_sha,
+            "issue_repo": self.cfg["issue_repo"],
+            "target_repo": target_repo,
+            "memory_mode": mode,
+            "key_slot": "",
+        }
+        if llm:
+            agent_inputs["llm"] = llm
         run = self.dispatch_and_wait(
             self.cfg["work_repo"],
             AGENT_WORKFLOW,
-            {
-                "target": target,
-                "issue": issue,
-                "base_sha": base_sha,
-                "issue_repo": self.cfg["issue_repo"],
-                "target_repo": target_repo,
-                "memory_mode": mode,
-                "key_slot": "",
-            },
+            agent_inputs,
             timeout=self.cfg["run_timeout"],
             label=f"{pair['pair']}/{mode} agent",
         )
@@ -681,13 +686,16 @@ class Batch:
 
     def create_pair_issue(self, spec: dict[str, Any], target: str) -> int:
         repo = self.cfg["issue_repo"]
+        llm = pair_llm(spec, self.cfg.get("llm") or "")
         labels = self.ab_issue_labels(target)
         for label in labels:
             self.api.ensure_label(repo, label)
+        body = ensure_pair_marker(str(spec["body"]), str(spec["pair"]))
+        body = ensure_llm_marker(body, llm)
         issue = self.api.create_issue(
             repo,
             str(spec["title"]),
-            ensure_pair_marker(str(spec["body"]), str(spec["pair"])),
+            body,
             labels,
         )
         number = int(issue["number"])
@@ -724,6 +732,7 @@ class Batch:
             "reused": reused,
             "created": created,
             "prepared": sorted(set(prepared)),
+            "llm": pair_llm(spec, self.cfg.get("llm") or "") or None,
         }
         return {"pair": name, "baseline": baseline, "retrieved": retrieved, "target": target}
 
@@ -740,12 +749,24 @@ class Batch:
         }
 
     def resolve_new_pairs(self) -> None:
-        """Развернуть new_pairs манифеста в обычные пары (или пропустить)."""
+        """Развернуть new_pairs манифеста в обычные пары (или пропустить).
+
+        При ``--create-issues`` создаёт недостающие issue для пар из
+        ``new_pairs`` (в порядке манифеста). Если задан ``max_new_pairs``
+        (флаг ``--max-new-pairs N`` или поле ``max_new_pairs`` манифеста),
+        создаётся не более N новых пар — остальные пропускаются. Это полезно
+        для добора до чекпоинта: ``--max-new-pairs 6`` создаст максимум 6 пар,
+        а без лимита создаст весь манифест (старое поведение, сохраняется по
+        умолчанию). Пары, уже есть в списке или done в отчёте, не считаются в
+        лимит и пропускаются.
+        """
         pending = self.cfg.get("new_pairs") or []
         if not pending:
             return
         mapping = self.report.get("new_pairs") or {}
         known = {str(pair["pair"]) for pair in self.cfg["pairs"]}
+        max_new = self.cfg.get("max_new_pairs")
+        created_new = 0
         if not self.cfg.get("create_issues"):
             # Без флага ничего не создаём, но локальный маппинг отчёта уже
             # знает номера — батч может продолжить новую пару.
@@ -764,6 +785,9 @@ class Batch:
                 log(f"new_pairs: {len(pending)} шаблон(ов) ждут --create-issues — пропуск")
             return
         for spec in pending:
+            if max_new is not None and created_new >= max_new:
+                log(f"new_pairs: --max-new-pairs {max_new} достигнут — остальные пары пропускаются")
+                break
             if spec["pair"] in known:
                 log(f"new_pairs: {spec['pair']} уже в списке пар — пропуск")
                 continue
@@ -776,6 +800,7 @@ class Batch:
                 log(f"new_pairs: {spec['pair']} уже done — номера из отчёта")
                 continue
             pair = self.ensure_pair(spec)
+            created_new += 1
             self.cfg["pairs"].append(pair)
             known.add(spec["pair"])
             self._flush()
@@ -906,12 +931,15 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
     pending_new: list[dict[str, Any]] = []
     for spec in manifest.get("new_pairs") or []:
         if spec.get("baseline") is not None and spec.get("retrieved") is not None:
-            pairs.append({
+            promoted = {
                 "pair": spec["pair"],
                 "baseline": int(spec["baseline"]),
                 "retrieved": int(spec["retrieved"]),
                 "target": spec.get("target"),
-            })
+            }
+            if spec.get("llm"):
+                promoted["llm"] = spec["llm"]
+            pairs.append(promoted)
         else:
             pending_new.append(spec)
     names = [str(pair["pair"]) for pair in pairs]
@@ -936,6 +964,7 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
     target_manifest = load_target(target)
     target_repo = target_manifest["repo"]
 
+    llm = normalize_llm(getattr(args, "llm", ""))
     chain: list[str] = list(DEFAULT_CHAIN)
     if args.routes:
         chain = [r.strip() for r in args.routes.split(",") if r.strip()]
@@ -954,6 +983,7 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         "chain": chain,
         "dry_run": bool(args.dry_run),
         "max_pairs": args.max_pairs,
+        "max_new_pairs": args.max_new_pairs if args.max_new_pairs is not None else manifest.get("max_new_pairs"),
         "report": args.report,
         "poll_interval": args.poll_interval,
         "slot_wait_seconds": getattr(args, "slot_wait_seconds", 0),
@@ -961,6 +991,7 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
         "publish_timeout": args.publish_timeout,
         "preflight_timeout": args.preflight_timeout,
         "skip_preflight": bool(args.skip_preflight),
+        "llm": llm,
     }
 
 
@@ -1017,6 +1048,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--dry-run", dest="dry_run", action=argparse.BooleanOptionalAction, default=True,
                         help="HARNESS_DRY_RUN=true на время батча (по умолчанию включён; --no-dry-run выключает)")
     parser.add_argument("--max-pairs", type=int, default=None, help="максимум пар за один запуск")
+    parser.add_argument("--max-new-pairs", type=int, default=None,
+                        help="максимум новых пар, создаваемых из new_pairs манифеста при --create-issues "
+                             "(без флага — весь манифест; для добора до чекпоинта --max-new-pairs 6)")
     parser.add_argument("--report", default="ab_batch_report.json", help="путь к отчёту (по умолчанию ./ab_batch_report.json)")
     parser.add_argument("--poll-interval", type=int, default=30)
     parser.add_argument("--slot-wait-seconds", type=int, default=0,
@@ -1025,6 +1059,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--publish-timeout", type=int, default=1800)
     parser.add_argument("--preflight-timeout", type=int, default=900)
     parser.add_argument("--skip-preflight", action="store_true", help="не гонять work/check-models перед батчем")
+    parser.add_argument("--llm", choices=["", "freellmapi"], default="",
+                        help="LLM-роут для всех пар батча (freellmapi = локальный OpenAI-compatible роутер через HERMES_BASE_URL); пару можно переопределить полем llm в манифесте")
     args = parser.parse_args(argv)
 
     if args.wait_only:
