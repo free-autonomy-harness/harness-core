@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -13,7 +14,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from scripts import ab_batch  # noqa: E402
-from scripts.common import HarnessError  # noqa: E402
+from scripts.common import GitHubError, HarnessError  # noqa: E402
 
 CORE = "o/harness-core"
 WORK = "o/harness-work"
@@ -44,12 +45,16 @@ class FakeGitHub:
         self.issue_create_log: list[dict] = []
         self.issue_patch_log: list[tuple[int, dict]] = []
         self.label_calls: list[tuple[str, int, list[str]]] = []
+        self.fail_get_run_401 = False
+        self.fail_set_variable_401 = False
 
     # variables
     def get_variable(self, repo, name):
         return self.variables.get((repo, name))
 
     def set_variable(self, repo, name, value):
+        if self.fail_set_variable_401:
+            raise GitHubError(401, "Bad credentials", f"https://api.github.com/repos/{repo}/actions/variables/{name}")
         self.var_calls.append(("set", f"{repo}:{name}", value))
         self.variables[(repo, name)] = value
 
@@ -109,6 +114,8 @@ class FakeGitHub:
         raise AssertionError(f"unexpected GET {path}")
 
     def get_workflow_run(self, repo, run_id):
+        if self.fail_get_run_401:
+            raise GitHubError(401, "Bad credentials", f"https://api.github.com/repos/{repo}/actions/runs/{run_id}")
         return dict(self.runs[int(run_id)])
 
     # artifacts
@@ -691,6 +698,129 @@ class BuildConfigNewPairsTest(unittest.TestCase):
         self.assertTrue(cfg["create_issues"])
         self.assertEqual([p["pair"] for p in cfg["pairs"]], ["pair11", "pair15"])
         self.assertEqual([s["pair"] for s in cfg["new_pairs"]], ["pair14"])
+
+
+class SlotWaitGuardTest(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake = FakeGitHub()
+
+    def test_slot_wait_warning_threshold(self):
+        self.assertIsNone(ab_batch.slot_wait_warning(0))
+        self.assertIsNone(ab_batch.slot_wait_warning(2700))
+        warning = ab_batch.slot_wait_warning(2701)
+        self.assertIsNotNone(warning)
+        self.assertIn("45", warning)
+        self.assertIn("TTL", warning)
+
+    def test_slot_wait_over_45_minutes_warns_in_report(self):
+        for run_id in (1002, 1004):
+            self.fake.artifacts[run_id] = fake_artifact(make_meta())
+        cfg = make_config(self.tmp.name, PAIRS[:1], slot_wait_seconds=3000)
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "completed")
+        warnings = report.get("warnings") or []
+        self.assertTrue(any("45" in w and "slot_wait_seconds" in w for w in warnings))
+
+    def test_slot_wait_at_threshold_has_no_warning(self):
+        for run_id in (1002, 1004):
+            self.fake.artifacts[run_id] = fake_artifact(make_meta())
+        cfg = make_config(self.tmp.name, PAIRS[:1], slot_wait_seconds=2700)
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "completed")
+        self.assertEqual(report.get("warnings"), None)
+
+
+class TokenExpiry401Test(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.fake = FakeGitHub()
+
+    def test_401_during_poll_sets_clear_token_expired_error(self):
+        self.fake.fail_get_run_401 = True
+        cfg = make_config(self.tmp.name, PAIRS[:1], skip_preflight=True)
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "failed")
+        self.assertIn("GitHub token expired (TTL 1h)", report["error"])
+        self.assertIn("слот-ожидания", report["error"])
+
+    def test_401_during_preflight_does_not_mask_as_success(self):
+        self.fake.fail_get_run_401 = True
+        cfg = make_config(self.tmp.name, PAIRS[:1])
+        report = run_batch(self.fake, cfg)
+        self.assertEqual(report["status"], "preflight_failed")
+
+    def test_restore_401_retries_with_fresh_token_from_env(self):
+        self.fake.variables[(CORE, "HARNESS_DRY_RUN")] = "false"
+        cfg = make_config(self.tmp.name, PAIRS[:1])
+        batch = ab_batch.Batch(self.fake, cfg)
+        batch._saved_vars = [(CORE, "HARNESS_DRY_RUN", "false")]
+        self.fake.fail_set_variable_401 = True
+
+        class FreshGitHub:
+            def __init__(self):
+                self.token = "fresh-token"
+                self.calls = []
+
+            def set_variable(self, repo, name, value):
+                self.calls.append(("set", repo, name, value))
+
+            def delete_variable(self, repo, name):
+                self.calls.append(("delete", repo, name))
+
+        fresh = FreshGitHub()
+        with mock.patch.object(ab_batch, "GitHub", lambda: fresh):
+            batch.restore_variables()
+        self.assertEqual(fresh.calls, [("set", CORE, "HARNESS_DRY_RUN", "false")])
+        self.assertNotIn("warnings", batch.report)
+        self.assertEqual(batch._saved_vars, [])
+
+    def test_restore_401_fresh_token_also_fails_records_warning(self):
+        cfg = make_config(self.tmp.name, PAIRS[:1])
+        batch = ab_batch.Batch(self.fake, cfg)
+        batch._saved_vars = [(CORE, "HARNESS_DRY_RUN", "false")]
+        self.fake.fail_set_variable_401 = True
+
+        class FailingFreshGitHub:
+            token = "fresh-token"
+
+            def set_variable(self, repo, name, value):
+                raise GitHubError(401, "Bad credentials", "https://api.github.com/x")
+
+            def delete_variable(self, repo, name):
+                raise GitHubError(401, "Bad credentials", "https://api.github.com/x")
+
+        with mock.patch.object(ab_batch, "GitHub", lambda: FailingFreshGitHub()):
+            batch.restore_variables()  # не бросает — restore не должен маскировать исходную ошибку
+        warnings = batch.report.get("warnings") or []
+        self.assertTrue(any("GitHub token expired (TTL 1h)" in w for w in warnings))
+
+
+class WaitOnlyModeTest(unittest.TestCase):
+    def setUp(self):
+        self.fake = FakeGitHub()
+
+    def _run_wait_only(self, *argv):
+        with mock.patch.object(ab_batch, "GitHub", lambda: self.fake), \
+                mock.patch.dict(os.environ, {"GITHUB_REPOSITORY": CORE, "GH_TOKEN": "x"}, clear=False):
+            return ab_batch.main(["--wait-only", *argv])
+
+    def test_wait_only_returns_0_when_slot_free(self):
+        rc = self._run_wait_only("--slot-wait-seconds", "0")
+        self.assertEqual(rc, 0)
+
+    def test_wait_only_returns_3_when_slot_busy(self):
+        self.fake.add_issue("обычная задача", "занимает слот", ["harness:active"])
+        rc = self._run_wait_only("--slot-wait-seconds", "0")
+        self.assertEqual(rc, 3)
+
+    def test_wait_only_requires_repo(self):
+        with mock.patch.object(ab_batch, "GitHub", lambda: self.fake), \
+                mock.patch.dict(os.environ, {}, clear=True):
+            rc = ab_batch.main(["--wait-only", "--slot-wait-seconds", "0"])
+        self.assertEqual(rc, 2)
 
 
 if __name__ == "__main__":

@@ -48,7 +48,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts.common import GitHub, HarnessError, issue_labels, load_target  # noqa: E402
+from scripts.common import GitHub, GitHubError, HarnessError, issue_labels, load_target  # noqa: E402
 from scripts.usage import aggregate  # noqa: E402
 
 DRY_RUN_VAR = "HARNESS_DRY_RUN"
@@ -82,6 +82,65 @@ PROVIDER_ERROR_RE = re.compile(
     r"(429|rate[ _-]?limit|too many requests|overloaded|quota|capacity)",
     re.IGNORECASE,
 )
+
+# App-токен GitHub живёт 1 час. Ожидание слота дольше этого рискует протухнуть
+# прямо во время активной фазы батча, поэтому предупреждаем заранее.
+SLOT_WAIT_WARN_SECONDS = 45 * 60
+
+TOKEN_EXPIRED_MSG = (
+    "GitHub token expired (TTL 1h) — перемотка слот-ожидания в отдельный шаг "
+    "(ab-batch.yml: ожидание идёт без App-токена, активная фаза получает свежий токен)"
+)
+
+
+def is_auth_error(exc: BaseException) -> bool:
+    return isinstance(exc, GitHubError) and exc.status == 401
+
+
+def slot_wait_warning(wait_seconds: int) -> str | None:
+    """Предупреждение, если ожидание слота близко к TTL токена (1 час)."""
+    if wait_seconds > SLOT_WAIT_WARN_SECONDS:
+        return (
+            f"slot_wait_seconds={wait_seconds} превышает 45 минут: при ожидании внутри батча "
+            f"App-токен (TTL 1h) успевает протухнуть до активной фазы. "
+            f"В workflow ожидание вынесено в отдельный шаг без App-токена (ab-batch.yml); "
+            f"при локальном запуске уменьшите --slot-wait-seconds или обновите токен."
+        )
+    return None
+
+
+def busy_active_issues(api: GitHub, issue_repo: str) -> list[int]:
+    """Номера open harness:active issue в очереди (слот занят)."""
+    issues = api.list_issues(issue_repo, labels="harness:active", state="open", limit=50)
+    return sorted(
+        int(issue["number"])
+        for issue in issues
+        if isinstance(issue, dict) and issue.get("number") is not None
+    )
+
+
+def wait_for_free_slot(
+    api: GitHub,
+    issue_repo: str,
+    wait_seconds: int,
+    poll_interval: int,
+) -> list[int]:
+    """Подождать освобождения слота; вернуть список занятых issue (пусто = свободен)."""
+    busy = busy_active_issues(api, issue_repo)
+    if not busy:
+        return []
+    if wait_seconds <= 0:
+        return busy
+    deadline = time.monotonic() + wait_seconds
+    log(
+        "слот занят harness:active "
+        + ", ".join(f"#{number}" for number in busy)
+        + f"; жду до {wait_seconds}s"
+    )
+    while busy and time.monotonic() < deadline:
+        time.sleep(max(0, min(int(poll_interval), int(deadline - time.monotonic()))))
+        busy = busy_active_issues(api, issue_repo)
+    return busy
 
 
 def utcnow() -> str:
@@ -291,17 +350,38 @@ class Batch:
         self._set_var(self.cfg["issue_repo"], DRY_RUN_VAR, dry_value)
         self._set_var(self.cfg["work_repo"], PIN_VAR, pin_value)
 
+    def _restore_one(self, api: GitHub, repo: str, name: str, old: str | None) -> None:
+        if old is None:
+            api.delete_variable(repo, name)
+            log(f"{repo}: {name} удалена (не было до батча)")
+        else:
+            api.set_variable(repo, name, old)
+            log(f"{repo}: {name} восстановлена в {old!r}")
+
     def restore_variables(self) -> None:
         for repo, name, old in reversed(self._saved_vars):
             try:
-                if old is None:
-                    self.api.delete_variable(repo, name)
-                    log(f"{repo}: {name} удалена (не было до батча)")
-                else:
-                    self.api.set_variable(repo, name, old)
-                    log(f"{repo}: {name} восстановлена в {old!r}")
+                self._restore_one(self.api, repo, name, old)
+            except GitHubError as exc:
+                if not is_auth_error(exc):
+                    log(f"WARN: не удалось восстановить {name} в {repo}: {exc}")
+                    self.report.setdefault("warnings", []).append(f"restore {repo}/{name}: {exc}")
+                    continue
+                # Токен протух: пробуем свежий из env (шаг может дать новый через GitHub()).
+                log(f"WARN: {TOKEN_EXPIRED_MSG} (restore {name} в {repo} через первичного клиента: {exc})")
+                try:
+                    fresh = GitHub()  # перечитывает GH_TOKEN/GITHUB_TOKEN из окружения
+                    fresh_token = getattr(fresh, "token", None)
+                    token_changed = bool(fresh_token) and fresh_token != getattr(self.api, "token", None)
+                    self._restore_one(fresh, repo, name, old)
+                    log(f"{repo}: {name} восстановлена через свежий токен из env{'' if token_changed else ' (тот же токен)'}")
+                except Exception as retry_exc:  # noqa: BLE001 — restore не должен маскировать исходную ошибку
+                    msg = f"{TOKEN_EXPIRED_MSG}; restore {repo}/{name} не удался даже свежим клиентом: {retry_exc}"
+                    log(f"WARN: {msg}")
+                    self.report.setdefault("warnings", []).append(msg)
             except HarnessError as exc:
                 log(f"WARN: не удалось восстановить {name} в {repo}: {exc}")
+                self.report.setdefault("warnings", []).append(f"restore {repo}/{name}: {exc}")
         self._saved_vars.clear()
 
     # ---- workflow runs ------------------------------------------------
@@ -361,14 +441,7 @@ class Batch:
         батчем проверяем очередь сами: иначе A/B и обычная задача начали бы
         душить один NVIDIA key одновременно (1 ключ = 1 слот).
         """
-        issues = self.api.list_issues(
-            self.cfg["issue_repo"], labels="harness:active", state="open", limit=50
-        )
-        return sorted(
-            int(issue["number"])
-            for issue in issues
-            if isinstance(issue, dict) and issue.get("number") is not None
-        )
+        return busy_active_issues(self.api, self.cfg["issue_repo"])
 
     def wait_for_free_slot(self) -> list[int]:
         """Подождать свободный ключ, если ожидание явно разрешено.
@@ -376,22 +449,12 @@ class Batch:
         Дефолт 0 сохраняет fail-fast `slot_busy`. При --slot-wait-seconds > 0
         батч не конкурирует за ключ, а ждёт освобождения основной очереди.
         """
-        busy = self.busy_active_issues()
-        if not busy:
-            return []
         wait_seconds = int(self.cfg.get("slot_wait_seconds") or 0)
-        if wait_seconds <= 0:
-            return busy
-        deadline = time.monotonic() + wait_seconds
-        log(
-            "слот занят harness:active "
-            + ", ".join(f"#{number}" for number in busy)
-            + f"; жду до {wait_seconds}s"
-        )
-        while busy and time.monotonic() < deadline:
-            time.sleep(max(0, min(int(self.cfg["poll_interval"]), int(deadline - time.monotonic()))))
-            busy = self.busy_active_issues()
-        return busy
+        warning = slot_wait_warning(wait_seconds)
+        if warning:
+            log(f"WARN: {warning}")
+            self.report.setdefault("warnings", []).append(warning)
+        return wait_for_free_slot(self.api, self.cfg["issue_repo"], wait_seconds, self.cfg["poll_interval"])
 
     def preflight(self) -> bool:
         log(f"preflight: {self.cfg['model_route']} через work/check-models")
@@ -404,7 +467,10 @@ class Batch:
                 label="preflight",
             )
         except HarnessError as exc:
-            log(f"preflight не завершился: {exc}")
+            if is_auth_error(exc):
+                log(f"preflight: {TOKEN_EXPIRED_MSG} ({exc})")
+            else:
+                log(f"preflight не завершился: {exc}")
             return False
         conclusion = str(run.get("conclusion") or "")
         if conclusion != "success":
@@ -431,7 +497,10 @@ class Batch:
             try:
                 self.api.download_artifact_named(self.cfg["work_repo"], run_id, ARTIFACT_NAME, dest)
             except Exception as exc:  # noqa: BLE001 — артефакта может не быть
-                metrics["error"] = f"artifact: {exc}"
+                if is_auth_error(exc):
+                    metrics["error"] = f"{TOKEN_EXPIRED_MSG} (artifact: {exc})"
+                else:
+                    metrics["error"] = f"artifact: {exc}"
                 return metrics
             meta_path = dest / "meta.json"
             meta: dict[str, Any] = {}
@@ -782,6 +851,14 @@ class Batch:
                         self.status = "completed"
                     else:
                         self.status = "partial"
+        except GitHubError as exc:
+            self.status = "failed"
+            if is_auth_error(exc):
+                self.report["error"] = f"{TOKEN_EXPIRED_MSG} ({exc})"
+                log(f"ошибка: {self.report['error']}")
+            else:
+                self.report["error"] = str(exc)
+                log(f"ошибка: {exc}")
         except HarnessError as exc:
             self.status = "failed"
             self.report["error"] = str(exc)
@@ -881,8 +958,47 @@ def build_config(args: argparse.Namespace) -> dict[str, Any]:
     }
 
 
+def wait_only(args: argparse.Namespace) -> int:
+    """Отдельный шаг ожидания слота без App-токена (workflow ab-batch.yml).
+
+    Использует GH_TOKEN из env (в workflow — встроенный GITHUB_TOKEN, который
+    живёт всё время job'а), поэтому час ожидания не расходует TTL App-токена.
+    Код выхода: 0 — слот свободен, 3 — слот всё ещё занят, 2 — ошибка конфигурации.
+    """
+    issue_repo = (
+        args.issue_repo
+        or os.environ.get("HARNESS_CORE_REPO", "").strip()
+        or os.environ.get("GITHUB_REPOSITORY", "").strip()
+    )
+    if not issue_repo:
+        print("ошибка: issue repo не задан: --issue-repo или env HARNESS_CORE_REPO/GITHUB_REPOSITORY", file=sys.stderr)
+        return 2
+    wait_seconds = max(0, int(args.slot_wait_seconds or 0))
+    warning = slot_wait_warning(wait_seconds)
+    if warning:
+        log(f"WARN: {warning}")
+    api = GitHub()
+    try:
+        busy = wait_for_free_slot(api, issue_repo, wait_seconds, args.poll_interval)
+    except GitHubError as exc:
+        if is_auth_error(exc):
+            print(f"ошибка: {TOKEN_EXPIRED_MSG} ({exc})", file=sys.stderr)
+        else:
+            print(f"ошибка: {exc}", file=sys.stderr)
+        return 2
+    if busy:
+        log(f"слот всё ещё занят после ожидания: {', '.join(f'#{n}' for n in busy)}")
+        print(json.dumps({"status": "slot_busy", "busy_issues": busy}, ensure_ascii=False))
+        return 3
+    log("слот свободен")
+    print(json.dumps({"status": "slot_free"}, ensure_ascii=False))
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wait-only", action="store_true",
+                        help="только дождаться свободного слота и выйти (0=свободен, 3=занят); App-токен не нужен")
     parser.add_argument("--pairs", help="пары: 'pair11=46:47,pair12=70:71'")
     parser.add_argument("--pairs-file", help="YAML/JSON манифест (см. scripts/ab_batch.yml)")
     parser.add_argument("--create-issues", action="store_true",
@@ -904,6 +1020,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--preflight-timeout", type=int, default=900)
     parser.add_argument("--skip-preflight", action="store_true", help="не гонять work/check-models перед батчем")
     args = parser.parse_args(argv)
+
+    if args.wait_only:
+        return wait_only(args)
 
     try:
         config = build_config(args)

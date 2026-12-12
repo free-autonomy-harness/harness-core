@@ -6,6 +6,9 @@ name: core / ab-batch
 # dry-run → отчёт ab_batch_report.json. Переменные (HARNESS_DRY_RUN в core,
 # HERMES_DISABLED_ROUTES в work) сохраняются и восстанавливаются самим
 # скриптом в finally — здесь restore НЕ дублируется.
+# Ожидание свободного слота — отдельным шагом ДО выдачи App-токена и без него
+# (GITHUB_TOKEN; встроенный токен живёт всё время job'а). App-токен выпускается
+# после ожидания, поэтому его TTL (1 час) покрывает только активную фазу.
 #
 # Безопасность: только workflow_dispatch; обязательный confirm=run-ab
 # (fail-fast до checkout/токенов); dry_run по умолчанию true; concurrency
@@ -61,6 +64,7 @@ on:
 
 permissions:
   contents: read
+  issues: read  # для шага ожидания слота: список harness:active через GITHUB_TOKEN (без App-токена)
 
 concurrency:
   group: core-ab-batch
@@ -109,7 +113,37 @@ jobs:
           print("name=" + repo.split("/", 1)[1])
           PY
 
+      # Ожидание свободного слота — в отдельном шаге БЕЗ App-токена:
+      # GITHUB_TOKEN живёт всё время job'а, а App-токен — всего 1 час.
+      # Раньше ожидание шло внутри батча, и час ожидания съедал TTL токена:
+      # preflight/poll и restore падали с 401 (run 48832128829).
+      - name: Wait for free slot (github.token, без App-токена)
+        id: slot-wait
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SLOT_WAIT_SECONDS: ${{ inputs.slot_wait_seconds }}
+        run: |
+          if ! [[ "$SLOT_WAIT_SECONDS" =~ ^[0-9]+$ ]]; then
+            echo "slot_wait_seconds должен быть неотрицательным целым, получено: $SLOT_WAIT_SECONDS" >&2
+            exit 1
+          fi
+          if [ "$SLOT_WAIT_SECONDS" -gt 2700 ]; then
+            echo "::warning::slot_wait_seconds=$SLOT_WAIT_SECONDS > 45 минут: ожидание идёт без App-токена (он живёт 1ч); активная фаза получит свежий токен"
+          fi
+          set +e
+          python scripts/ab_batch.py --wait-only --slot-wait-seconds "$SLOT_WAIT_SECONDS"
+          code=$?
+          set -e
+          if [ "$code" = "3" ]; then
+            echo "слот всё ещё занят после ожидания — батч завершится slot_busy (fail-fast), переменные не тронуты"
+          elif [ "$code" != "0" ]; then
+            echo "ожидание слота завершилось с ошибкой (код $code)" >&2
+            exit "$code"
+          fi
+
       # Один App-токен на core+work+target: скрипту нужен один GH_TOKEN.
+      # Выпускается ПОСЛЕ шага ожидания, поэтому TTL 1ч покрывает только
+      # активную фазу (preflight → set variables → dispatch/poll → restore).
       # Без permission-*: батч пишет Actions variables (право Variables),
       # которое нельзя запросить отдельным input этого action (как в publish).
       - name: App token (core + work + target)
@@ -132,7 +166,8 @@ jobs:
           MAX_PAIRS: ${{ inputs.max_pairs }}
           DRY_RUN: ${{ inputs.dry_run }}
           CREATE_ISSUES: ${{ inputs.create_issues }}
-          SLOT_WAIT_SECONDS: ${{ inputs.slot_wait_seconds }}
+          # Ожидание уже выполнено отдельным шагом без App-токена; здесь не ждём.
+          SLOT_WAIT_SECONDS: "0"
         run: |
           set -euo pipefail
           if ! [[ "$MAX_PAIRS" =~ ^[0-9]+$ ]]; then
@@ -190,6 +225,8 @@ jobs:
                       print(f"- busy_issues: `{data['busy_issues']}`")
                   if data.get("error"):
                       print(f"- error: `{data['error']}`")
+                  for warning in data.get("warnings") or []:
+                      print(f"- warning: `{warning}`")
                   for pair in data.get("pairs") or []:
                       print(f"### {pair.get('pair')} — `{pair.get('status')}`")
                       for mode in ("baseline", "retrieved"):

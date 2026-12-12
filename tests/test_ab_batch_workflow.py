@@ -81,7 +81,8 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertEqual(env["MAX_PAIRS"], "${{ inputs.max_pairs }}")
         self.assertEqual(env["DRY_RUN"], "${{ inputs.dry_run }}")
         self.assertEqual(env["CREATE_ISSUES"], "${{ inputs.create_issues }}")
-        self.assertEqual(env["SLOT_WAIT_SECONDS"], "${{ inputs.slot_wait_seconds }}")
+        # Ожидание уже выполнено отдельным шагом без App-токена — здесь не ждём.
+        self.assertEqual(env["SLOT_WAIT_SECONDS"], "0")
         run = step["run"]
         self.assertIn("python scripts/ab_batch.py", run)
         self.assertIn("--pairs-file", run)
@@ -95,11 +96,19 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertIn('SLOT_WAIT_SECONDS" =~ ^[0-9]+$', run)
 
     def test_single_ab_batch_invocation(self) -> None:
-        invocations = sum(
-            (s.get("run") or "").count("scripts/ab_batch.py")
+        # Ровно один запуск батча; отдельный --wait-only шаг допустим и обязателен.
+        batch_invocations = sum(
+            1
             for s in self.steps
+            if "scripts/ab_batch.py" in (s.get("run") or "") and "--wait-only" not in s["run"]
         )
-        self.assertEqual(invocations, 1)
+        wait_invocations = sum(
+            1
+            for s in self.steps
+            if "scripts/ab_batch.py" in (s.get("run") or "") and "--wait-only" in s["run"]
+        )
+        self.assertEqual(batch_invocations, 1)
+        self.assertEqual(wait_invocations, 1)
 
     def test_restore_not_duplicated_in_workflow(self) -> None:
         # restore переменных делает сам скрипт в finally — workflow не должен
@@ -120,6 +129,24 @@ class AbBatchWorkflowTest(unittest.TestCase):
         self.assertEqual(step.get("if"), "always()")
         self.assertIn("ab_batch_report.json", step["run"])
         self.assertIn("GITHUB_STEP_SUMMARY", step["run"])
+
+    def test_wait_step_before_app_token_and_without_it(self) -> None:
+        names = [s.get("name") for s in self.steps]
+        wait_step = next(s for s in self.steps if s.get("id") == "slot-wait")
+        token_step = next(s for s in self.steps if s.get("id") == "app-token")
+        run_step = next(s for s in self.steps if s.get("name") == "Run ab-batch")
+        # Ожидание — ДО выдачи App-токена и без него (GITHUB_TOKEN живёт весь job).
+        self.assertLess(names.index(wait_step["name"]), names.index(token_step["name"]))
+        self.assertLess(names.index(token_step["name"]), names.index(run_step["name"]))
+        self.assertEqual(wait_step["env"]["GH_TOKEN"], "${{ github.token }}")
+        self.assertNotIn("app-token", str(wait_step))
+        self.assertIn("--wait-only", wait_step["run"])
+        self.assertIn("SLOT_WAIT_SECONDS", wait_step["run"])
+        self.assertIn("2700", wait_step["run"])  # warning-порог 45 минут
+
+    def test_wait_step_gets_issues_read_permission(self) -> None:
+        permissions = self.data.get("permissions") or {}
+        self.assertEqual(permissions.get("issues"), "read")
 
     def test_app_token_covers_core_work_target(self) -> None:
         step = next(s for s in self.steps if "app-token" in (s.get("id") or ""))
