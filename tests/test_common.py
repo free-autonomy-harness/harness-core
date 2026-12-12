@@ -3,12 +3,14 @@ from __future__ import annotations
 import json
 import os
 import unittest
+import urllib.request
 from datetime import datetime, timedelta, timezone
 from unittest import mock
 
 from scripts.common import (
     PROGRESS_MARKER,
     STATE_MARKER,
+    CrossHostRedirectHandler,
     GitHub,
     GitHubError,
     extract_marked_json,
@@ -161,6 +163,37 @@ class CommonTest(unittest.TestCase):
             with self.assertRaises(GitHubError):
                 gh.remove_label("o/r", 7, "harness:failed")
         get_issue.assert_not_called()
+
+    def test_cross_host_redirect_drops_authorization(self) -> None:
+        """Артефакт-zip отдаётся редиректом на S3: Bearer-токен там ломает подпись.
+
+        Живой баг 2026-12-12 (run 48955727455): storage отвечал 401
+        InvalidAuthenticationInfo, и ab-batch списывал это на «истёкший токен».
+        """
+        handler = CrossHostRedirectHandler()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/o/r/actions/artifacts/1/zip",
+            headers={"Authorization": "Bearer t0k"},
+        )
+        new = handler.redirect_request(
+            req, None, 302, "Found", {}, "https://objects.githubusercontent.com/blob?sig=x"
+        )
+        self.assertIsNotNone(new)
+        self.assertNotIn("Authorization", new.headers)
+        self.assertNotIn("authorization", new.headers)
+
+    def test_same_host_redirect_keeps_authorization(self) -> None:
+        """Редирект внутри api.github.com (переименование репо) токен сохраняет."""
+        handler = CrossHostRedirectHandler()
+        req = urllib.request.Request(
+            "https://api.github.com/repos/o/old/issues/1",
+            headers={"Authorization": "Bearer t0k"},
+        )
+        new = handler.redirect_request(
+            req, None, 301, "Moved", {}, "https://api.github.com/repos/o/new/issues/1"
+        )
+        self.assertIsNotNone(new)
+        self.assertEqual(new.headers.get("Authorization"), "Bearer t0k")
 
     def test_state_comment_shows_subagent_count(self) -> None:
         text = state_comment(
