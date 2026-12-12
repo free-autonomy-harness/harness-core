@@ -415,5 +415,31 @@ class Harness2ReportTest(unittest.TestCase):
         self.assertIsInstance(rep["wall_s"], float)
 
 
+class DurableRootDefaultTest(unittest.TestCase):
+    """Durable lab: дефолтный корень отчёта — лаборатория, а не /tmp."""
+
+    def test_explicit_runs_dir_wins(self):
+        root = hr.default_runs_root({"HARNESS2_RUNS_DIR": "/state/runs/jb", "HARNESS2_LAB_DIR": "/state/lab"})
+        self.assertEqual(root, Path("/state/runs/jb"))
+
+    def test_lab_dir_used_when_runs_dir_missing(self):
+        root = hr.default_runs_root({"HARNESS2_LAB_DIR": "/state/lab"})
+        self.assertEqual(root, Path("/state/lab/runs/jb"))
+
+    def test_fallback_to_local_runs(self):
+        root = hr.default_runs_root({})
+        self.assertEqual(root, Path("runs/jb"))
+
+    def test_main_default_root_follows_env(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            lab = Path(tmp) / "lab"
+            (lab / "runs" / "jb").mkdir(parents=True)
+            with mock.patch.dict(os.environ, {"HARNESS2_LAB_DIR": str(lab)}, clear=True):
+                with mock.patch.object(hr, "build_report", return_value={"status": "success"}) as build:
+                    rc = hr.main([])
+        self.assertEqual(rc, 0)
+        self.assertEqual(build.call_args.args[0], lab / "runs" / "jb")
+
+
 if __name__ == "__main__":
     unittest.main()

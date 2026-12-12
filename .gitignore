@@ -5,6 +5,7 @@ __pycache__/
 artifact/
 out/
 workspace/
+.harness-state/
 *.zip
 AGENTS.md
 docs/plan/

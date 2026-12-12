@@ -69,11 +69,13 @@ jobs:
         with:
           node-version: "22"
 
-      - name: Cache Harness² dependencies
+      # Runner эфемерный: durable lab (.harness-state/harness2-lab) переживает
+      # только через actions/cache; результаты прогона — через upload-artifact.
+      - name: Cache Harness² lab (durable state)
         uses: actions/cache@v4
         with:
           path: .harness-state/harness2-lab
-          key: harness2-lab-v1-${{ runner.os }}-${{ hashFiles('core/scripts/harness2_lab.sh') }}
+          key: harness2-lab-v1-${{ runner.os }}-${{ hashFiles('scripts/harness2_lab.sh') }}
           restore-keys: harness2-lab-v1-${{ runner.os }}-
 
       - name: Harness² lab
@@ -86,8 +88,11 @@ jobs:
           HARNESS2_JUDGE_BASE_URL: https://integrate.api.nvidia.com/v1
           HARNESS2_DOMAIN: ${{ inputs.domain }}
           HARNESS2_MAX_TASKS: ${{ inputs.max_tasks }}
+          # Durable lab внутри workspace репозитория (НЕ /tmp).
+          HARNESS2_LAB_DIR: .harness-state/harness2-lab
         run: bash scripts/harness2_lab.sh "$MODE"
 
+      # Артефакт — персистентная копия результатов прогона (runner удаляется).
       - name: Upload lab artifacts
         if: always()
         uses: actions/upload-artifact@v4

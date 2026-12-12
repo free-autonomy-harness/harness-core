@@ -31,6 +31,11 @@ Inputs it understands (all optional, all under `--root`):
   - `**/*.jsonl`                runner trajectories; min/max timestamps -> wall_s
   - `**/report.json`            optional pre-existing report (wall_s/score fallback)
 
+Default `--root` (durable lab, без /tmp):
+  1. `$HARNESS2_RUNS_DIR` — если задан (каталог runs/jb);
+  2. `$HARNESS2_LAB_DIR/runs/jb` — если задан каталог lab;
+  3. иначе `./runs/jb` (текущий каталог).
+
 Status semantics:
   success         at least one graded score; `score` is set
   provider_error  no score; runner/provider-side failure (429/quota/auth/5xx/timeout)
@@ -699,14 +704,27 @@ def build_report(root: Path) -> dict:
     return scan(root)
 
 
+def default_runs_root(env: dict[str, str] | None = None) -> Path:
+    """Durable default for `--root`: explicit runs dir > durable lab > ./runs/jb."""
+    env = os.environ if env is None else env
+    explicit = (env.get("HARNESS2_RUNS_DIR") or "").strip()
+    if explicit:
+        return Path(explicit)
+    lab_dir = (env.get("HARNESS2_LAB_DIR") or "").strip()
+    if lab_dir:
+        return Path(lab_dir) / "runs" / "jb"
+    return Path("runs/jb")
+
+
 def render_report(report: dict) -> str:
     return redact_text(json.dumps(report, indent=2, ensure_ascii=False))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--root", type=Path, default=Path(os.environ.get("HARNESS2_RUNS_DIR", "runs/jb")),
-                        help="path to the runs/jb directory (default: $HARNESS2_RUNS_DIR or ./runs/jb)")
+    parser.add_argument("--root", type=Path, default=default_runs_root(),
+                        help="path to the runs/jb directory "
+                             "(default: $HARNESS2_RUNS_DIR, else $HARNESS2_LAB_DIR/runs/jb, else ./runs/jb)")
     parser.add_argument("--out", type=Path, default=None,
                         help="also write the JSON report to this path")
     parser.add_argument("--strict", action="store_true",

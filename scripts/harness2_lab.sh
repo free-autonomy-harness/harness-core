@@ -1,9 +1,25 @@
 #!/usr/bin/env bash
 # P3.4: воспроизводимый Harness² JobBench lab (offline, НЕ миграция harness).
 # Требования: bash, git, python3.12, node/npm. Секреты только через env.
+#
+# DURABLE LAB (контракт хранения данных):
+#   Все данные лаборатории (клон upstream, .venv, dependencies/, runs/jb/**)
+#   живут в каталоге `.harness-state/harness2-lab` внутри репозитория —
+#   НЕ в /tmp: /tmp эфемерный, между прогонами клон/venv/артефакты теряются.
+#   Переопределение каталога: HARNESS2_LAB_DIR=<путь> — абсолютный либо
+#   относительный к корню репозитория (`~` разворачивается).
+#   Путь приводится к абсолютному ДО `cd "$LAB_DIR"`: иначе относительный путь
+#   после cd разрешился бы от корня lab (вложенный .harness-state/.../runs/jb),
+#   и машинный отчёт писался бы не туда (артефакты CI его бы не нашли).
+#   В GitHub Actions runner эфемерный: workflow сохраняет lab через
+#   actions/cache (.harness-state/harness2-lab) и выгружает runs/jb как
+#   artifact (actions/upload-artifact) — это персистентность в CI.
+#   Каталог lab игнорируется git (.gitignore: .harness-state/).
+#
 # Режимы:
 #   setup — checkout/venv/uv + JobBench setup (кэш dependencies)
 #   check — harness2-check (конфигурация без модельных вызовов)
+#   path  — показать разрешённые durable-пути (без сети и клонов)
 #   run   — k=1, один домен/одна задача + judge + report (нужен NVIDIA_API_KEY);
 #           после прогона пишет runs/jb/harness2-report.json (status/score/wall_s/...)
 #           и НЕ проходит молча: rc!=0 при status != success
@@ -16,7 +32,28 @@ LAB_DIR="${HARNESS2_LAB_DIR:-.harness-state/harness2-lab}"
 COMMIT="6868817518876de8fd170c6a8354daca273b6191"
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 
+# --- durable path resolution (до любого cd) ------------------------------
+case "$LAB_DIR" in
+  "~") LAB_DIR="$HOME" ;;
+  "~/"*) LAB_DIR="$HOME/${LAB_DIR#\~/}" ;;
+esac
+case "$LAB_DIR" in
+  /*) ;;
+  *) LAB_DIR="$REPO_ROOT/$LAB_DIR" ;;
+esac
+RUNS_DIR="$LAB_DIR/runs/jb"
+
+if [ "$MODE" = "path" ]; then
+  echo "LAB_DIR=$LAB_DIR"
+  echo "RUNS_DIR=$RUNS_DIR"
+  exit 0
+fi
+
 mkdir -p "$(dirname "$LAB_DIR")"
+if [ -d "$LAB_DIR" ] && [ ! -d "$LAB_DIR/.git" ] && [ -n "$(ls -A "$LAB_DIR" 2>/dev/null)" ]; then
+  echo "harness2-lab: $LAB_DIR уже существует и не является клоном git — удалите каталог или задайте HARNESS2_LAB_DIR" >&2
+  exit 4
+fi
 if [ ! -d "$LAB_DIR/.git" ]; then
   git clone --filter=blob:none https://github.com/google-research/harness2 "$LAB_DIR"
 fi
@@ -54,7 +91,7 @@ if [ "$MODE" = "check" ]; then
   exit 0
 fi
 if [ "$MODE" != "run" ]; then
-  echo "unknown mode: $MODE (expected setup|check|run)" >&2
+  echo "unknown mode: $MODE (expected setup|check|path|run)" >&2
   exit 2
 fi
 if [ -z "${NVIDIA_API_KEY:-}" ]; then
@@ -63,24 +100,26 @@ if [ -z "${NVIDIA_API_KEY:-}" ]; then
 fi
 
 # run: не падаем молча на judge/report — машинный отчёт нужен и при провале.
-mkdir -p "$LAB_DIR/runs/jb"
+# Пути — абсолютные (RUNS_DIR), поэтому лежат в durable lab, а не в /tmp
+# и не во вложенном lab/.harness-state/... (относительный путь после cd).
+mkdir -p "$RUNS_DIR"
 set +e
 harness2 --bench jb --k 1 --mode parallel \
   --only-domains "$DOMAIN" --max-tasks "$MAX_TASKS"
 run_rc=$?
-harness2-judge --bench jb --k 1 --mode parallel 2>&1 | tee "$LAB_DIR/runs/jb/judge.log"
+harness2-judge --bench jb --k 1 --mode parallel 2>&1 | tee "$RUNS_DIR/judge.log"
 judge_rc=${PIPESTATUS[0]}
 # judge.log уходит в артефакты — маскируем значения секретов на диске.
-python3 "$REPO_ROOT/scripts/harness2_report.py" --redact-file "$LAB_DIR/runs/jb/judge.log"
-harness2-report --bench jb --k 1 --mode parallel > "$LAB_DIR/runs/jb/report.txt" 2>&1
+python3 "$REPO_ROOT/scripts/harness2_report.py" --redact-file "$RUNS_DIR/judge.log"
+harness2-report --bench jb --k 1 --mode parallel > "$RUNS_DIR/report.txt" 2>&1
 report_rc=$?
 set -e
 
 python3 "$REPO_ROOT/scripts/harness2_report.py" \
-  --root "$LAB_DIR/runs/jb" \
-  --out "$LAB_DIR/runs/jb/harness2-report.json"
-cat "$LAB_DIR/runs/jb/harness2-report.json"
-status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$LAB_DIR/runs/jb/harness2-report.json")"
+  --root "$RUNS_DIR" \
+  --out "$RUNS_DIR/harness2-report.json"
+cat "$RUNS_DIR/harness2-report.json"
+status="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["status"])' "$RUNS_DIR/harness2-report.json")"
 if [ "$status" != "success" ]; then
   echo "harness2-lab: status=$status (run_rc=$run_rc judge_rc=$judge_rc report_rc=$report_rc)" >&2
   exit 1
