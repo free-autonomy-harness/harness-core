@@ -70,6 +70,24 @@ checks:
 пропущен, а при `harness:needs-labels` Actions job может быть зелёным. Итог
 сверяйте с progress-комментарием и лейблами issue (`core/docs/operations.md`).
 
+### Новый пользовательский проект: «создай репо» одной issue (#88, `6039d97`)
+
+Новый пользовательский репо заводится одной issue в `harness-core` (или
+`[slug]` / `target:<alias>` в title). Дальше цепочка автоматическая:
+triage `create_repo` (гейты: `HARNESS_AUTOCREATE_REPOS=1` + дневной кап
+`HARNESS_AUTOCREATE_DAILY`) → доверенный `manage / repo-new` создаёт репо →
+**авто-регистрация target**: workflow `core / target-register` открывает PR с
+манифестом `core/targets/<alias>.yml` (минимальный: `mode: app`,
+`auto_labels: [allow-tests]`) и ставит repo variable-мост
+`HARNESS_TARGET_<ALIAS>` (JSON того же манифеста; дефисы → `_`, верхний
+регистр). Оператору **не нужно** руками заводить `core/targets/<alias>.yml`:
+`load_target` читает файл первым, переменную — только если файла ещё нет
+(файл приоритетнее моста). PR с манифестом мержится штатным контуром
+(meta-review + kernel-merge); после merge мост можно удалить (Settings →
+Variables → `HARNESS_TARGET_<ALIAS>` → Delete). Если target-репо ещё
+создаётся (404), issue откладывается (`deferred`), а не падает —
+следующий dispatch подхватит.
+
 ## 2. Краны управления
 
 Где менять: GitHub → репо `harness-core` → **Settings → Secrets and variables →
@@ -250,7 +268,7 @@ dry-run, каждая пара — одна задача, два issue с мар
 | `max_pairs` | максимум пар за один запуск (`--max-pairs`) |
 | `dry_run` | `HARNESS_DRY_RUN=true` на время батча (merge невозможен); `--no-dry-run` выключает; по умолчанию включён |
 | `create_issues=true` | для `new_pairs`: ищет `<!-- ab-pair:pairN -->`, переиспользует/переоткрывает issue, не ставит `harness:task`, не дублирует; несовместимо с `pairs` override |
-| `slot_wait_seconds` | сколько ждать свободный слот при `harness:active` (0 = сразу `slot_busy`) |
+| `slot_wait_seconds` | сколько ждать свободный слот при `harness:active` (0 = сразу `slot_busy`). Ожидание идёт **отдельным шагом workflow до выдачи App-токена** (`ab_batch.py --wait-only` на `GITHUB_TOKEN`, `issues: read`; exit 0 = свободен, 3 = занят) — TTL App-токена (1 ч) на ожидание не тратится; `> 2700` (45 мин) → warning в логе и `report.warnings` |
 | `confirm=run-ab` | обязательный флаг подтверждения запуска |
 
 ### 1 ключ = 1 слот
@@ -264,6 +282,34 @@ A/B запускает агентов напрямую, минуя dispatch-сл
 
 С `slot_wait_seconds>0` батч не падает сразу, а ждёт освобождения основной
 очереди до истечения тайм-аута; по истечении — `slot_busy` и остановка.
+
+С `5f5ad91` (TTL-фикс, 2026-12-12) порядок шагов в `core / ab-batch` такой:
+
+1. **Wait for free slot** — отдельный шаг **до** App-токена и без него, на
+   `GITHUB_TOKEN` (`permissions: issues: read`): `ab_batch.py --wait-only`
+   (exit 0 = слот свободен, 3 = занят после ожидания). App-токен на время
+   ожидания не выпускается.
+2. **App token** — выпускается после ожидания и покрывает только активную
+   фазу (preflight → set variables → dispatch/poll → restore); его TTL 1 ч
+   не съедается ожиданием слота (до фикса — инцидент 12-11, run `48832128829`:
+   preflight/poll/restore падали с 401, час ожидания съедал токен).
+3. **401 во время poll/restore** — теперь явная ошибка «GitHub token expired
+   (TTL 1h) — перемотка слот-ожидания в отдельный шаг»; restore переменных
+   при 401 повторяет попытку свежим клиентом из env, при неудаче пишет
+   warning в `ab_batch_report.json` вместо тихого падения.
+
+### После батча: проверьте восстановление переменных
+
+Батч сохраняет `HARNESS_DRY_RUN` (в core) и `HERMES_DISABLED_ROUTES` (в work)
+перед стартом и восстанавливает в `finally` — включая `delete_variable`, если
+переменной не было. После любого завершения батча (успех или падение) проверьте
+руками: Settings → Secrets and variables → Actions → Variables — в
+`harness-core` `HARNESS_DRY_RUN=false`, в `harness-work` `HERMES_DISABLED_ROUTES`
+вернулась к прежнему значению (`none` или переменная удалена). Если в отчёте
+warning про restore или батч упал с 401 — восстановите значения вручную
+(инцидент 12-11, run `48832128829`: restore упал с 401, переменные
+восстанавливали руками; с `5f5ad91` сценарий прикрыт — ожидание вне
+App-токена + retry свежим клиентом).
 
 ### baseline/retrieved — одна задача, одна модель, последовательно
 
@@ -302,11 +348,15 @@ retrieved) со статусом `success`; `provider_error` и `slot_busy` ви
 `insufficient_data`. Победитель: больше successful PR, затем меньше медианный
 `wall_s`, затем меньше `cost_usd`, иначе `tie`.
 
-### Текущее состояние (2026-12-11)
+### Текущее состояние (2026-12-12)
 
 - шаблоны pair17–53 подготовлены в `new_pairs` манифеста `scripts/ab_batch.yml`;
-- live pair11 (pair11=46:47) ещё не завершён — ждёт свободный слот;
-- 50 пар не считать выполненными до `done` → PR → отчёта.
+- 2026-12-11: pair11 (pair11=46:47) упал дважды — run `48828345405`
+  (`slot_busy`) и `48832128829` (App-токен протух в ожидании слота, 401);
+  фикс `5f5ad91` (ожидание слота отдельным шагом без App-токена, 401 → явная
+  ошибка; CI green 2026-12-12 08:16), pair11 перезапущен после фикса;
+- собрано 9/18 пар (pair6 не собран); 50 пар не считать выполненными до
+  `done` → PR → отчёта.
 
 ### Ошибки 429 / provider_error
 
@@ -342,10 +392,24 @@ retrieved) со статусом `success`; `provider_error` и `slot_busy` ви
 проверьте глобальное действие из раздела 2.
 
 **Если очередь молчит, не ждите cron.** В `core/.github/workflows/dispatch.yml`
-расписание `*/15`, но GitHub реально запускает его с задержкой в часы. Очередь
-будят события issue `labeled` и `closed`: закрытие активной задачи освобождает
-слот сразу (живой фикс `core@bcacf66`, регрессионный тест `core@dc006bd`). Можно
-также вручную запустить `core / dispatch`.
+расписание `*/15`, но GitHub реально запускает его с задержкой в часы (org-wide
+cron starvation, #78). Очередь будят события issue `labeled` и `closed` (закрытие
+активной задачи освобождает слот сразу — живой фикс `core@bcacf66`,
+регрессионный тест `core@dc006bd`) **и self-kick от health** (`7453d32`):
+успешный `core / health` будит `core / dispatch` явным API-kick'ом, а не
+`workflow_run`-триггером (health уже слушает завершение dispatch — взаимная
+пара `workflow_run` зациклила бы события). Предохранители в
+`scripts/dispatch_self_kick.py`: анти-цикл (health, запущенный `workflow_run`
+от `core / dispatch`, → exit 0 без кика), guard дублей (dispatch уже
+`queued`/`in_progress` — кик не шлёт), кап `DISPATCH_KICK_MINUTES` (repo
+variable, default **15** мин); любая ошибка API — fail-soft, health не падает.
+Live-подтверждено 2026-12-12: health run `48955065124` → dispatch run
+`48955093151` (кап и анти-цикл работают).
+
+Если очередь снова молчит: проверьте последний успешный прогон `core / health`
+и в его логах шаг «Dispatch kick (bounded)»; в логах `core / dispatch` —
+строку `dispatch trigger reason: health-self-kick`; проверьте переменную
+`DISPATCH_KICK_MINUTES`; fallback — ручной запуск `core / dispatch`.
 
 ## 7. С чего начать день
 
@@ -437,6 +501,35 @@ github.com → callback → консоль открылась с сессией 
 401/403 показываются, а не маскируются (критерий спринта §4 для #74).
 До этого момента OAuth-вход считается **не сделанным**.
 
+## 9. Переименование `core`/`work` → `fah-core`/`fah-work` (CV156)
+
+Статус: **готово к применению в ближайшем окне — не сделано** (2026-12-12:
+`fah-core`/`fah-work` ещё 404; уже переименованы `fah-connection`,
+`fah-chronicle`, `fah-verify`, `fah-manage-settings` и пользовательский
+`fain`, который не переименовывается в `fah-fain`). Применять **только вне
+активных agent/publish прогонов**.
+
+Процедура — скрипт подготовлен: `/tmp/opencode/rename-core-work.sh` (5 шагов,
+`set -euo pipefail`, остановка при падении тестов **до** коммитов):
+
+1. **pre-check**: в core нет открытой метки `harness:active` (скрипт проверяет
+   сам через API; при наличии — abort, окно не то);
+2. **API rename** обоих репо: `PATCH /repos/{owner}/harness-core` с
+   `{"name":"fah-core"}` и то же для `harness-work` → `fah-work`;
+3. **sed-замены** `harness-core→fah-core`, `harness-work→fah-work` по 4 репо
+   (core, work, verify, manage-settings), кроме исключений:
+   `verify/tests/test_immunity.py` (immunity-лист иголок — не слепая замена),
+   `core/docs/plan/`, `AGENTS.md`;
+4. **тесты** всех 4 репо (`python -m unittest discover -s tests`) — коммиты
+   только при зелёных;
+5. **точечные коммиты + push** по каждому репо.
+
+Руками после скрипта: `git remote set-url` в локальных клонах и правка README
+«на GitHub пока `harness-*`» (`core/README.md`, `work/README.md`) — после
+фактического rename. В тот же шаг по карте CV156 — token scopes
+(`repositories:` в App-манифестах/workflow) и Pages `url`/`base_path`
+(для `fah-verify`/`fah-manage-settings` уже обновлены).
+
 ## Резюме в пяти строках
 
 - Начинайте с `harness-core#15`: дайджест и «Итог:» показывают состояние без чтения кода.
@@ -488,7 +581,7 @@ github.com → callback → консоль открылась с сессией 
 | `core / resume` | после глобальной паузы (`HARNESS_PAUSED=true`) или серии блокировок | **не автоматизировано** — действие глобальное (снимает паузу, сбрасывает счётчики, возвращает failed/blocked/dry-run в очередь), решение «сейчас чинить всё» — за владельцем | Actions → `core / resume` → Run workflow. Перед запуском: понимать, что это снимает `HARNESS_DRY_RUN=false` глобально | **сделано** (инструмент есть; вызывается по факту сбоя) |
 | `/harness retry` в issue | после падения задачи (`harness:failed`) | **не автоматизировано** — команда в issue от автора-участника org; решение «повторить» за владельцем | Комментарий `/harness retry` в issue задачи (или добавить лейбл `harness:task` вручную). Внимание: в dry-run-состоянии команда игнорируется — там нужен `core / resume` | **сделано** (команда разбирается в `core/scripts/dispatch.py`) |
 | Лейблы `allow-tests` / `allow-deps` (`harness:needs-labels`) | guard требует явного разрешения менять тесты/зависимости | **не автоматизировано** — это разовое решение по конкретному патчу; манифест target может разрешить заранее через `auto_labels` (для fain — `allow-tests`/`allow-assets`), иначе лейбл ставит оператор | Добавить нужный лейбл в issue → повторить `core / publish` с тем же `run_id` | **сделано** (живой пример: fain — publish `47895214928` потребовал `allow-deps`) |
-| Новый target: манифест `core/targets/<alias>.yml` + запись в `manage-settings/settings.yml` | при создании нового проекта | **частично API-возможно, частично руками**: репо и первое issue создаёт `manage / repo-new` (`mode=create`), protection подхватывается сам (`discover_repositories: true` → `default_protection`), но (1) `core/targets/` — kernel-путь core → PR требует ручного approve, (2) `manage-settings/settings.yml` не может менять агент (репо иммунно) → PR в manage-settings делает человек, (3) Pages-блок нового репо в `settings.yml` `apply_pages` не покрывает (обходятся только явные записи списка) | 1) `manage / repo-new` (`mode=create`, `name`, `alias`) → 2) PR в `core` с `targets/<alias>.yml` → approve → merge → 3) PR в `manage-settings` с блоком репо в `settings.yml` (protection + `pages: enabled, build_type: workflow`) → merge → 4) scaffold доставляет deploy-workflow | **не автоматизировано** — для lab шаги делались по частям: манифест `core/targets/lab.yml` (merged `core@1f868ad`), блок репо в `settings.yml` (merged `manage-settings@376d571`), protection (manage run `47391621543`) |
+| Новый target: запись в `manage-settings/settings.yml` | при создании нового проекта | **частично автоматизировано (#88, `6039d97`, 2026-12-12)**: репо и первое issue создаёт `manage / repo-new` (`mode=create`), protection подхватывается сам (`discover_repositories: true` → `default_protection`), манифест `core/targets/<alias>.yml` — тоже автоматом: `core / target-register` открывает PR + ставит variable-мост `HARNESS_TARGET_<ALIAS>` (см. §1, «создай репо»); PR мержится штатным контуром, после merge мост удаляется. Остаётся руками: `manage-settings/settings.yml` не может менять агент (репо иммунно) → PR в manage-settings делает человек; Pages-блок нового репо в `apply_pages` не покрывает (только явные записи списка) | 1) issue «создай репо …» в `harness-core` → triage → `manage / repo-new` → PR манифеста смержен контуром → 2) PR в `manage-settings` с блоком репо в `settings.yml` (protection + `pages: enabled, build_type: workflow`) → merge → 3) scaffold доставляет deploy-workflow | **частично сделано** (2026-12-12, #88 закрыт `harness:done`): авто-регистрация манифеста работает; блок `settings.yml` — пока ручной PR |
 | Служебный лист (хроника, будущие интеграции): создать репо + Pages | при появлении нового служебного листа | **API-возможно** — `manage / repo-new` с `template=leaf` делает всё: public-репо с `auto_init` (README) + Pages «Deploy from a branch» (`main`, `/`); без first_issue, target-лейблов/variables и манифеста `core/targets/<alias>.yml` | `manage / repo-new` (`template=leaf`, `name`) | **сделано** (CV123 → OK: живой прогон `harness-leaf-test` — репо создан, Pages source main /, target-обвязки нет; тестовый репо после проверки удалён) |
 | Хроника (P4.1): создать `harness-chronicle`, поставить App, включить Pages | один раз | **API-возможно** через `manage / repo-new` (`template=leaf`); установка App — UI | `manage / repo-new` (`template=leaf`) → Install App на `harness-chronicle` (`contents: write`, `pull_requests: write`) → Pages | **сделано** (2026-12-08): репо создано, App установлен, Pages живёт — https://free-autonomy-harness.github.io/harness-chronicle/; PR #1 смержен, в дереве main `2026-12/2026-12-08.md` и `index.html` (CV117) |
 | Хроника: merge PR хроники | раньше — каждый день | **больше не ручной** — с 2026-12-08 автономный режим: cron ежечасно (`17 * * * *`), `sync --merge` мержит свой PR сам; при dirty — fail-soft (PR остаётся открытым, следующий прогон смержит) | Ничего делать не нужно. Если PR завис (fail-soft не сработал) — открыть PR в `harness-chronicle` (ветка `harness/chronicle`), проверить diff, смержить | **сделано** (CV121 = OK, commit `941b52a`) |
@@ -605,12 +698,12 @@ github.com → callback → консоль открылась с сессией 
 - [x] авто — служебный лист: `manage / repo-new` (`template=leaf`) сам
   создаёт репо и включает Pages «Deploy from a branch» (CV123), protection
   подхватывается через `discover_repositories`.
-- [ ] ручное — новый target-проект: манифест `core/targets/<alias>.yml`
-  (kernel-путь core → PR ждёт ручной approve) и блок в
-  `manage-settings/settings.yml` (репо иммунно для агента — PR делает
-  человек). Гипотеза: научить `manage / repo-new` (`mode=create`) открывать
-  готовые PR в обоих репо по шаблону манифеста — человеку останется только
-  approve двух PR.
+- [x] авто — новый target-проект, манифест: issue «создай репо» → triage →
+  `manage / repo-new` → `core / target-register` открывает PR с
+  `core/targets/<alias>.yml` + variable-мост `HARNESS_TARGET_<ALIAS>`, PR
+  мержится штатным контуром (#88, `6039d97`); после merge мост удалить.
+- [ ] ручное — блок нового репо в `manage-settings/settings.yml` (репо
+  иммунно для агента — PR делает человек).
 
 ### Гигиена ишью и наблюдаемость
 
