@@ -49,6 +49,9 @@ KEEP_LABELS = {
     "harness:blocked",
     "harness:needs-approval",
     GIVE_UP_LABEL,
+    # Запаркованный publish ждёт Depends-on: закрывать его за давностью
+    # нельзя — resume_publish повторит publish, когда зависимости выполнены.
+    "harness:publish",
 }
 ARCHIVE_LABEL = "harness:archive"
 AB_MARKER = "<!-- ab-pair:"
