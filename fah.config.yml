@@ -1,0 +1,8 @@
+# Декларативный конфиг репозитория fah-core: только имя секрета и очередь,
+# никаких значений. Значения живут в GitHub Secrets. Workflow читает конфиг
+# и подставляет secrets[resolved_name]; смена секрета = правка этой строки,
+# а не логики (канон DYNAMIC_KEY_QUEUES / LAWS.md L9).
+providers:
+  nvidia:
+    secret: NVIDIA_API_KEY
+    queue: issue
