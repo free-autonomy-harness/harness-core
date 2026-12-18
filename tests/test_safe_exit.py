@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from unittest import mock
 
 from publish import run as publish_run
-from scripts import dispatch, notify, resume
+from scripts import bootstrap_labels, dispatch, notify, resume
 from scripts.common import GIVE_UP_DETAIL, GIVE_UP_LABEL, HarnessError
 from scripts.slot_lease import SlotLease
 
@@ -33,6 +33,14 @@ def make_issue(number: int, labels: list[str]) -> dict:
         "labels": [{"name": name} for name in labels],
         "state": "open",
     }
+
+
+class GiveUpBootstrapTest(unittest.TestCase):
+    def test_give_up_label_is_bootstrapped(self) -> None:
+        # Терминальный лейбл создаётся bootstrap'ом наравне с queue-лейблами,
+        # иначе give-up не найти на чистом репозитории.
+        self.assertIn(GIVE_UP_LABEL, bootstrap_labels.LABELS)
+        self.assertTrue(bootstrap_labels.LABELS[GIVE_UP_LABEL].strip())
 
 
 class GiveUpDispatchTest(unittest.TestCase):
